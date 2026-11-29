@@ -464,7 +464,8 @@
 
 /* ---- Smaller screens ---- */
 @media (max-width: 900px) {
-  .mcpp-steps-list,
+  /* One column; only the scrolling wall gets a fixed height — the steps list grows with its cards. */
+  .mcpp-steps-list { grid-template-columns: 1fr; }
   .mcpp-wall { grid-template-columns: 1fr; height: 560px; }
   .mcpp-prompt { padding: 10px 15px 10px 13px; font-size: 14px; }
   .mcpp-prompt-rows { gap: 10px; }

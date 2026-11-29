@@ -1,4 +1,5 @@
 import { optimizedImage } from '@/lib/inspirations/optimizedImage';
+import { FigmaMark } from '@/components/plugins/FigmaMark';
 
 // The feature cards show their pictures about 235px wide; the originals are
 // 1296px, so they are resized on the way.
@@ -62,6 +63,21 @@ export function ProductsDropdown({ open }: { open: boolean }) {
               <div className="product-link-text">
                 <h4>Motvin Inspirations</h4>
                 <p>Browse screens, flows and patterns from real apps</p>
+              </div>
+            </a>
+            {/* Motvin for Figma: the plugin, tagged New. */}
+            <a href="/plugins" className="product-link">
+              <div className="product-link-icon" style={{ backgroundColor: "rgba(135,79,255,0.08)" }}>
+                <span aria-hidden="true" style={{ display: 'block', width: 13, height: 20 }}>
+                  <FigmaMark />
+                </span>
+              </div>
+              <div className="product-link-text">
+                <h4>
+                  Motvin for Figma
+                  <span className="product-soon">New</span>
+                </h4>
+                <p>Real app screens, right on your Figma canvas</p>
               </div>
             </a>
             {/* Motvin Convert */}

@@ -3236,7 +3236,9 @@
    bundled placeholder (the first picture) is square and keeps the slot's curve. */
 .hero-float-app { overflow: visible; }
 .hero-logo + .hero-logo {
-  border-radius: 0;
+  /* A gentle app-icon curve: square logos (Podia, say) get rounded corners like the rest, while the squircle
+     ones, already rounder than this, keep their own shape untouched. */
+  border-radius: 20%;
   filter: drop-shadow(0 0 0.6px rgba(15, 15, 20, 0.12));
 }
 
