@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import type { Ref } from 'react';
+import { useState, type Ref } from 'react';
 import { useAuth } from '@/components/shared/AuthProvider';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { SHOW_MCP_IN_NAV } from '@/lib/mcp/visibility';
@@ -12,7 +12,7 @@ export const LINKEDIN_URL = 'https://www.linkedin.com/company/motvin/home';
 /**
  * The hamburger panel's list (<=1300px): every link at once under small group labels, in large type, the
  * way mobbin.com's menu reads, instead of the desktop mega-menus folded into accordions. Tools that aren't
- * live yet are plain rows with a "Soon" tag, as in the desktop Products menu.
+ * live yet sit together under one "Coming soon" row that opens to list them, so the live ones lead.
  */
 
 export type MobileMenuItem = { label: string; href?: string; external?: boolean; soon?: boolean; fresh?: boolean; onClick?: () => void };
@@ -43,6 +43,8 @@ export function MobileMenu({
         { label: 'Illustrations', href: '/illustrations', external: true },
         // The desktop navbar's "MCP" link (it replaced the "Join us" community menu); hidden while MCP is tested privately.
         ...(SHOW_MCP_IN_NAV ? [{ label: 'MCP', href: '/mcp', fresh: true }] : []),
+        // The Figma plugin's page, tagged New like MCP.
+        { label: 'Plugins', href: '/plugins', fresh: true },
         { label: 'Convert', soon: true },
         { label: 'Extension', soon: true },
         { label: 'Typescales', soon: true },
@@ -67,6 +69,9 @@ export function MobileMenu({
       ],
     },
   ];
+
+  // The "Coming soon" row: closed at first, opens to show the tools that aren't live yet.
+  const [soonOpen, setSoonOpen] = useState(false);
 
   const row = (item: Item) => {
     const body = (
@@ -119,9 +124,26 @@ export function MobileMenu({
         <section className="mi-mm-group" key={group.title}>
           <h2 className="mi-mm-title">{group.title}</h2>
           <ul className="mi-mm-list">
-            {group.items.map((item) => (
+            {group.items.filter((item) => !item.soon).map((item) => (
               <li key={item.label}>{row(item)}</li>
             ))}
+            {group.items.some((item) => item.soon) && (
+              <li className={`mi-mm-later${soonOpen ? ' is-open' : ''}`}>
+                <button type="button" className="mi-mm-link is-soon mi-mm-later-toggle" aria-expanded={soonOpen} onClick={() => setSoonOpen((open) => !open)}>
+                  <span className="mi-mm-label">Coming soon</span>
+                  <svg className="mi-mm-later-arrow" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+                <div className="mi-mm-later-panel">
+                  <ul className="mi-mm-later-list" aria-hidden={!soonOpen}>
+                    {group.items.filter((item) => item.soon).map((item) => (
+                      <li key={item.label} className="mi-mm-later-item">{item.label}</li>
+                    ))}
+                  </ul>
+                </div>
+              </li>
+            )}
           </ul>
         </section>
       ))}

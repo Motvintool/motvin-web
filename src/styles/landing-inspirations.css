@@ -3505,6 +3505,9 @@ html.lpi-at-footer body {
   }
   /* Just enough overlap to read as a stack, never enough to cover the logo underneath. */
   .landing-root .company-link-tools > span + span { margin-left: -4px; }
+  /* The Figma plugin tile: profile photos filling the same 32px discs as MCP's tool logos, stacked like Figma's avatars. */
+  .landing-root .company-link-tools.is-people > span { overflow: hidden; }
+  .landing-root .company-link-tools.is-people > span img { display: block; width: 32px; height: 32px; border-radius: 50%; object-fit: cover; }
   .landing-root .company-link.is-feature:hover .company-link-tools > span { box-shadow: inset 0 0 0 1px rgba(11, 13, 24, 0.06), 0 0 0 2px #efeff2; }
 
   .landing-root .navbar .company-desktop-arrow {
@@ -3681,7 +3684,8 @@ html.lpi-at-footer body {
   .lpi-promo { bottom: 12px; gap: 10px; }
   .lpi-promo-icon { width: 40px; height: 40px; }
   .lpi-promo-icon img { width: 20px; height: 20px; }
-  .lpi-promo { padding: 8px; border-radius: 24px; }
+  /* A full pill on phones too (24px left the ends a little square on a 56px-tall bar). */
+  .lpi-promo { padding: 8px; border-radius: 999px; }
   .lpi-promo-text { flex-direction: column; gap: 0; font-size: 13px; white-space: normal; }
   .lpi-promo-text b,
   .lpi-promo-text span { white-space: nowrap; }
@@ -3858,6 +3862,15 @@ html.lpi-at-footer body {
    row matches it in mobile-menu.css, so the logo, button and close keep their spots when it opens. */
 @media (max-width: 1300px) {
   .navbar.navbar { height: 80px; padding-top: 18px; padding-bottom: 18px; }
+}
+
+/* The compact top bar in frosted glass, like the library's header (inspirations .ins-header): 75% white with
+   the page blurred behind it. The blur sits on a layer under the bar's content, not on the bar itself, since
+   a backdrop-filter would trap the fixed menus inside it. The open menu keeps the bar solid white. */
+@media (max-width: 1300px) {
+  .navbar.navbar { background-color: rgba(255, 255, 255, 0.75); }
+  .navbar.navbar::before { content: ''; position: absolute; inset: 0; z-index: -1; -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); pointer-events: none; }
+  body.mi-nav-mobile-open .navbar.navbar { background-color: #fff; }
 }
 
 /* The top bar's button 44px tall in the taller bar, filling its row as before (the menu's: mobile-menu.css). */

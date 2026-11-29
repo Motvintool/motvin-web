@@ -193,6 +193,19 @@
     letter-spacing: 0;
   }
 
+  /* "Coming soon": one grey row with an arrow; it opens smoothly to the tools that aren't live yet. */
+  .mi-mm-later-toggle { width: 100%; border: 0; background: none; font-family: inherit; text-align: left; cursor: pointer; }
+  .mi-mm-later-arrow { flex: none; transition: transform 0.25s ease; }
+  .mi-mm-later.is-open .mi-mm-later-arrow { transform: rotate(180deg); }
+  .mi-mm-later-panel { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 0.3s cubic-bezier(0.3, 0.7, 0.2, 1); }
+  .mi-mm-later.is-open .mi-mm-later-panel { grid-template-rows: 1fr; }
+  .mi-mm-later-list { overflow: hidden; display: flex; flex-direction: column; gap: 2px; min-height: 0; margin: 0; padding: 0; list-style: none; }
+  /* The same type as every row above (.mi-mm-link), in the grey of tools that aren't live yet. */
+  .mi-mm-later-item { padding: 7px 0; color: #a1a1a6; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; }
+  @media (prefers-reduced-motion: reduce) {
+    .mi-mm-later-panel, .mi-mm-later-arrow { transition: none; }
+  }
+
   /* Sign in rides along the bottom, with the list fading out behind it as it scrolls. */
   .mi-nav-mobile-panel-actions.mi-mm-foot {
     position: sticky;

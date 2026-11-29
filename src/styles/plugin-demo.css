@@ -214,11 +214,9 @@
 .plg-scenes button.is-on { background: #f3f0ff; box-shadow: inset 0 0 0 1px #e2d8ff; color: #5f23e0; }
 .plg-scenes button:disabled { opacity: 0.4; cursor: default; }
 .plg-scenes button:focus-visible { outline: 2px solid #874fff; outline-offset: 2px; }
-/* Phones: one row that scrolls sideways. */
+/* Phones: no action chips; the demo plays through on its own. */
 @media (max-width: 720px) {
-  .plg-scenes { flex-wrap: nowrap; justify-content: flex-start; margin: 18px -24px 0; padding: 2px 24px; overflow-x: auto; scrollbar-width: none; }
-  .plg-scenes::-webkit-scrollbar { display: none; }
-  .plg-scenes button { flex: none; height: 34px; padding: 0 14px; font-size: 13px; }
+  .plg-scenes { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

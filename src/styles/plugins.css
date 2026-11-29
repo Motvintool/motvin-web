@@ -6,7 +6,9 @@
 /* ---- Hero ---- */
 /* The headline and the floating logos round it: the logo band (158px tall) is centred on the two-line title. */
 .plg-title-wrap { position: relative; width: 100%; max-width: 1380px; margin: 0 auto; }
-.plg-title-wrap .mh-title { position: relative; z-index: 2; }
+/* Above the logos, but only as wide as its words: a full-width box sat over all four, so clicking one (to swap in
+   the next app, as on the home page) hit the headline instead. */
+.plg-title-wrap .mh-title { position: relative; z-index: 2; width: fit-content; margin-left: auto; margin-right: auto; }
 .plg-floats.hero-floating-graphics { top: 50%; transform: translate(-50%, -50%); }
 /* Taller than one screen: the Figma window sits below the fold's edge. */
 .plg-hero-card.mh-card {
@@ -261,6 +263,9 @@
 .plg-wa-search b { font-size: 12px; }
 .plg-wa-caret { display: inline-block; width: 1.5px; height: 14px; margin-left: 1px; vertical-align: -2px; background: #9466ff; animation: plg-blink 1s steps(1) infinite; }
 @keyframes plg-blink { 50% { opacity: 0; } }
+/* The search and screens stay the width they have on desktop, centred: wider, the screens grow taller than
+   the 290px picture and their bottoms (and "+ Add") get cut off. */
+.plg-way-art.is-dark > * { max-width: 320px; }
 .plg-wa-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; width: 100%; }
 .plg-wa-grid span { position: relative; overflow: hidden; aspect-ratio: 390 / 844; border-radius: 9px; background: #262629; }
 .plg-wa-grid span.is-lit { box-shadow: 0 0 0 2px #9466ff; }
@@ -291,6 +296,13 @@
 .plg-wa-matches { display: flex; gap: 8px; }
 .plg-wa-matches span { width: 74px; aspect-ratio: 390 / 844; overflow: hidden; border-radius: 7px; background: #fff; box-shadow: 0 0 0 2px #9466ff, 0 10px 20px -10px rgba(20, 20, 20, 0.35); }
 .plg-wa-matches span + span { box-shadow: 0 10px 20px -10px rgba(20, 20, 20, 0.35); }
+/* Phones: room on both sides, so the frame and the screens don't touch the card's edges. */
+@media (max-width: 480px) {
+  .plg-way-art.is-canvas { gap: 10px; padding: 0 20px; }
+  .plg-way-art.is-canvas .plg-wa-wire { width: 64px; padding-top: 28px; }
+  .plg-way-art.is-canvas .plg-wa-arrow { width: 26px; }
+  .plg-way-art.is-canvas .plg-wa-matches span { width: 64px; }
+}
 
 /* ---- Copy to Figma: /mcp's numbered steps, four across ---- */
 .plg-copy { padding-top: 140px; scroll-margin-top: 110px; }
@@ -327,9 +339,12 @@
 @media (max-width: 720px) {
   .plg-topbar .plg-file, .plg-avatars, .plg-topbar .plg-tool:not(.is-figma) { display: none; }
   .plg-topbar-right { margin-left: auto; }
-  .plg-body { height: 480px; }
+  /* Phones: the whole plugin shows, top to bottom, at its real 2 : 3 shape; the window grows to hold it. */
+  .plg-body { height: auto; }
   .plg-frames, .plg-toolbar { display: none; }
-  .plg-panel { left: 12px; right: 12px; width: auto; }
+  .plg-canvas .plg-panel { position: relative; top: auto; left: auto; right: auto; margin: 12px; width: auto; height: auto; aspect-ratio: 2 / 3; transform: none; }
+  /* The title sits as close to the top as on /mcp (mcp-hero.css gives its card 112px on phones). */
+  .plg-hero-card.mh-card { padding-top: 112px; }
   .plg-ways-list, .plg-steps-list { grid-template-columns: 1fr; }
   .plg-ways, .plg-copy, .plg-features { padding-top: 96px; }
 }
