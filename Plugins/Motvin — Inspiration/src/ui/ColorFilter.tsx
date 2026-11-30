@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { ColorArea } from './ColorArea';
 import { hexToRgb, hueOf, PALETTE_HUES, RAINBOW, type PaletteHue } from './colors';
 
 /**
@@ -19,6 +20,8 @@ export function ColorFilter({
 }) {
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState('');
+  // The colour square beside the hex field opens a picker; the colour picked filters like a typed hex.
+  const [picking, setPicking] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -63,8 +66,16 @@ export function ColorFilter({
       </button>
       {open ? (
         <div class="color-menu">
-          <label class="color-field">
-            <span class="color-preview" style={{ background: field || undefined }} />
+          <div class="color-field">
+            <button
+              type="button"
+              class={picking ? 'color-preview on' : 'color-preview'}
+              style={{ background: field || undefined }}
+              aria-expanded={picking}
+              aria-label={picking ? 'Hide colour picker' : 'Pick any colour'}
+              title={picking ? 'Hide colour picker' : 'Pick any colour'}
+              onClick={() => setPicking(!picking)}
+            />
             <input
               value={typed}
               placeholder={field || '#000000'}
@@ -77,7 +88,16 @@ export function ColorFilter({
                 if (rgb) onChange([hueOf(rgb)]);
               }}
             />
-          </label>
+          </div>
+          {picking ? (
+            <ColorArea
+              color={field || '#874FFF'}
+              onChange={(hex) => {
+                setTyped(hex);
+                onChange([hueOf(hexToRgb(hex))]);
+              }}
+            />
+          ) : null}
           <div class="swatches">
             {PALETTE_HUES.map((hue) => {
               const count = counts[hue.id] ?? 0;

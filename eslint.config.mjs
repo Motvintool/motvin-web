@@ -13,7 +13,7 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     // The Figma plugin is its own project with its own build and lint.
-    "figma-plugin/**",
+    "Plugins/**",
   ]),
 ]);
 

@@ -1,5 +1,5 @@
 /* The /plugins hero's plugin (src/components/plugins/PluginDemo.tsx): the real plugin's UI
-   (figma-plugin/src/ui/styles.css, dark theme) at its real 480px width, scaled to the window it floats in
+   (Plugins/Motvin — Inspiration/src/ui/styles.css, dark theme) at its real 480px width, scaled to the window it floats in
    by --k. Values are the plugin's own, so it looks as it does in Figma; classes are prefixed pd-. */
 
 .plg-panel .pd-view { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: 0 0 12px 12px; clip-path: inset(0 round 0 0 12px 12px); }

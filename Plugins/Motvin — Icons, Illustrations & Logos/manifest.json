@@ -1,0 +1,14 @@
+{
+  "name": "Motvin — Icons, Illustrations & Logos",
+  "id": "motvin-icons-illustrations-logos",
+  "api": "1.0.0",
+  "main": "dist/code.js",
+  "ui": "dist/ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "networkAccess": {
+    "allowedDomains": ["https://api.motvin.com"],
+    "devAllowedDomains": ["http://localhost:3000"],
+    "reasoning": "Searches Motvin's icon, logo and illustration libraries and downloads the vectors you add to the canvas."
+  }
+}

@@ -13,7 +13,7 @@ tsconfig.tsbuildinfo
 !.env.production
 
 # Not part of the site.
-figma-plugin
+Plugins
 .git
 .gitignore
 ref

@@ -127,7 +127,7 @@
 .plg-toolbar .plg-tool { width: 28px; height: 28px; }
 
 /* The plugin: a window floating over the canvas, as Figma shows plugins; inside, the plugin's real UI
-   (src/ui in figma-plugin) at a smaller scale: header, search, filters, grid with captions, glass bottom bar. */
+   (src/ui in Plugins/Motvin — Inspiration) at a smaller scale: header, search, filters, grid with captions, glass bottom bar. */
 .plg-panel {
   position: absolute;
   top: 14px;
