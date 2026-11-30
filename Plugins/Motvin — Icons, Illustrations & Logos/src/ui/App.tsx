@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { DEFAULT_PREFS, LIBRARY_LABEL, RECENT_ITEMS, SIZES, STROKES, type DropData, type Library, type Prefs, type ResizeEdge, type Session, type ToUi } from '../shared';
+import { DEFAULT_INK, DEFAULT_PREFS, inkOf, LIBRARY_LABEL, RECENT_ITEMS, SIZES, STROKES, type DropData, type Library, type Prefs, type ResizeEdge, type Session, type ToUi } from '../shared';
 import { attachSession, signOut, SignedOutError, SITE, startPairing, type Pairing } from './api';
 import { onMain, place, toMain } from './bridge';
+import { ColorArea } from './ColorArea';
 import { Dropdown } from './Dropdown';
 import { libraryMeta, PAGE_SIZE, placedItem, prettyName, recolorable, renderItem, searchLibrary, strokable, type LibraryItem, type LibraryMeta } from './library';
 import { Settings } from './Settings';
@@ -15,7 +16,7 @@ import logo from './logo.svg';
  * several and add them together; or select layers on the canvas and swap them for the one you click. Browsing needs
  * no account; the first add asks the person to sign in, then carries on with what they clicked.
  *
- * The same panel as "Motvin — Inspiration" (../figma-plugin): header, search, filters, grid, footer, settings, tour.
+ * The same panel as "Motvin — Inspiration" (../Motvin — Inspiration): header, search, filters, grid, footer, settings, tour.
  */
 
 export function App() {
@@ -29,10 +30,13 @@ export function App() {
     else document.documentElement.dataset.theme = prefs.theme;
   }, [prefs.theme]);
 
+  // Saved a moment after the last change, so dragging the colour picker doesn't write to Figma's storage on every move.
+  const saveTimer = useRef(0);
   const changePrefs = (change: Partial<Prefs>) =>
     setPrefs((current) => {
       const next = { ...current, ...change };
-      toMain({ type: 'save-prefs', prefs: next });
+      clearTimeout(saveTimer.current);
+      saveTimer.current = window.setTimeout(() => toMain({ type: 'save-prefs', prefs: next }), 300);
       return next;
     });
 
@@ -66,11 +70,16 @@ onMain((message) => {
 });
 
 const RECENT_MAX = 10;
-const MAX_PICKED = 50;
+const MAX_PICKED = 20;
 const SIZE_LABEL: Record<Prefs['size'], string> = { s: 'Small tiles', m: 'Medium tiles', l: 'Large tiles' };
 /** How big each tile draws its item, per library and tile size. */
+// Let go anywhere inside the panel counts as a drop here, so a drag that ends in the panel stops where it is instead of
+// sliding back to its tile.
+document.addEventListener('dragover', (event) => event.preventDefault());
+document.addEventListener('drop', (event) => event.preventDefault());
+
 const PREVIEW: Record<Library, Record<Prefs['size'], number>> = {
-  icons: { s: 24, m: 30, l: 40 },
+  icons: { s: 20, m: 26, l: 34 },
   logos: { s: 36, m: 48, l: 64 },
   illustrations: { s: 72, m: 96, l: 128 },
 };
@@ -109,6 +118,23 @@ interface Pending {
  * motvin.com to approve and signs itself in; the library closes this once the sign-in lands, then adds what was
  * clicked. As in the Inspiration plugin.
  */
+/**
+ * True when every colour the drawing uses is light (a white icon, say, picked for a dark canvas): the sheet's white
+ * card would hide it, so the card turns dark instead. Multi-colour logos with any dark part keep the white card.
+ */
+function lightInk(svg: string): boolean {
+  const colours = [...svg.matchAll(/(?:fill|stroke|color|stop-color)\s*[=:]\s*["']?\s*(#[0-9a-f]{3,8}|white|black)\b/gi)].map((match) => match[1].toLowerCase());
+  if (!colours.length) return false;
+  return colours.every((colour) => {
+    if (colour === 'white') return true;
+    if (colour === 'black') return false;
+    const hex = colour.slice(1);
+    const full = hex.length <= 4 ? hex.slice(0, 3).replace(/./g, (c) => c + c) : hex.slice(0, 6);
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16) / 255);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6;
+  });
+}
+
 function SignInSheet({ pending, direct, onClose }: { pending: Pending | null; direct?: boolean; onClose: () => void }) {
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -143,7 +169,7 @@ function SignInSheet({ pending, direct, onClose }: { pending: Pending | null; di
         </button>
         <div class="sheet-hero" aria-hidden="true">
           {pending?.svg ? (
-            <span class="hero-art">
+            <span class={lightInk(pending.svg) ? 'hero-art on-dark' : 'hero-art'}>
               <Art svg={pending.svg} />
               <span class="hero-plus">
                 <Icon name="plus" size={14} />
@@ -399,14 +425,14 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
   };
   const recentItems = (prefs.used[library] ?? []) as LibraryItem[];
 
-  /** One or several items onto the canvas: in view, or into the selected frame; several in rows. */
+  /** One or several items onto the canvas: in view, in rows (per library section, or loose). */
   const addItems = async (items: LibraryItem[]) => {
     if (adding || !items.length) return;
     if (!email) return setSignIn({ add: items });
     remember(search);
     setAdding(true);
     try {
-      await place({ type: 'place-items', items: items.map((item) => placedItem(library, item, prefs)), placement: prefs.placement });
+      await place({ type: 'place-items', items: items.map((item) => placedItem(library, item, prefs)), placement: 'view', layout: prefs.layout === 'free' ? 'free' : 'group' });
       markUsed(items);
       flash(items.length === 1 ? `Added ${prettyName(items[0].name)}` : `Added ${plural(items.length, noun(library, 1), noun(library, 2))}`);
     } catch (error) {
@@ -514,9 +540,10 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
   const dark = prefs.theme === 'dark' || (prefs.theme === 'auto' && document.documentElement.classList.contains('figma-dark'));
   const preview = PREVIEW[library][prefs.size];
   // On dark tiles the default near-black ink would vanish, so tiles draw it light; what is added keeps the real colour.
-  const tileSvg = (item: LibraryItem) => renderItem(library, item, { color: dark && prefs.color.toUpperCase() === '#0F1116' ? '#F2F2F4' : prefs.color, stroke: prefs.stroke }, preview);
+  const ink = inkOf(prefs.color);
+  const tileSvg = (item: LibraryItem) => renderItem(library, item, { color: dark && ink.toUpperCase() === DEFAULT_INK ? '#F2F2F4' : ink, stroke: prefs.stroke }, preview);
   // The sign-in sheet shows it on a white card: always the real colour.
-  const cardSvg = (item: LibraryItem) => renderItem(library, item, prefs, 48);
+  const cardSvg = (item: LibraryItem) => renderItem(library, item, { color: ink, stroke: prefs.stroke }, 48);
   const sizes = SIZES[library];
 
   return (
@@ -604,13 +631,14 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
           </div>
 
           <div class="row-controls">
-            {meta && meta.styles.length > 1 ? (
+            {/* Shown while the library's details load too (every library has styles and filters), so the row doesn't jump. */}
+            {!meta || meta.styles.length > 1 ? (
               <Dropdown
                 class="pill"
                 label="Style"
                 value={filters.style ?? ''}
                 clearable
-                options={meta.styles.map((style) => ({ value: style.value, label: style.label }))}
+                options={(meta?.styles ?? []).map((style) => ({ value: style.value, label: style.label }))}
                 onChange={(value) => setFilter('style', value)}
               />
             ) : null}
@@ -631,8 +659,8 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
               />
             ) : null}
             <ColorPick color={prefs.color} onChange={(color) => changePrefs({ color })} />
-            {meta && (meta.categories.length || meta.sets.length > 1) ? (
-              <button class={showFilters || moreSet ? 'pill on' : 'pill'} onClick={() => setShowFilters(!showFilters)} aria-expanded={showFilters} title="Category and set">
+            {!meta || meta.categories.length || meta.sets.length > 1 ? (
+              <button class={showFilters || moreSet ? 'pill on' : 'pill'} disabled={!meta} onClick={() => setShowFilters(!showFilters)} aria-expanded={showFilters} title="Category and set">
                 <Icon name="filter" size={18} />
                 {moreSet ? <span class="count-badge">{moreSet}</span> : null}
               </button>
@@ -653,7 +681,7 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
       </div>
 
       <div
-        class="results"
+        class={!showRecent && !page && loading ? 'results first-load' : 'results'}
         ref={list}
         onScroll={(event) => {
           const top = (event.currentTarget as HTMLDivElement).scrollTop;
@@ -735,7 +763,8 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
         ) : null}
         {!showRecent && !page && loading ? (
           <div class={`tiles size-${prefs.size} ${library}`} aria-hidden="true">
-            {Array.from({ length: 24 }, () => (
+            {/* More than fit, so the whole visible area is filled; .results.first-load hides the overflow. */}
+            {Array.from({ length: 96 }, () => (
               <div class="tile skeleton">
                 <span class="tile-art" />
               </div>
@@ -889,16 +918,41 @@ function Tile({ item, svg, note, busy, selecting, picked, ownColors, onClick, on
       onClick={onClick}
       disabled={busy}
       draggable={!selecting}
-      onDragEnd={(event) => onDrop(event as DragEvent)}
+      onDragStart={(event) => {
+        // Drag just the item, not the tile with its hover fill and name pill.
+        const tile = event.currentTarget as HTMLElement;
+        const art = tile.querySelector('.tile-art');
+        if (!event.dataTransfer || !art) return;
+        event.dataTransfer.effectAllowed = 'copy';
+        const ghost = document.createElement('div');
+        ghost.className = 'drag-ghost';
+        ghost.style.width = `${(art as HTMLElement).offsetWidth}px`;
+        ghost.appendChild(art.cloneNode(true));
+        document.body.appendChild(ghost);
+        event.dataTransfer.setDragImage(ghost, ghost.offsetWidth / 2, ghost.offsetHeight / 2);
+        requestAnimationFrame(() => ghost.remove());
+        tile.classList.add('dragging');
+      }}
+      onDragEnd={(event) => {
+        (event.currentTarget as HTMLElement).classList.remove('dragging');
+        onDrop(event as DragEvent);
+      }}
       aria-pressed={selecting ? picked : undefined}
       aria-label={selecting ? `Select ${name}` : `${note} ${name}`}
-      title={`${name} · ${item.sourceName}${ownColors ? ' · keeps its own colours' : ''}`}
+      data-tip={note === 'Swap' && !selecting ? `Swap · ${item.name}` : item.name}
+      onMouseEnter={(event) => {
+        // Tiles near either side of the grid anchor their name pill to that side, so it stays inside the panel.
+        const tile = event.currentTarget as HTMLElement;
+        const grid = tile.parentElement?.getBoundingClientRect();
+        const box = tile.getBoundingClientRect();
+        if (!grid) return;
+        tile.dataset.edge = box.left - grid.left < 64 ? 'start' : grid.right - box.right < 64 ? 'end' : '';
+      }}
     >
       <span class="tile-art">
         <Art svg={svg} />
       </span>
-      <span class="tile-name">{name}</span>
-      {selecting ? <Tick on={picked} /> : <span class="tile-add"><Icon name={note === 'Swap' ? 'swap' : 'plus'} size={12} /></span>}
+      {selecting ? <Tick on={picked} /> : null}
     </button>
   );
 }
@@ -921,9 +975,14 @@ const SWATCHES = [
   { label: 'Pink', value: '#E93D82' },
 ];
 
+/** The colour dot before any colour is picked (the same as Inspirations'). */
+const RAINBOW = 'conic-gradient(#e5484d, #f76b15, #f5c518, #30a46c, #12a594, #0090ff, #8e4ec6, #e93d82, #e5484d)';
+
 function ColorPick({ color, onChange }: { color: string; onChange: (color: string) => void }) {
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState('');
+  // The colour square beside the hex field opens a picker for any colour.
+  const [picking, setPicking] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -949,19 +1008,28 @@ function ColorPick({ color, onChange }: { color: string; onChange: (color: strin
         class="pill color-pill"
         aria-haspopup="true"
         aria-expanded={open}
-        aria-label={`Colour: ${named?.label ?? current}`}
-        title={`Colour · ${named?.label ?? current}`}
+        aria-label={color ? `Colour: ${named?.label ?? current}` : 'Colour: their own'}
+        title={color ? `Colour · ${named?.label ?? current}` : 'Colour'}
         onClick={() => setOpen(!open)}
       >
-        <span class={current === '#FFFFFF' ? 'color-dot light' : 'color-dot'} style={{ background: color }} />
+        {/* A rainbow until a colour is picked, as in Inspirations. */}
+        <span class={current === '#FFFFFF' ? 'color-dot light' : 'color-dot'} style={{ background: color || RAINBOW }} />
       </button>
       {open ? (
         <div class="color-menu">
-          <label class="color-field">
-            <span class="color-preview" style={{ background: hex(typed) ?? color }} />
+          <div class="color-field">
+            <button
+              type="button"
+              class={picking ? 'color-preview on' : 'color-preview'}
+              style={{ background: hex(typed) ?? (color || undefined) }}
+              aria-expanded={picking}
+              aria-label={picking ? 'Hide colour picker' : 'Pick any colour'}
+              title={picking ? 'Hide colour picker' : 'Pick any colour'}
+              onClick={() => setPicking(!picking)}
+            />
             <input
               value={typed}
-              placeholder={current}
+              placeholder={current || '#000000'}
               aria-label="Hex colour"
               spellcheck={false}
               onInput={(event) => {
@@ -971,7 +1039,16 @@ function ColorPick({ color, onChange }: { color: string; onChange: (color: strin
                 if (picked) onChange(picked);
               }}
             />
-          </label>
+          </div>
+          {picking ? (
+            <ColorArea
+              color={current || '#874FFF'}
+              onChange={(next) => {
+                setTyped('');
+                onChange(next);
+              }}
+            />
+          ) : null}
           <div class="swatches">
             {SWATCHES.map((swatch) => {
               const on = swatch.value === current;
@@ -991,7 +1068,18 @@ function ColorPick({ color, onChange }: { color: string; onChange: (color: strin
               );
             })}
           </div>
-          <p class="color-note">Colour logos, colour illustrations and 3D icons keep their own colours.</p>
+          {color ? (
+            <button
+              type="button"
+              class="color-clear"
+              onClick={() => {
+                setTyped('');
+                onChange('');
+              }}
+            >
+              Reset colour
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

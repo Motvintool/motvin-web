@@ -22,11 +22,11 @@
 }
 :root.figma-dark:not([data-theme='light']),
 :root[data-theme='dark'] {
-  --bg: #1c1c1e;
-  --surface: #262629;
-  --surface-2: #2e2e32;
-  --hover: #34343a;
-  --border: #38383d;
+  --bg: #1a1a1a;
+  --surface: #2a2a2a;
+  --surface-2: #303030;
+  --hover: #333333;
+  --border: #333333;
   --text: #f5f5f7;
   --muted: #a1a1a8;
   --faint: #6c6c74;
@@ -172,8 +172,7 @@ button:disabled { cursor: default; }
 .count-badge { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
 .more-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: 8px; }
 
-/* 16px each side of the tiles: on the right, 8px of padding beside the 8px scrollbar. */
-.results { flex: 1; overflow-y: auto; padding: calc(var(--chrome-h, 180px) + 14px) 8px 84px 16px; }
+.results { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: calc(var(--chrome-h, 180px) + 14px) 8px 84px 16px; } /* 8px + the 8px scrollbar on the right = the 16px on the left */
 .results::-webkit-scrollbar-track { margin-top: var(--chrome-h, 180px); margin-bottom: 64px; }
 .library.compact .results::-webkit-scrollbar-track { margin-top: calc(var(--chrome-h, 180px) - var(--top-h, 0px) + 12px); }
 .results::-webkit-scrollbar { width: 8px; }
@@ -183,7 +182,7 @@ button:disabled { cursor: default; }
 .empty strong { font-size: 14px; }
 .empty p { margin: 0 0 12px; max-width: 280px; }
 
-.chips { display: flex; gap: 6px; margin: 0 -8px 16px -16px; padding: 2px 8px 2px 16px; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 32px), transparent); }
+.chips { display: flex; gap: 6px; margin: 0 -16px 16px; padding: 2px 16px; overflow-x: auto; scrollbar-width: none; -webkit-mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 32px), transparent); }
 .chips::-webkit-scrollbar { display: none; }
 .chip { flex: none; display: inline-flex; align-items: center; height: 34px; border-radius: 999px; background: color-mix(in srgb, var(--surface) 70%, transparent); color: var(--muted); font-size: 13px; font-weight: 500; transition: background 0.15s, color 0.15s; }
 .chip:hover { background: var(--surface); color: var(--text); }
@@ -245,9 +244,9 @@ button:disabled { cursor: default; }
 .app-logo { flex: none; width: 18px; height: 18px; border-radius: 5px; background: var(--surface); object-fit: cover; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent); }
 .caption > span { margin-left: 24px; font-size: 12px; color: var(--muted); text-transform: capitalize; }
 
-.bottom { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; align-items: center; gap: 8px; height: 64px; padding: 0 12px; background: color-mix(in srgb, var(--bg) 76%, transparent); -webkit-backdrop-filter: blur(32px) saturate(1.6); backdrop-filter: blur(32px) saturate(1.6); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 8%, transparent), 0 -12px 24px -12px rgba(0, 0, 0, 0.35); }
-.bottom .icon-button { width: 40px; height: 40px; border-radius: 50%; background: color-mix(in srgb, var(--text) 8%, transparent); }
-.bottom .icon-button:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 14%, transparent); }
+.bottom { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; align-items: center; gap: 8px; height: 64px; padding: 0 12px; border-top: 1px solid var(--border); background: color-mix(in srgb, color-mix(in srgb, var(--bg), var(--text) 2%) 68%, transparent); -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3); }
+.bottom .icon-button { width: 40px; height: 40px; border-radius: 50%; background: var(--surface); }
+.bottom .icon-button:hover:not(:disabled) { background: var(--hover); }
 .bottom .icon-button:disabled { background: color-mix(in srgb, var(--text) 4%, transparent); }
 .sizes { display: flex; gap: 2px; height: 40px; align-items: center; padding: 4px; border-radius: 999px; background: color-mix(in srgb, var(--text) 8%, transparent); }
 .size { display: grid; place-items: center; width: 34px; height: 32px; padding: 0; border: 0; border-radius: 999px; background: none; color: var(--muted); }
@@ -271,10 +270,19 @@ button:disabled { cursor: default; }
 .row-controls .color-pill { width: 40px; padding: 0; justify-content: center; }
 .color-dot { width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18), 0 1px 3px rgba(0, 0, 0, 0.3); }
 .color-menu { position: absolute; top: calc(100% + 6px); right: -48px; z-index: 20; width: 232px; padding: 12px; border: 1px solid var(--border); border-radius: 16px; background: color-mix(in srgb, var(--bg) 97%, transparent); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); box-shadow: var(--shadow); animation: menu-in 0.14s ease-out; }
-.color-field { display: flex; align-items: center; gap: 10px; height: 40px; margin-bottom: 12px; padding: 0 10px; border-radius: 10px; background: var(--surface); cursor: text; }
-.color-preview { flex: none; width: 22px; height: 22px; border-radius: 6px; background: repeating-conic-gradient(var(--hover) 0 25%, var(--surface-2) 0 50%) 0 0 / 8px 8px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent); }
+.color-field { display: flex; align-items: center; gap: 10px; height: 40px; margin-bottom: 12px; padding: 0 10px; border-radius: 10px; background: var(--surface); }
+.color-preview { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; cursor: pointer; transition: transform 0.12s; background: repeating-conic-gradient(var(--hover) 0 25%, var(--surface-2) 0 50%) 0 0 / 8px 8px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent); }
 .color-field input { flex: 1; min-width: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 14px; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; outline: none; text-transform: uppercase; }
 .color-field input::placeholder { color: var(--faint); }
+.color-preview:hover { transform: scale(1.08); }
+.color-preview.on { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The picker the colour square opens (ColorArea.tsx). */
+.color-area { display: grid; gap: 12px; margin-bottom: 14px; }
+.color-area .sv { position: relative; height: 132px; border-radius: 10px; cursor: default; touch-action: none; outline: none; background-image: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent) !important; background-blend-mode: normal; }
+.color-area .hue { position: relative; height: 12px; border-radius: 6px; cursor: default; touch-action: none; outline: none; background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+.color-area .knob { position: absolute; width: 16px; height: 16px; border-radius: 50%; box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(0, 0, 0, 0.5); transform: translate(-50%, -50%); pointer-events: none; }
+.color-area .hue .knob { top: 50%; }
+.color-area .sv:focus-visible, .color-area .hue:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .swatches { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
 .swatch { position: relative; aspect-ratio: 1; padding: 0; border: 0; border-radius: 50%; box-shadow: inset 0 -3px 6px rgba(0, 0, 0, 0.18), inset 0 2px 3px rgba(255, 255, 255, 0.25); transition: transform 0.12s; }
 .swatch.mono { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2), inset 0 2px 3px rgba(255, 255, 255, 0.12); }
@@ -469,7 +477,7 @@ button:disabled { cursor: default; }
 .add-picked { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 16px 0 13px; border: 0; border-radius: 999px; font-weight: 600; white-space: nowrap; }
 .add-picked:disabled { opacity: 0.45; }
 .tick { position: absolute; z-index: 2; top: 8px; left: 8px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: rgba(0, 0, 0, 0.35); box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.85); color: #fff; transition: background 0.15s, transform 0.15s; }
-.tick.on { background: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent), 0 2px 8px color-mix(in srgb, var(--accent) 50%, transparent); transform: scale(1.06); }
+.tick.on { background: var(--accent); box-shadow: none; transform: scale(1.06); }
 .tick .icon { stroke-width: 2.6; }
 .card.selecting .overlay { opacity: 0; }
 .card.selecting:hover .overlay { opacity: 0.5; }
@@ -515,63 +523,3 @@ button:disabled { cursor: default; }
 .tour-actions .primary, .tour-actions .secondary { height: 32px; padding: 0 14px; font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .tour-spot, .tour-card { transition: none; } }
 
-
-/* ───────────── Motvin — Icons, Illustrations & Logos: the library's own parts ───────────── */
-
-/* Tiles: square cards, the artwork centred, its name under it. Icons small and many to a row; logos bigger;
-   illustrations biggest. Hover lifts the tile and shows a small add (or swap) badge. */
-.tiles { --min: 92px; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(var(--min), 100%), 1fr)); }
-.tiles.size-s { --min: 72px; }
-.tiles.size-l { --min: 120px; }
-.tiles.logos { --min: 108px; }
-.tiles.logos.size-s { --min: 84px; }
-.tiles.logos.size-l { --min: 140px; }
-.tiles.illustrations { --min: 150px; }
-.tiles.illustrations.size-s { --min: 116px; }
-.tiles.illustrations.size-l { --min: 200px; }
-.tile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 6px 8px; border: 0; border-radius: 14px; background: var(--surface); color: var(--text); cursor: pointer; transition: background 0.15s, transform 0.15s, box-shadow 0.15s; }
-.tile:hover:not(:disabled), .tile:focus-visible { background: color-mix(in srgb, var(--surface), var(--text) 5%); transform: translateY(-1px); box-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.35); outline: none; }
-.tile:active:not(:disabled) { transform: translateY(0) scale(0.98); }
-.tile:disabled { cursor: progress; }
-.tile-art { display: grid; place-items: center; width: 100%; aspect-ratio: 1 / 1; }
-.tile-art .art, .hero-art .art { display: grid; place-items: center; }
-.tile-art .art svg, .hero-art .art svg { display: block; max-width: 100%; height: auto; }
-.tile-name { width: 100%; overflow: hidden; color: var(--muted); font-size: 11px; line-height: 14px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
-.tiles.size-s .tile-name { display: none; }
-.tile-add { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--on-accent); opacity: 0; transform: scale(0.7); transition: opacity 0.12s, transform 0.12s; }
-.tile-add .icon { stroke-width: 2.6; }
-.tile:hover .tile-add, .tile:focus-visible .tile-add { opacity: 1; transform: scale(1); }
-.tile.selecting .tick { position: absolute; top: 6px; left: 6px; }
-.tile.picked { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
-.tile.skeleton { cursor: default; background: linear-gradient(100deg, transparent 30%, var(--hover) 50%, transparent 70%) var(--surface); background-size: 220% 100%; animation: shimmer 1.3s linear infinite; }
-@media (prefers-reduced-motion: reduce) { .tile.skeleton { animation: none; } }
-
-/* The colour picker: the Inspiration plugin's colour filter (.color-filter rules above), plus white and a note. */
-.color-dot.light { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.22), 0 1px 3px rgba(0, 0, 0, 0.3); }
-.swatch.white { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14), inset 0 -3px 6px rgba(0, 0, 0, 0.08); }
-.swatch.white.on::after { filter: invert(1); }
-.swatch.white.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text), inset 0 0 0 1px rgba(0, 0, 0, 0.14); }
-.color-note { margin: 12px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
-
-/* Size and stroke are how items are added, not filters: always the plain pill, never the "filter on" tint. */
-.row-controls .pill.look-size.on, .row-controls .pill.look-stroke.on { color: var(--text); background: var(--surface); }
-.row-controls .pill.look-size .icon, .row-controls .pill.look-stroke .icon, .row-controls .pill.look-size .chev, .row-controls .pill.look-stroke .chev { color: var(--text) !important; }
-.row-controls .pill.look-size.on:hover, .row-controls .pill.look-stroke.on:hover { background: color-mix(in srgb, var(--surface), var(--text) 5%); }
-
-/* The footer: where new items land, Swap with its count of selected layers, and the swap bar. */
-/* Recent: the footer's first button (where Inspiration has Paste in), and the heading over its tiles. */
-.recent-button { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 14px 0 12px; border: 0; border-radius: 999px; background: var(--surface); color: var(--text); font-size: 13px; font-weight: 600; white-space: nowrap; transition: background 0.15s, color 0.15s; }
-.recent-button:hover { background: color-mix(in srgb, var(--surface), var(--text) 6%); }
-.recent-button.on { background: var(--accent-soft); color: var(--accent-text); }
-.recent-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: color-mix(in srgb, var(--text) 10%, transparent); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
-.recent-button.on .recent-count { background: var(--accent); color: var(--on-accent); }
-.recent-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; font-size: 13px; }
-.recent-head .spacer { flex: 1; }
-/* Recent with nothing in it: the message in the middle of the free space between the controls and the footer. */
-.empty.centered { min-height: calc(100vh - var(--chrome-h, 180px) - 14px - 84px); justify-content: center; margin: 0; padding-top: 0; padding-bottom: 0; }
-.quick-count { position: absolute; top: 2px; right: 0; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
-.bottom.swapping .picked-count { display: inline-flex; align-items: center; gap: 8px; }
-
-/* The sign-in sheet's hero: the item that was clicked, on a white card. */
-.hero-art { position: relative; z-index: 1; display: grid; place-items: center; width: 84px; height: 84px; margin-top: 8px; border-radius: 22px; background: #fff; box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent), 0 14px 30px rgba(0, 0, 0, 0.3); transform: rotate(-4deg); }
-.hero-art .art svg { width: 48px; height: 48px; }

@@ -18,7 +18,7 @@
         "http.server",
         "5177",
         "--directory",
-        "figma-plugin-library"
+        "Plugins/Motvin — Icons, Illustrations & Logos"
       ],
       "port": 5177
     }

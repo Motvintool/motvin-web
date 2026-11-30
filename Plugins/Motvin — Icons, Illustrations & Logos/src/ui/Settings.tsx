@@ -21,7 +21,7 @@ interface Props {
 /**
  * The bottom bar's Settings: a small panel that opens upwards with quick
  * actions (clear search and filters, open motvin.com, sign in or out), then the
- * panel's preferences — where added items land, theme — and a way to clear
+ * panel's preferences — canvas layout, theme — and a way to clear
  * recent searches. Preferences are saved as they change.
  */
 export function Settings({ prefs, changePrefs, email, canReset, onReset, onOpenSite, onSignIn, onSignOut, onTour, onResetPlugin }: Props) {
@@ -91,15 +91,15 @@ export function Settings({ prefs, changePrefs, email, canReset, onReset, onOpenS
 
           <div class="setting stacked">
             <span class="setting-text">
-              <strong>Add new items</strong>
-              <span>{prefs.placement === 'selection' ? 'Inside the frame selected on the canvas, else in view' : 'In the middle of your view, in rows'}</span>
+              <strong>Canvas layout</strong>
+              <span>{prefs.layout === 'free' ? 'Loose on the canvas, in rows' : 'A section for each library: icons, logos, illustrations'}</span>
             </span>
-            <div class="segment" role="radiogroup" aria-label="Where items land">
+            <div class="segment" role="radiogroup" aria-label="Canvas layout">
               {([
-                ['view', 'In view'],
-                ['selection', 'Into selected frame'],
+                ['group', 'Group'],
+                ['free', 'Freeform'],
               ] as const).map(([value, label]) => (
-                <button role="radio" aria-checked={prefs.placement === value} class={prefs.placement === value ? 'on' : ''} onClick={() => changePrefs({ placement: value })}>
+                <button role="radio" aria-checked={prefs.layout === value} class={prefs.layout === value ? 'on' : ''} onClick={() => changePrefs({ layout: value })}>
                   {label}
                 </button>
               ))}

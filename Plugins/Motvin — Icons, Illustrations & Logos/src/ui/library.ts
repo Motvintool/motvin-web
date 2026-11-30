@@ -2,9 +2,9 @@ import type { LibraryItem } from '@/lib/api/normalize';
 import { normalizeItems } from '@/lib/api/normalize';
 import type { Collection, RawItem, Stats } from '@/lib/api/types';
 import { CATEGORY_CONFIG, styleLabel } from '@/lib/config/categories';
-import { DEFAULT_EDITOR, renderEditorSvg } from '@/lib/render/editor';
+import { DEFAULT_EDITOR, renderEditorSvg, resolveInlineSvg } from '@/lib/render/editor';
 import { isColorStyle } from '@/lib/render/svg';
-import type { Library, PlacedItem, Prefs } from '../shared';
+import { inkOf, type Library, type PlacedItem, type Prefs } from '../shared';
 import { getJson } from './api';
 
 /**
@@ -69,7 +69,47 @@ export async function searchLibrary(library: Library, query: Query, offset: numb
     getJson<{ results: RawItem[]; total: number }>(`/api/${library}/search?${params}`),
     libraryMeta(library).catch(() => null),
   ]);
-  return { items: normalizeItems(result.results ?? [], library, meta?.collections ?? []), total: result.total ?? 0 };
+  const items = normalizeItems(result.results ?? [], library, meta?.collections ?? []);
+  // The backend serves every illustration inline (motvin-backend/scripts/inline-illustration-svgs.js). Should an
+  // item still come as a link only (a collection imported later, say), this tries to fetch it with the page, as
+  // motvin.com does before copying. Its host must then be added to manifest.json's allowedDomains, or Figma blocks
+  // the fetch and the item draws blank: run that script for the new collection instead.
+  await Promise.all(items.filter((item) => !item.svg && item.imageUrl).map(inlineFile));
+  return { items, total: result.total ?? 0 };
+}
+
+/**
+ * Fetches a link-only item's SVG file and keeps just its drawing, framed by the file's own viewBox. The whole file
+ * nested in the renderer's frame kept its own size (often in mm), so it drew zoomed in and cropped. Editor leftovers
+ * (Inkscape's and Sodipodi's tags and attributes) are dropped: Figma's SVG import can choke on their prefixes.
+ */
+async function inlineFile(item: LibraryItem) {
+  await resolveInlineSvg(item);
+  if (!item.svg) return;
+  const root = new DOMParser().parseFromString(item.svg, 'image/svg+xml').documentElement;
+  if (root.nodeName !== 'svg') {
+    item.svg = '';
+    return;
+  }
+  const viewBox = root.getAttribute('viewBox') || `0 0 ${parseFloat(root.getAttribute('width') || '') || 24} ${parseFloat(root.getAttribute('height') || '') || 24}`;
+  for (const element of Array.from(root.querySelectorAll('*'))) {
+    if (element.prefix || element.nodeName === 'metadata' || element.nodeName === 'title') {
+      element.remove();
+      continue;
+    }
+    for (const attribute of Array.from(element.attributes)) {
+      if (attribute.name === 'xlink:href') {
+        element.setAttribute('href', attribute.value);
+        element.removeAttribute(attribute.name);
+      } else if (attribute.name.includes(':')) element.removeAttribute(attribute.name);
+    }
+  }
+  const serializer = new XMLSerializer();
+  item.svg = Array.from(root.childNodes)
+    .map((node) => (node.nodeType === Node.ELEMENT_NODE ? serializer.serializeToString(node) : ''))
+    .join('')
+    .replace(/\sxmlns(:\w+)?="[^"]*"/g, '');
+  item.viewBox = viewBox;
 }
 
 /** Whether the chosen colour applies: not to colour styles (3D, colour logos and illustrations), which keep theirs. */
@@ -94,7 +134,7 @@ export function canvasSvg(svg: string, fallback: string): string {
 /** What the canvas needs to add the item: its SVG at the add size, its name, and what it is. */
 export function placedItem(library: Library, item: LibraryItem, prefs: Prefs): PlacedItem {
   return {
-    svg: canvasSvg(renderItem(library, item, prefs, prefs.sizes[library]), prefs.color),
+    svg: canvasSvg(renderItem(library, item, { color: inkOf(prefs.color), stroke: prefs.stroke }, prefs.sizes[library]), inkOf(prefs.color)),
     name: item.name.replace(/[-_]+/g, ' '),
     library,
     id: item.id,

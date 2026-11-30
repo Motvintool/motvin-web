@@ -3,7 +3,7 @@
  *
  * "Motvin — Icons, Illustrations & Logos": Motvin's three vector libraries (motvin-backend src/modules/icons, logos,
  * illustrations; public, read-only, at /api/{library}/…), placed on the canvas as editable vectors. A sibling of the
- * "Motvin — Inspiration" plugin (../figma-plugin): the same panel, sign-in and settings, its own library.
+ * "Motvin — Inspiration" plugin (../Motvin — Inspiration): the same panel, sign-in and settings, its own library.
  */
 
 /** The three libraries: separate, each with its own styles, categories and sets. */
@@ -20,8 +20,13 @@ export interface Session {
   client_id: string;
 }
 
-/** Where added items land: centred in view, or inside the frame selected on the canvas. */
+/** Where added items land, as in the Inspiration plugin: in view (carrying on the last row), or next to the selection. */
 export type Placement = 'view' | 'selection';
+/**
+ * How added items sit on the canvas: "group" keeps each library in a section of its own ("Motvin · Icons",
+ * "Motvin · Logos", "Motvin · Illustrations"); "free" leaves them loose on the canvas, in rows.
+ */
+export type Layout = 'group' | 'free';
 
 /** The person's panel settings, kept on their computer with the sign-in. */
 export interface Prefs {
@@ -32,11 +37,16 @@ export interface Prefs {
   /** What the person searched for lately, newest first. */
   recent: string[];
   placement: Placement;
+  layout: Layout;
   /** The first-run tour has been seen (finished or skipped). */
   welcomed: boolean;
   /** The library last open. */
   library: Library;
-  /** The look items are added in: colour (icons, solid logos and solid illustrations), size in px per library, stroke for line icons. */
+  /**
+   * The look items are added in: colour (icons, solid logos and solid illustrations), size in px per library, stroke
+   * for line icons. An empty colour is the default: items come in their own ink (DEFAULT_INK), shown light on a dark
+   * panel.
+   */
   color: string;
   sizes: Record<Library, number>;
   stroke: number;
@@ -56,14 +66,21 @@ export const PANEL = { width: 480, height: 720, minWidth: 480, minHeight: 480, m
 export const SIZES: Record<Library, readonly number[]> = { icons: [16, 20, 24, 32, 48, 64], logos: [24, 32, 48, 64, 96, 128], illustrations: [96, 160, 240, 320, 480] };
 export const STROKES = [1, 1.25, 1.5, 1.75, 2, 2.5] as const;
 
+/** The ink used when no colour is picked. */
+export const DEFAULT_INK = '#0F1116';
+
+/** The colour items are drawn in: the one picked, or the default ink. */
+export const inkOf = (color: string) => color || DEFAULT_INK;
+
 export const DEFAULT_PREFS: Prefs = {
   theme: 'auto',
   size: 'm',
   recent: [],
   placement: 'view',
+  layout: 'group',
   welcomed: false,
   library: 'icons',
-  color: '#0F1116',
+  color: '',
   sizes: { icons: 24, logos: 64, illustrations: 240 },
   stroke: 1.75,
   used: { icons: [], logos: [], illustrations: [] },
@@ -88,8 +105,8 @@ export type ToMain =
   | { type: 'save-prefs'; prefs: Prefs }
   | { type: 'open-url'; url: string }
   | { type: 'notify'; message: string; error?: boolean }
-  /** Add one or more items: in view, or inside the selected frame; several are laid out in rows. */
-  | { type: 'place-items'; items: PlacedItem[]; placement: Placement }
+  /** Add one or more items: in view or next to the selection, in rows, grouped per library or loose. */
+  | { type: 'place-items'; items: PlacedItem[]; placement: Placement; layout: Layout }
   /** Swap: each selected layer is replaced by the item, in the same spot, parent and size. */
   | { type: 'swap-items'; item: PlacedItem }
   /** Find similar: what the selected layer is, so the panel can search for it. */

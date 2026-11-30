@@ -1,6 +1,6 @@
 /**
  * "Copy to Figma": what motvin.com puts on the clipboard, and what the Figma
- * plugin ("Motvin — Inspiration", figma-plugin/) reads back when the person
+ * plugin ("Motvin — Inspiration", Plugins/Motvin — Inspiration/) reads back when the person
  * presses ⌘V in it. One file for both, so the two never disagree.
  *
  * The code is plain text — only ids, nothing is stored anywhere — and always

@@ -6,7 +6,7 @@ import { asset, attachSession, getJson, screenParts, signOut, SignedOutError, SI
 import { onMain, place, toMain } from './bridge';
 import { ColorFilter } from './ColorFilter';
 import { logoHue, PALETTE_HUES, type PaletteHue } from './colors';
-import { decodeFigmaCopy, MAX_COPY_SCREENS, type FigmaCopy } from '../../../src/lib/figma/copy-code';
+import { decodeFigmaCopy, MAX_COPY_SCREENS, type FigmaCopy } from '../../../../src/lib/figma/copy-code';
 import { Dropdown } from './Dropdown';
 import { PasteSheet, type PasteStatus } from './PasteSheet';
 import { Settings } from './Settings';

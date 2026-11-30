@@ -11,8 +11,24 @@ const listeners = new Set<Listener>();
 
 window.addEventListener('message', (event) => {
   const message = (event.data as { pluginMessage?: ToUi } | null)?.pluginMessage;
-  if (message) for (const listener of listeners) listener(message);
+  if (!message) return;
+  // Something just landed on the canvas (added, dropped or swapped) and is selected there: hand the keyboard back to
+  // Figma, so Delete, arrow keys and shortcuts act on it without clicking it first.
+  if (message.type === 'placed') focusCanvas();
+  for (const listener of listeners) listener(message);
 });
+
+/** Gives keyboard focus back to Figma's canvas: the panel lets go of it and the window around it takes it. */
+export function focusCanvas() {
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  for (const frame of [parent, top]) {
+    try {
+      frame?.focus();
+    } catch {
+      // Not allowed from here; the next one may be.
+    }
+  }
+}
 
 export function onMain(listener: Listener): () => void {
   listeners.add(listener);

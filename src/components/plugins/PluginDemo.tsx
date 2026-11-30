@@ -7,7 +7,7 @@ import { FigmaMark } from './FigmaMark';
 
 /**
  * The /plugins hero: a Figma window with the Motvin plugin open, playing everything the plugin does. The
- * plugin is drawn after its real UI (figma-plugin/src/ui: App.tsx, styles.css, icons.tsx) at its real
+ * plugin is drawn after its real UI (Plugins/Motvin — Inspiration/src/ui: App.tsx, styles.css, icons.tsx) at its real
  * 480px width and scaled down to fit, so its icons, spacing and type are the plugin's own. A pointer runs
  * a script of seven scenes: search and add a screen, add a whole flow, select several, shuffle, match the
  * selected frame, paste from motvin.com, and change the thumbnail size. Each lands on the canvas as the
@@ -40,7 +40,7 @@ function UiIcon({ name }: { name: keyof typeof UI }) {
   );
 }
 
-/** The plugin's own icons (figma-plugin/src/ui/icons.tsx): its drawn ones, and motvin.com's search, filter and menu. */
+/** The plugin's own icons (Plugins/Motvin — Inspiration/src/ui/icons.tsx): its drawn ones, and motvin.com's search, filter and menu. */
 const PI = {
   moon: <><path d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1Z" /><path d="M16.5 3.5v3M15 5h3" /></>,
   chevron: <path d="m6 9 6 6 6-6" />,
