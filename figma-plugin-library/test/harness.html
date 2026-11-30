@@ -1,0 +1,51 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Motvin — Icons, Illustrations & Logos · panel harness</title>
+<style>
+  /* Stands in for Figma: the built panel (dist/ui.html) in a 480×720 frame, its messages answered and logged.
+     Open after `npm run build:local`. ?signedin=1 pretends to be signed in; ?dark=1 uses Figma's dark theme. */
+  body { margin: 0; display: flex; gap: 24px; padding: 24px; background: #e9e9ee; font: 13px/1.4 system-ui, sans-serif; }
+  iframe { width: 480px; height: 720px; border: 0; border-radius: 12px; background: #fff; box-shadow: 0 10px 40px rgba(0, 0, 0, .18); }
+  #log { flex: 1; max-width: 520px; height: 720px; overflow: auto; margin: 0; padding: 12px; border-radius: 12px; background: #111; color: #9f9; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<iframe id="ui" src="../dist/ui.html"></iframe>
+<pre id="log"></pre>
+<script>
+  const qs = new URLSearchParams(location.search);
+  const ui = document.getElementById('ui');
+  const log = (line) => { const el = document.getElementById('log'); el.textContent = `${line}\n${el.textContent}`.slice(0, 20000); };
+  const send = (message) => ui.contentWindow.postMessage({ pluginMessage: message }, '*');
+  let prefs = null;
+  ui.addEventListener('load', () => { if (qs.has('dark')) ui.contentDocument.documentElement.classList.add('figma-dark'); });
+  window.addEventListener('message', (event) => {
+    if (event.source !== ui.contentWindow) return;
+    const data = event.data || {};
+    if (data.pluginDrop) return log(`DROP ${JSON.parse(data.pluginDrop.dropMetadata).item.name} at ${data.pluginDrop.clientX},${data.pluginDrop.clientY}`);
+    const m = data.pluginMessage;
+    if (!m) return;
+    switch (m.type) {
+      case 'load-session':
+        send({ type: 'session', session: qs.has('signedin') ? { access_token: 'x', refresh_token: 'x', expires_at: Date.now() + 3600e3, email: 'designer@example.com', client_id: 'x' } : null, prefs: prefs ?? { welcomed: true } });
+        send({ type: 'selection', count: Number(qs.get('selected') || 0), frame: false });
+        return;
+      case 'save-prefs': prefs = m.prefs; return log(`prefs ${JSON.stringify({ library: m.prefs.library, color: m.prefs.color, sizes: m.prefs.sizes, stroke: m.prefs.stroke })}`);
+      case 'place-items':
+        log(`PLACE ${m.items.length}: ${m.items.map((i) => i.name).join(', ')} | ${m.items[0].svg.length} chars, currentColor left: ${/currentColor/.test(m.items[0].svg)}`);
+        window.__lastSvg = m.items[0].svg;
+        return send({ type: 'placed', count: m.items.length });
+      case 'swap-items':
+        log(`SWAP with ${m.item.name}`);
+        return send({ type: 'placed', count: Number(qs.get('selected') || 1) });
+      case 'read-selection':
+        log('READ selection');
+        return send({ type: 'selected-item', name: qs.get('layer') || 'house-line', item: qs.has('motvin') ? { library: qs.get('motvin'), name: qs.get('layer') || 'house-line' } : null });
+      default: log(`${m.type}`);
+    }
+  });
+</script>
+</body>
+</html>

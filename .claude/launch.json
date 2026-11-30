@@ -4,8 +4,23 @@
     {
       "name": "Motvin Web (Next.js)",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev"],
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
       "port": 3001
+    },
+    {
+      "name": "Icons plugin harness",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "5177",
+        "--directory",
+        "figma-plugin-library"
+      ],
+      "port": 5177
     }
   ]
 }
