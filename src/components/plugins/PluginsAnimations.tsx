@@ -13,7 +13,10 @@ import { useEffect } from 'react';
  *
  * Wide windows only (as on the home page), and never under reduced motion; set
  * up through gsap.matchMedia so it turns on and off as the window is resized.
- * Renders nothing.
+ * It moves the hero's demo slot (.plg-demo-slot), not the window itself: picking
+ * another plugin swaps the window inside the slot, and the animation keeps
+ * running on the slot, so it is never set up again (that would re-pin the hero
+ * and jolt its floating logos). Renders nothing.
  */
 
 const HERO_SCROLL_MIN_WIDTH = 1300;
@@ -52,8 +55,11 @@ export function PluginsAnimations() {
           { clipPath: `inset(0px 0px ${HERO_SCROLL_DISTANCE - HERO_CROP_ROOM}px 0px)`, duration: 0.5, ease: 'sine.inOut' },
           0.1,
         )
+        // The plugin toggle rides up with the window it is docked on.
+        // (The window grows 3% from its bottom edge, so its top rises a little further than the scroll.)
+        .fromTo('.plg-switch', { y: 0 }, { y: () => -(HERO_SCROLL_DISTANCE + (document.querySelector<HTMLElement>('.plg-demo-slot')?.offsetHeight ?? 0) * 0.03), duration: 0.5, ease: 'sine.inOut' }, 0.1)
         .fromTo(
-          '.plg-window',
+          '.plg-demo-slot',
           { scale: 1, y: 0, transformOrigin: '50% 100%' },
           { scale: 1.03, y: -HERO_SCROLL_DISTANCE, transformOrigin: '50% 100%', duration: 0.5, ease: 'sine.inOut' },
           0.1,

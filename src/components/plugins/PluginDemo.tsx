@@ -11,14 +11,14 @@ import { FigmaMark } from './FigmaMark';
  * 480px width and scaled down to fit, so its icons, spacing and type are the plugin's own. A pointer runs
  * a script of seven scenes: search and add a screen, add a whole flow, select several, shuffle, match the
  * selected frame, paste from motvin.com, and change the thumbnail size. Each lands on the canvas as the
- * plugin places it. It starts when the window comes into view; the chips under it jump to a scene. Under
+ * plugin places it. It starts when the window comes into view. Under
  * reduced motion it stays still.
  */
 
 const FIGMA_MARK = <FigmaMark />;
 
 /** Small line icons for the Figma chrome around the plugin (24×24, stroke = currentColor). */
-const UI = {
+export const UI = {
   menu: <path d="M4 7h16M4 12h16M4 17h16" />,
   move: <path d="m6 4 12 6.5-5.5 1.5L10.5 18Z" />,
   frame: <path d="M8 3v18M16 3v18M3 8h18M3 16h18" />,
@@ -32,7 +32,7 @@ const UI = {
   text2: <path d="M6 6h12M12 6v12" />,
 };
 
-function UiIcon({ name }: { name: keyof typeof UI }) {
+export function UiIcon({ name }: { name: keyof typeof UI }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
       {UI[name]}
@@ -41,7 +41,7 @@ function UiIcon({ name }: { name: keyof typeof UI }) {
 }
 
 /** The plugin's own icons (Plugins/Motvin — Inspiration/src/ui/icons.tsx): its drawn ones, and motvin.com's search, filter and menu. */
-const PI = {
+export const PI = {
   moon: <><path d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1Z" /><path d="M16.5 3.5v3M15 5h3" /></>,
   chevron: <path d="m6 9 6 6 6-6" />,
   screens: <rect x="7" y="3" width="10" height="18" rx="2.5" />,
@@ -55,7 +55,7 @@ const PI = {
   match: <><path d="M4 9V4h5M15 4h5v5M4 15v5h5" /><circle cx="14" cy="14" r="3.5" /><path d="m16.6 16.6 3.4 3.4" /></>,
 };
 
-function PIcon({ name, size = 18 }: { name: keyof typeof PI; size?: number }) {
+export function PIcon({ name, size = 18 }: { name: keyof typeof PI; size?: number }) {
   return (
     <svg className="pd-icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
       {PI[name]}
@@ -63,19 +63,19 @@ function PIcon({ name, size = 18 }: { name: keyof typeof PI; size?: number }) {
   );
 }
 
-const SITE_SEARCH = (
+export const SITE_SEARCH = (
   <svg className="pd-icon" width="20" height="20" viewBox="0 0 26 26" fill="none" aria-hidden="true">
     <path d="M21.5668 21.5679L17.2155 17.216M19.4998 11.7009C19.4998 16.0087 16.0076 19.5009 11.6998 19.5009C7.39195 19.5009 3.89977 16.0087 3.89977 11.7009C3.89977 7.3931 7.39195 3.90092 11.6998 3.90092C16.0076 3.90092 19.4998 7.3931 19.4998 11.7009Z" stroke="currentColor" strokeWidth="2.6" strokeLinecap="square" />
   </svg>
 );
-const SITE_FILTER = (
+export const SITE_FILTER = (
   <svg className="pd-icon" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
     <path d="M1 6H9M19 14H11" />
     <path d="M15 9C16.6569 9 18 7.65685 18 6C18 4.34315 16.6569 3 15 3C13.3431 3 12 4.34315 12 6C12 7.65685 13.3431 9 15 9Z" strokeLinecap="round" />
     <path d="M2 14C2 12.3431 3.34315 11 5 11C6.65685 11 8 12.3431 8 14C8 15.6569 6.65685 17 5 17C3.34315 17 2 15.6569 2 14Z" strokeLinecap="round" />
   </svg>
 );
-const SITE_MENU = (
+export const SITE_MENU = (
   <svg className="pd-icon" width="20" height="17" viewBox="0 0 18 15" fill="currentColor" aria-hidden="true">
     <path d="M12.9888 8.11484H13.8888V6.31484H12.9888V7.21484V8.11484ZM1.00391 7.21484V8.11484H12.9888V7.21484V6.31484H1.00391V7.21484Z" />
     <path d="M16.9888 1.9H17.8888V0.1H16.9888V1V1.9ZM1.00391 1V1.9H16.9888V1V0.1H1.00391V1Z" />
@@ -183,8 +183,6 @@ type Beat = {
   reset?: boolean;
 };
 
-const SCENES = ['Search', 'Add a flow', 'Select several', 'Shuffle', 'Match', 'Paste', 'Sizes'];
-
 /** A stable mix of a list for a shuffle turn. */
 function mix<T>(items: T[], turn: number): T[] {
   const out = [...items];
@@ -213,6 +211,9 @@ export function PluginDemo({ apps }: { apps: LandingApp[] }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef<HTMLSpanElement>(null);
+  // The pointer's first spot is set without its glide, so a freshly shown window (a tab switch) does not
+  // slide the pointer in from the corner.
+  const cursorPlaced = useRef(false);
   const viewRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState({ k: 0.708, h: 670 });
   const [canvasSize, setCanvasSize] = useState({ w: 970, h: 720 });
@@ -222,7 +223,7 @@ export function PluginDemo({ apps }: { apps: LandingApp[] }) {
   const flow = flows[0];
   const matchType = pool[4]?.coverType ?? 'home';
 
-  // The script. Each scene starts from the plugin's resting state, so a chip can jump straight to it.
+  // The script. Each scene starts from the plugin's resting state.
   const beats = useMemo<Beat[]>(() => {
     if (!ready || !searched) return [];
     const list: Beat[] = [];
@@ -453,8 +454,18 @@ export function PluginDemo({ apps }: { apps: LandingApp[] }) {
         const r = el?.getBoundingClientRect();
         if (r && r.width) point = { x: (r.left - base.left + r.width * (fallback === 'search' ? 0.3 : 0.55)) / k, y: (r.top - base.top + r.height * 0.55) / k };
       }
-      point ??= { x: canvasEl.offsetWidth * 0.3, y: canvasEl.offsetHeight * 0.72 };
-      cursor.style.transform = `translate(${Math.round(point.x)}px, ${Math.round(point.y)}px)`;
+      point ??= { x: canvasEl.offsetWidth * 0.5, y: canvasEl.offsetHeight * 0.5 };
+      const to = `translate(${Math.round(point.x)}px, ${Math.round(point.y)}px)`;
+      if (cursorPlaced.current) {
+        cursor.style.transform = to;
+      } else {
+        cursor.style.transition = 'none';
+        cursor.style.transform = to;
+        void cursor.offsetWidth;
+        cursor.style.transition = '';
+        cursor.style.visibility = 'visible';
+        cursorPlaced.current = true;
+      }
     };
     place();
     window.addEventListener('resize', place);
@@ -473,13 +484,6 @@ export function PluginDemo({ apps }: { apps: LandingApp[] }) {
     return pool;
   })();
   const resultsKey = ui.mode === 'flows' ? 'flows' : `${ui.results.kind}-${'turn' in ui.results ? ui.results.turn : ''}`;
-  const scene = running && current ? current.scene : -1;
-  const jump = (to: number) => {
-    const index = beats.findIndex((b) => b.scene === to);
-    if (index < 0) return;
-    setRunning(true);
-    apply(index);
-  };
 
   const card = (i: number, body: ReactNode, caption: ReactNode) => {
     const hovered = ui.hover === i;
@@ -743,14 +747,6 @@ export function PluginDemo({ apps }: { apps: LandingApp[] }) {
         </div>
       </div>
 
-      {/* Every action the plugin has: the one playing is lit; click one to see it. */}
-      <div className="plg-scenes" role="group" aria-label="What the plugin does">
-        {SCENES.map((label, i) => (
-          <button key={label} type="button" className={i === scene ? 'is-on' : ''} aria-pressed={i === scene} onClick={() => jump(i)} disabled={!beats.length || (i === 1 && !flow)}>
-            {label}
-          </button>
-        ))}
-      </div>
     </div>
   );
 }

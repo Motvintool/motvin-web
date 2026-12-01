@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import { pageMetadata } from '@/lib/config/share';
-import { FIGMA_PLUGIN_URL } from '@/lib/figma/plugin';
 import { ButtonEffects } from '@/components/landing/ButtonEffects';
 import { ConsentBanners } from '@/components/landing/ConsentBanners';
 import { Footer } from '@/components/landing/Footer';
@@ -18,16 +17,16 @@ import '@/styles/plugins.css';
 import '@/styles/plugin-demo.css';
 
 export const metadata: Metadata = pageMetadata(
-  'Motvin for Figma — real app screens on your canvas',
-  'Search thousands of real screens and flows from shipped apps inside Figma, or copy them on motvin.com and paste them in. Free to browse.',
+  'Motvin for Figma — free plugins for screens, icons, logos and illustrations',
+  'Motvin’s Figma plugins: real app screens and flows, plus 390,000+ icons, brand logos and illustrations as clean vectors. Free, with one Motvin account.',
   '/plugins',
 );
 
 /**
- * /plugins — the Motvin Figma plugin ("Motvin — Inspiration"): what it does
- * and how to get it, in the landing page's clothes, like /mcp. The sections
- * are in PluginsLanding (client: real screens from the library); this file is
- * the page shell.
+ * /plugins — every Motvin plugin for Figma (FIGMA_PLUGINS): what each does and
+ * how to get it, in the landing page's clothes, like /mcp. The sections are in
+ * PluginsLanding (client: real screens from the library); this file is the
+ * page shell.
  */
 export default function PluginsPage() {
   return (
@@ -38,8 +37,8 @@ export default function PluginsPage() {
           <PluginsLanding />
           <ClosingCta
             title="Start every design from what already works."
-            text="Get the plugin, search real apps, and drop their screens straight onto your canvas."
-            primary={{ label: 'Get the Figma plugin', href: FIGMA_PLUGIN_URL, icon: <FigmaMark /> }}
+            text="Get the plugins, search real apps, icons and logos, and drop them straight onto your canvas."
+            primary={{ label: 'Get the Figma plugins', href: '#plg-get', icon: <FigmaMark /> }}
             secondary={{ label: 'Explore the library', href: '/inspirations' }}
           />
         </main>
