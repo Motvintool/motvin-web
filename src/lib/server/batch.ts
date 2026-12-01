@@ -6,7 +6,7 @@ import { activeJob, dismissJob, getJob, killTree, resumeJob, startJob, stopJob }
 import { clearReviewFolder, inspirationsDataDir, reviewFolder, reviewState } from '@/lib/server/reviews';
 import { tagUntaggedFlows } from '@/lib/server/flowKinds';
 import { fillScreenGaps } from '@/lib/server/screenGaps';
-import { importSiteCapture, isSiteCapture } from '@/lib/server/siteImport';
+import { buildSiteReviewPack, importSiteCapture, isSiteCapture } from '@/lib/server/siteImport';
 
 /**
  * Adding many apps at once, with nobody watching.
@@ -90,6 +90,8 @@ export type BatchItem = {
   workMs?: number;
   /** When workMs was last brought up to date while the app was working. */
   countedAt?: number | null;
+  /** An app already in the library, reviewed again (the AI review button): no upload, straight to the review. */
+  again?: boolean;
 };
 
 export type Batch = {
@@ -257,6 +259,88 @@ export function createBatch(input: { createdBy: string; settings: BatchSettings;
   save();
   startBatchRunner();
   return batch;
+}
+
+/**
+ * The AI review button: apps already in the library reviewed again, as one batch that starts at their reviews
+ * (no upload). Each app's newest version on that platform is reviewed; its "reviewed" marks are cleared so the
+ * review runs rather than counting as done. Settings follow the last batch on that platform (reviewer, notices,
+ * how many at once). An app already uploading or reviewing is left out and named in `skipped`.
+ */
+export async function createReviewBatch(input: { createdBy: string; platform: 'ios' | 'webapp' | 'site'; apps: Array<{ appId: string; title: string }> }): Promise<{ batch: Batch | null; skipped: string[] }> {
+  load();
+  const { platform } = input;
+  const label = platform === 'site' ? 'Sites' : platform === 'webapp' ? 'Web Apps' : 'iOS';
+  const now = new Date().toISOString();
+  const skipped: string[] = [];
+  const items: BatchItem[] = [];
+  for (const { appId, title } of input.apps) {
+    const versionsDir = join(inspirationsDataDir(), 'screens', platform, appId, 'versions');
+    const version = existsSync(versionsDir) ? readdirSync(versionsDir).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().pop() : undefined;
+    if (!version) { skipped.push(`${title} (nothing on ${label} yet)`); continue; }
+    const busy = runner.batches.some((b) => b.settings.platform === platform && b.items.some((it) => it.appId === appId && ACTIVE.includes(it.stage)));
+    if (busy) { skipped.push(`${title} (already uploading or reviewing)`); continue; }
+    // A website's review package is built here from the library; an app's is built by the review itself (step 1).
+    if (platform === 'site') await buildSiteReviewPack(appId, version);
+    rmSync(join(reviewFolder(appId, platform, version), 'reviewed.json'), { force: true });
+    const marksFile = join(inspirationsDataDir(), 'reviewed.json');
+    try {
+      const marks = JSON.parse(readFileSync(marksFile, 'utf-8')) as Record<string, unknown>;
+      if (marks[`${appId}-${platform}-${version}`]) {
+        delete marks[`${appId}-${platform}-${version}`];
+        writeFileSync(marksFile, `${JSON.stringify(marks, null, 2)}\n`);
+      }
+    } catch {
+      // No list yet.
+    }
+    items.push({
+      id: `${items.length + 1}`,
+      title,
+      video: '',
+      ownsVideo: false,
+      appId,
+      detectIndustry: false,
+      stage: 'review-queued',
+      note: 'AI review: waiting for its turn',
+      jobId: null,
+      version,
+      uploadTries: 0,
+      reviewTries: 0,
+      waitUntil: null,
+      startedAt: now,
+      uploadedAt: now,
+      reviewStartedAt: null,
+      finishedAt: null,
+      result: { appName: title, screens: 0, flows: 0, problems: 0 },
+      again: true,
+    });
+  }
+  if (!items.length) return { batch: null, skipped };
+  const last = [...runner.batches].reverse().find((b) => b.settings.platform === platform)?.settings;
+  const batch: Batch = {
+    id: `batch-${Date.now().toString(36)}`,
+    createdAt: now,
+    createdBy: input.createdBy,
+    settings: {
+      cleanup: 'automatic',
+      review: 'auto',
+      afterReview: last?.afterReview ?? 'cleanup',
+      platform,
+      version: null,
+      notify: last?.notify ?? 'each',
+      appsAtOnce: last?.appsAtOnce ?? 3,
+      reviewer: last?.reviewer ?? 'claude',
+      reviewModel: 'sonnet',
+    },
+    state: 'running',
+    finishedAt: null,
+    items,
+  };
+  runner.batches.push(batch);
+  save();
+  logLine(`AI review started for ${items.length} ${label} app${items.length === 1 ? '' : 's'}: ${items.map((it) => it.title).join(', ')}`);
+  startBatchRunner();
+  return { batch, skipped };
 }
 
 /** Pause, resume, retry an item, skip an item, stop the batch after the apps under way, or stop it now. */
@@ -660,7 +744,8 @@ function startNextReview(batch: Batch): boolean {
   }
   const { platform } = batch.settings;
   // Already reviewed (the admin did it meanwhile): straight to the end.
-  if (reviewState(item.appId, platform, item.version).reviewed && !reviewState(item.appId, platform, item.version).problems.length) return finishReview(batch, item);
+  // (Not for the AI review button: it is reviewed again on purpose.)
+  if (!item.again && reviewState(item.appId, platform, item.version).reviewed && !reviewState(item.appId, platform, item.version).problems.length) return finishReview(batch, item);
   const prompt = site ? [
     `Follow motvin-web/docs/review-motvin-site.md to review ${item.appId} site ${item.version}.`,
     'You are running unattended, started by the Motvin batch queue: nobody will answer questions, so make every decision the steps describe yourself.',
@@ -808,7 +893,8 @@ function countScreens(appId: string, platform: string, version: string | null): 
   if (!version) return {};
   try {
     const dir = join(inspirationsDataDir(), 'screens', platform, appId, 'versions', version);
-    const walk = (path: string): number => readdirSync(path, { withFileTypes: true }).reduce((n, entry) => n + (entry.isDirectory() ? walk(join(path, entry.name)) : /\.(webp|png|jpe?g)$/i.test(entry.name) ? 1 : 0), 0);
+    // A long page's extra parts ("7.part2.webp") are the same page, not more pages.
+    const walk = (path: string): number => readdirSync(path, { withFileTypes: true }).reduce((n, entry) => n + (entry.isDirectory() ? walk(join(path, entry.name)) : /\.(webp|png|jpe?g)$/i.test(entry.name) && !/\.part\d+\.[a-z]+$/i.test(entry.name) ? 1 : 0), 0);
     // A website counts its pages; its sections are parts of them.
     if (platform === 'site' && existsSync(join(dir, 'pages'))) return { screens: walk(join(dir, 'pages')), sections: existsSync(join(dir, 'sections')) ? walk(join(dir, 'sections')) : 0, flows: 0 };
     const flows = (JSON.parse(readFileSync(join(inspirationsDataDir(), 'flows.json'), 'utf-8')) as { flows: Array<{ appId: string; screenIds?: string[] }> }).flows.filter((flow) => flow.appId === appId && (flow.screenIds ?? []).some((sid) => sid.includes(`-versions-${version}-`))).length;

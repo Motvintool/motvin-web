@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const plugin = resolve(here, '..', '..', '..');
@@ -26,6 +27,72 @@ if (!app || !/^\d{4}-\d{2}-\d{2}$/.test(version ?? '')) {
 const reviewDir = join(data, '..', 'reviews', `${app}-site-${version}`);
 const versionDir = join(data, 'screens', 'site', app, 'versions', version);
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf-8'));
+
+/** A section picture in grey at 480 px wide, with plain strips at its top and bottom left out. */
+async function grey(rel) {
+  const file = join(reviewDir, rel);
+  const { width = 1 } = await sharp(file).metadata();
+  const big = await sharp(file).resize({ width: 480 }).greyscale().raw().toBuffer({ resolveWithObject: true });
+  const W = big.info.width; const H = big.info.height;
+  const flat = (y) => { let lo = 255; let hi = 0; for (let x = 0; x < W; x++) { const v = big.data[y * W + x]; if (v < lo) lo = v; if (v > hi) hi = v; } return hi - lo < 6; };
+  let top = 0; let bottom = H;
+  while (top < bottom && flat(top)) top++;
+  while (bottom > top && flat(bottom - 1)) bottom--;
+  const k = width / W;
+  const { data, info } = await sharp(file)
+    .extract({ left: 0, top: Math.round(top * k), width, height: Math.max(1, Math.round(Math.max(1, bottom - top) * k)) })
+    .resize({ width: 480 }).greyscale().raw().toBuffer({ resolveWithObject: true });
+  return { data, w: info.width, h: info.height };
+}
+
+/** What is drawn, not its colours: each pixel that stands out from its row's background (text, icons, lines). */
+function ink(g) {
+  const m = new Uint8Array(g.w * g.h);
+  for (let y = 0; y < g.h; y++) {
+    const hist = new Uint32Array(256);
+    for (let x = 0; x < g.w; x++) hist[g.data[y * g.w + x]]++;
+    let bg = 0;
+    for (let v = 1; v < 256; v++) if (hist[v] > hist[bg]) bg = v;
+    for (let x = 0; x < g.w; x++) m[y * g.w + x] = Math.abs(g.data[y * g.w + x] - bg) > 30 ? 1 : 0;
+  }
+  return m;
+}
+
+/**
+ * Whether a later copy of the site's header or footer (paths in the review pack) really looks different from the
+ * first. What is drawn is compared, not colours, so the same bar on grey or on white, with or without a banner
+ * over it, is the same. It differs when its drawing does not line up with the first's (over 65% of drawn pixels
+ * apart at the best place), or when it adds drawing the first does not have (an extra row of icons). Checked on a
+ * real site's 23 repeats: every same copy and every different one judged right.
+ */
+async function looksDifferent(firstRel, laterRel) {
+  try {
+    const [first, later] = await Promise.all([grey(firstRel), grey(laterRel)]);
+    const laterTaller = later.h > first.h;
+    const [tall, short] = laterTaller ? [later, first] : [first, later];
+    const mt = ink(tall); const ms = ink(short);
+    let best = Infinity; let at = 0;
+    for (let off = 0; off + short.h <= tall.h; off++) {
+      let either = 0; let miss = 0;
+      for (let r = 0; r < short.h; r++) for (let c = 0; c < tall.w; c++) {
+        const x = mt[(off + r) * tall.w + c]; const y = ms[r * short.w + c];
+        if (x || y) { either++; if (x !== y) miss++; }
+      }
+      const v = either ? miss / either : 1;
+      if (v < best) { best = v; at = off; }
+    }
+    let added = 0;
+    if (laterTaller) {
+      let total = 0; let outside = 0;
+      for (let r = 0; r < tall.h; r++) for (let c = 0; c < tall.w; c++) if (mt[r * tall.w + c]) { total++; if (r < at || r >= at + short.h) outside++; }
+      added = total ? outside / total : 0;
+    }
+    return best > 0.65 || added > 0.15;
+  } catch {
+    // A picture that cannot be read is not held against the review.
+    return true;
+  }
+}
 const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 
 // Pages and sections sit in a folder per page, named after the page (pages/Home/1, sections/Home/1-1); an older
@@ -60,7 +127,9 @@ function arrangePageFolders() {
       const folder = folders.get(Number(key.split('-')[0]));
       if (!folder || rel === `${group}/${folder}/${key}`) continue;
       mkdirSync(join(root, folder), { recursive: true });
-      for (const ext of ['.webp', '.json']) if (existsSync(join(versionDir, `${rel}${ext}`))) renameSync(join(versionDir, `${rel}${ext}`), join(root, folder, `${key}${ext}`));
+      // Its picture, sidecar and any parts ("7.part2.webp") move together.
+      const from = join(versionDir, dirname(rel));
+      for (const f of readdirSync(from)) if (f.startsWith(`${key}.`)) renameSync(join(from, f), join(root, folder, f));
     }
     for (const entry of readdirSync(root, { withFileTypes: true })) if (entry.isDirectory() && readdirSync(join(root, entry.name)).length === 0) rmSync(join(root, entry.name), { recursive: true });
   }
@@ -108,20 +177,45 @@ for (const page of pack.pages) {
     if (!verdictOk(c.verdict, SECTION.get(c.sectionType))) problems.push(`section ${s.key}: needs a verdict saying what it shows (4 words or more)`);
   }
 }
-// The site's header, its menus and its footer are captured again on every page: kept once (on the first page that
-// has them), each repeat on a later page is removed — unless the reviewer says how it differs ("differs").
+// The site's header, its menus and its footer are captured again on every page: kept once, on the FIRST page that
+// has them, and each repeat on a later page is removed — unless it really looks different. "differs" alone is not
+// trusted: the two pictures are compared, and a repeat that looks the same is refused whatever the reviewer says.
 const SHARED = new Set(['navigation', 'nav-menu', 'footer']);
+// A removed section counts as what the recorder saw (its menu stays a menu), so removing the first copy under
+// another type cannot move a menu, header or footer to a later page.
+const typeOf = (s) => (sectionsIn[s.key]?.remove === true ? s.sectionType : sectionsIn[s.key]?.sectionType ?? s.sectionType);
+const sameKey = (s) => `${typeOf(s)}|${(s.heading ?? '').trim().toLowerCase()}`;
+// The first copy of each, on the first kept page, whether the reviewer kept it or not.
 const firstOf = new Map();
+for (const page of pack.pages) {
+  if (removedPages.has(page.n)) continue;
+  for (const s of page.sections) if (SHARED.has(typeOf(s)) && !firstOf.has(sameKey(s))) firstOf.set(sameKey(s), { key: s.key, page: page.n, look: s.look });
+}
 for (const page of pack.pages) {
   if (removedPages.has(page.n)) continue;
   for (const s of page.sections) {
     const c = sectionsIn[s.key];
     if (!c || c.remove === true || !SHARED.has(c.sectionType)) continue;
-    const same = `${c.sectionType}|${(s.heading ?? '').trim().toLowerCase()}`;
-    const first = firstOf.get(same);
-    if (!first) firstOf.set(same, { key: s.key, page: page.n });
-    else if (first.page !== page.n && !(typeof c.differs === 'string' && c.differs.trim().split(/\s+/).length >= 4)) {
-      problems.push(`section ${s.key}: repeats ${first.key} (the same ${SECTION.get(c.sectionType)}${s.heading ? ` "${s.heading}"` : ''} on page ${first.page}) — remove it, or say how it differs ("differs", 4 words or more)`);
+    const first = firstOf.get(sameKey(s));
+    if (!first || first.key === s.key || first.page === page.n) continue;
+    const label = `${SECTION.get(c.sectionType)}${s.heading ? ` "${s.heading}"` : ''}`;
+    // A header menu ("Watch menu") is the site's own, the same on every page: it is kept on the first page that has
+    // it and nowhere else — however its picture differs (each catches a slice of its page under it).
+    if (c.sectionType === 'nav-menu') {
+      problems.push(sectionsIn[first.key]?.remove === true
+        ? `section ${s.key}: the ${label} belongs on page ${first.page}, the first page that has it — keep ${first.key} and remove this one`
+        : `section ${s.key}: the ${label} is already kept as ${first.key} on page ${first.page} — remove this one`);
+      continue;
+    }
+    // The first copy goes, a later one stays: the header and footer belong on the first page (Home), not moved later.
+    if (sectionsIn[first.key]?.remove === true && !(await looksDifferent(first.look, s.look))) {
+      problems.push(`section ${s.key}: the same ${label} as ${first.key} on page ${first.page}, which is removed — keep ${first.key} (the first page that has it) and remove this one`);
+      continue;
+    }
+    if (!(typeof c.differs === 'string' && c.differs.trim().split(/\s+/).length >= 4)) {
+      problems.push(`section ${s.key}: repeats ${first.key} (the same ${label} on page ${first.page}) — remove it, or say how it differs ("differs", 4 words or more)`);
+    } else if (!(await looksDifferent(first.look, s.look))) {
+      problems.push(`section ${s.key}: says it differs from ${first.key}, but the two pictures look the same — remove it`);
     }
   }
 }
@@ -147,6 +241,24 @@ else {
   // 45 characters is what the library's taglines run to: it fits two lines under the app's name on its page.
   if (words < 3 || info.tagline.trim().length > 45) problems.push(`app: tagline must be 3 words or more and at most 45 characters (now ${info.tagline.trim().length}) — like "Online design and publishing with templates"`);
   else if (/[.!]$/.test(info.tagline.trim())) problems.push('app: tagline is a phrase, not a sentence — drop the final full stop');
+  // "saas" is what every new site comes in as, so keeping it is easy to do without deciding. Keeping it, or not
+  // picking "ecommerce" for a site that sells things, needs a reason: what software it sells, or why it is no shop.
+  const why = typeof info.industryWhy === 'string' ? info.industryWhy.trim() : '';
+  const reasoned = why.split(/\s+/).filter(Boolean).length >= 4;
+  const shopPages = pack.pages
+    .filter((p) => !removedPages.has(p.n))
+    .filter((p) => {
+      try {
+        return /(^|\/)(store|shop|cart|bag|basket|checkout|buy)(\/|$)/i.test(new URL(p.url).pathname);
+      } catch {
+        return false;
+      }
+    });
+  if (shopPages.length && info.industry !== 'ecommerce' && !reasoned) {
+    problems.push(`app: industry "${info.industry}", but the site sells things — ${shopPages.map((p) => `page ${p.n} (${new URL(p.url).pathname})`).join(', ')} — pick "ecommerce", or say in "industryWhy" why it is not a shop`);
+  } else if (info.industry === 'saas' && !reasoned) {
+    problems.push('app: industry "saas" is what every new site comes in as — keep it only for a site that sells software to use (say which in "industryWhy", 4 words or more), else pick what it is for');
+  }
 }
 
 // Look again: once the first pass is complete, the spots where a review tends to slip are listed in
@@ -215,7 +327,10 @@ let fixes = 0;
 const where = sitePaths('sections');
 const pageAt = sitePaths('pages');
 const drop = (rel) => {
-  for (const ext of ['.webp', '.json']) rmSync(join(versionDir, `${rel}${ext}`), { force: true });
+  // Its picture, sidecar and any parts ("7.part2.webp").
+  const folder = join(versionDir, dirname(rel));
+  const key = rel.split('/').pop();
+  if (existsSync(folder)) for (const f of readdirSync(folder)) if (f.startsWith(`${key}.`)) rmSync(join(folder, f), { force: true });
   fixes += 1;
 };
 for (const page of pack.pages) {
@@ -239,6 +354,48 @@ for (const page of pack.pages) {
     const smeta = readJson(sside);
     if (smeta.sectionType !== sc.sectionType) fixes += 1;
     writeJson(sside, { ...smeta, sectionType: sc.sectionType, fineType: sc.sectionType, name: SECTION.get(sc.sectionType), pageType: c.pageType, reviewNote: sc.verdict.trim() });
+  }
+}
+
+// The site's header menus all belong on its first page (Home). One the first page's capture missed, kept on a
+// later page (the first that has it), moves to the first page: after the first page's own menus, with that page's
+// facts. Its picture is the same menu, so nothing is lost and Home shows the whole menu bar's menus together.
+{
+  const firstPage = pack.pages.find((p) => !removedPages.has(p.n));
+  if (firstPage) {
+    const now = sitePaths('sections');
+    const firstMeta = pageAt.has(String(firstPage.n)) ? readJson(join(versionDir, `${pageAt.get(String(firstPage.n))}.json`)) : {};
+    const usedK = new Set([...firstPage.sections.map((x) => Number(String(x.key).split('-')[1])), ...[...now.keys()].filter((k) => k.startsWith(`${firstPage.n}-`)).map((k) => Number(k.split('-')[1]))]);
+    const menuOrders = [...now.entries()].filter(([k]) => k.startsWith(`${firstPage.n}-`)).map(([, rel]) => readJson(join(versionDir, `${rel}.json`))).filter((m) => m.sectionType === 'nav-menu').map((m) => Number(m.order) || 0);
+    let order = menuOrders.length ? Math.max(...menuOrders) : 1000 + firstPage.n * 100 + 1;
+    for (const page of pack.pages) {
+      if (page.n === firstPage.n || removedPages.has(page.n)) continue;
+      for (const sec of page.sections) {
+        const rel = now.get(sec.key);
+        if (!rel) continue;
+        const meta = readJson(join(versionDir, `${rel}.json`));
+        if (meta.sectionType !== 'nav-menu') continue;
+        let k = Math.max(0, ...usedK) + 1;
+        usedK.add(k);
+        order += 0.01;
+        const key = `${firstPage.n}-${k}`;
+        writeJson(join(versionDir, 'sections', `${key}.json`), {
+          ...meta,
+          pageType: firstMeta.pageType ?? meta.pageType,
+          ...(firstMeta.customName ? { customName: firstMeta.customName } : {}),
+          parentPage: `pages/${firstPage.n}`,
+          order: Math.round(order * 100) / 100,
+        });
+        if (!firstMeta.customName) {
+          const moved = readJson(join(versionDir, 'sections', `${key}.json`));
+          delete moved.customName;
+          writeJson(join(versionDir, 'sections', `${key}.json`), moved);
+        }
+        renameSync(join(versionDir, `${rel}.webp`), join(versionDir, 'sections', `${key}.webp`));
+        rmSync(join(versionDir, `${rel}.json`), { force: true });
+        fixes += 1;
+      }
+    }
   }
 }
 

@@ -6,6 +6,7 @@ import { inspirationsApi } from '@/lib/inspirations/api';
 import type { App, Screen } from '@/lib/inspirations/types';
 import { addWatermarkToBlob } from '@/lib/inspirations/watermark';
 import { COPY_TO_FIGMA_ICON, useCopyToFigma } from '@/components/figma/useCopyToFigma';
+import { screenImageBlob } from '@/lib/inspirations/screenImage';
 import { useDownloadGate } from './useDownloadGate';
 import { useToast } from './Toast';
 
@@ -158,9 +159,9 @@ export function useScreenContextMenu(screen: Screen | null, app: App | null | un
 
   // The screenshot with the app's watermark, as the copy and download hand it over.
   const watermarked = useCallback(async () => {
-    const src = screen ? inspirationsApi.mediaUrl(screen.url) : null;
-    if (!src) throw new Error('No source');
-    const blob = await (await fetch(src)).blob();
+    if (!screen) throw new Error('No source');
+    // A website page saved in parts comes back as one picture.
+    const blob = await screenImageBlob(screen);
     return addWatermarkToBlob(blob, app?.name, app ? inspirationsApi.mediaUrl(app.logo) : undefined);
   }, [app, screen]);
 

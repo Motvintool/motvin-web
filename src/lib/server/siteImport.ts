@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import sharp from 'sharp';
-import { inspirationsDataDir, reviewFolder } from '@/lib/server/reviews';
+import { inspirationsDataDir, reviewFolder } from './reviews';
 
 /**
  * Web (sites) in Agent Upload. A website is not a video: the Motvin Web Recorder saves each site as a folder
@@ -21,6 +21,8 @@ type SitePage = {
   /** Its own name, typed in the recorder when no type fits ("Integrations Hub"). */
   customName?: string;
   file: string;
+  /** A page taller than WebP holds: its other parts, top to bottom, after `file` (the top). */
+  parts?: string[];
   cssHeight: number;
   /** A section with top null is an overlay (an open navigation menu): it has no place in the page's height. */
   sections: Array<{ k: number; file: string; sectionType: string; top: number | null; height: number | null; heading?: string }>;
@@ -120,7 +122,9 @@ export function arrangePageFolders(versionDir: string): void {
       const folder = folders.get(Number(key.split('-')[0]));
       if (!folder || rel === `${group}/${folder}/${key}`) continue;
       mkdirSync(join(root, folder), { recursive: true });
-      for (const ext of ['.webp', '.json']) if (existsSync(join(versionDir, `${rel}${ext}`))) renameSync(join(versionDir, `${rel}${ext}`), join(root, folder, `${key}${ext}`));
+      // Its picture, sidecar and any parts ("7.part2.webp") move together.
+      const from = join(versionDir, dirname(rel));
+      for (const f of readdirSync(from)) if (f.startsWith(`${key}.`)) renameSync(join(from, f), join(root, folder, f));
     }
     for (const entry of readdirSync(root, { withFileTypes: true })) {
       if (entry.isDirectory() && readdirSync(join(root, entry.name)).length === 0) rmSync(join(root, entry.name), { recursive: true });
@@ -155,12 +159,15 @@ export async function importSiteCapture(dir: string, appId: string, version: str
   mkdirSync(join(versionDir, 'pages'), { recursive: true });
   mkdirSync(join(versionDir, 'sections'), { recursive: true });
   let sections = 0;
-  site.pages.forEach((page, i) => {
+  for (const [i, page] of site.pages.entries()) {
     const n = i + 1;
-    copyFileSync(join(dir, page.file), join(versionDir, 'pages', `${n}.webp`));
+    // The page's picture, with long empty stretches shortened; a page taller than WebP holds is written in parts
+    // ("7.webp" its top, then "7.part2.webp"…). `place` gives a section's share of the page as written.
+    const { parts, place } = await writeLibraryPage(dir, page, join(versionDir, 'pages'), n);
     const custom = ownName(page.customName);
     writeJson(join(versionDir, 'pages', `${n}.json`), {
       name: custom ?? pageName(page.pageType),
+      ...(parts.length ? { parts } : {}),
       // A page named by hand keeps that name; its sections carry it as their page's name.
       ...(custom ? { customName: custom } : {}),
       screenType: SCREEN_TYPE_OF[page.pageType] ?? 'other',
@@ -186,18 +193,99 @@ export async function importSiteCapture(dir: string, appId: string, version: str
         ...(custom ? { customName: custom } : {}),
         parentPage: `pages/${n}`,
         // Where it sits in its page, as a share of the page's height: the full-page view scrolls to it.
-        top: s.top === null ? null : Math.round((s.top / page.cssHeight) * 10000) / 10000,
-        height: s.height === null ? null : Math.round((s.height / page.cssHeight) * 10000) / 10000,
+        ...(s.top === null || s.height === null ? { top: null, height: null } : place(s.top, s.height)),
         heading: s.heading ?? '',
         capturedAt: version,
         order: 1000 + n * 100 + s.k,
       });
     }
-  });
+  }
   arrangePageFolders(versionDir);
   await rebuildLibrary();
   await buildSiteReviewPack(appId, version);
   return { pages: site.pages.length, sections };
+}
+
+/** WebP holds at most this many pixels of height: a taller page is written in parts. */
+const WEBP_MAX = 16383;
+/** An empty stretch taller than this (CSS px) is a scroll scene's room; it is cut down to BLANK_KEEP. */
+const BLANK_GAP = 240;
+const BLANK_KEEP = 120;
+
+/**
+ * Writes a page's picture into the library: its parts joined, any empty stretch of one flat colour taller than
+ * BLANK_GAP (a scroll scene's room, which a still picture shows as a blank band) cut down to BLANK_KEEP, half
+ * kept at each end, and written again in parts no taller than WebP holds. The same rule the recorder uses on
+ * sections, so a page and its sections look alike. `place` turns a section's CSS position into its share of the
+ * page as written, so the page view still scrolls to the right spot. The recording itself is never changed.
+ */
+export async function writeLibraryPage(dir: string, page: SitePage, pagesDir: string, n: number): Promise<{ parts: string[]; place: (top: number, height: number) => { top: number; height: number } }> {
+  const files = [page.file, ...(page.parts ?? [])].map((f) => join(dir, f));
+  const metas = await Promise.all(files.map((f) => sharp(f, { limitInputPixels: false }).metadata()));
+  const width = metas[0].width ?? 0;
+  const height = metas.reduce((sum, m) => sum + (m.height ?? 0), 0);
+  let y0 = 0;
+  const composite = files.map((f, i) => { const c = { input: f, left: 0, top: y0 }; y0 += metas[i].height ?? 0; return c; });
+  const { data, info } = await sharp({ create: { width, height, channels: 3, background: '#ffffff' }, limitInputPixels: false })
+    .composite(composite).raw().toBuffer({ resolveWithObject: true });
+  const scale = page.cssHeight ? height / page.cssHeight : 1;
+  const keep = keptRows(data, info.width, info.channels, height, scale);
+  const newHeight = keep.reduce((sum, [a, b]) => sum + b - a, 0);
+  const rows = newHeight < height ? Buffer.concat(keep.map(([a, b]) => data.subarray(a * info.width * info.channels, b * info.width * info.channels))) : data;
+  const parts: string[] = [];
+  for (let top = 0, k = 1; top < newHeight; top += WEBP_MAX, k += 1) {
+    const name = k === 1 ? `${n}.webp` : `${n}.part${k}.webp`;
+    await sharp(rows, { raw: { width: info.width, height: newHeight, channels: info.channels }, limitInputPixels: false })
+      .extract({ left: 0, top, width: info.width, height: Math.min(WEBP_MAX, newHeight - top) })
+      .webp({ quality: 88 })
+      .toFile(join(pagesDir, name));
+    if (k > 1) parts.push(name);
+  }
+  // A page pixel's place once the empty stretches are cut: rows inside a cut land on the cut.
+  const at = (px: number) => {
+    let out = 0;
+    for (const [a, b] of keep) {
+      if (px <= a) break;
+      out += Math.min(px, b) - a;
+    }
+    return out;
+  };
+  const share = (v: number) => Math.round((v / newHeight) * 10000) / 10000;
+  const place = (top: number, h: number) => {
+    const from = at(top * scale);
+    return { top: share(from), height: share(at((top + h) * scale) - from) };
+  };
+  return { parts, place };
+}
+
+/** The row ranges of a page picture to keep: every row, except the middle of a long stretch of one flat colour. */
+function keptRows(data: Buffer, width: number, channels: number, height: number, scale: number): Array<[number, number]> {
+  const stride = width * channels;
+  const gap = Math.round(BLANK_GAP * scale);
+  const half = Math.round((BLANK_KEEP * scale) / 2);
+  const step = Math.max(1, Math.floor(width / 480));
+  const flat = (y: number) => {
+    const o = y * stride;
+    for (let x = step; x < width; x += step) {
+      const p = o + x * channels;
+      if (Math.abs(data[p] - data[o]) > 6 || Math.abs(data[p + 1] - data[o + 1]) > 6 || Math.abs(data[p + 2] - data[o + 2]) > 6) return false;
+    }
+    return true;
+  };
+  const same = (a: number, b: number) => Math.abs(data[a * stride] - data[b * stride]) <= 6 && Math.abs(data[a * stride + 1] - data[b * stride + 1]) <= 6 && Math.abs(data[a * stride + 2] - data[b * stride + 2]) <= 6;
+  const keep: Array<[number, number]> = [];
+  for (let y = 0; y < height;) {
+    const start = y;
+    if (!flat(y)) {
+      while (y < height && !flat(y)) y++;
+      keep.push([start, y]);
+      continue;
+    }
+    while (y < height && flat(y) && same(y, start)) y++;
+    if (y - start > gap) keep.push([start, start + half], [y - half, y]);
+    else keep.push([start, y]);
+  }
+  return keep;
 }
 
 /** The backend's own manifest build; the running backend picks the new manifest up by itself. */
@@ -241,7 +329,15 @@ export async function buildSiteReviewPack(appId: string, version: string): Promi
     // The first screen and a bit, as a visitor first sees it; then the whole page, small.
     const topHeight = Math.min(height, Math.round(width * 0.9));
     await sharp(image).extract({ left: 0, top: 0, width, height: topHeight }).resize({ width: 1200 }).jpeg({ quality: 80 }).toFile(join(dir, 'look', `page-${n}-top.jpg`));
-    await sharp(image).resize({ width: 360 }).jpeg({ quality: 72 }).toFile(join(dir, 'look', `page-${n}-overview.jpg`));
+    // The whole page, small: a page in parts is put back together first.
+    const partFiles = (Array.isArray(meta.parts) ? (meta.parts as string[]) : []).map((f) => join(versionDir, dirname(pagePaths.get(base)!), f));
+    if (!partFiles.length) await sharp(image).resize({ width: 360 }).jpeg({ quality: 72 }).toFile(join(dir, 'look', `page-${n}-overview.jpg`));
+    else {
+      const strips = await Promise.all([image, ...partFiles].map((f) => sharp(f, { limitInputPixels: false }).resize({ width: 360 }).png().toBuffer({ resolveWithObject: true })));
+      let y = 0;
+      const composite = strips.map(({ data, info }) => { const c = { input: data, left: 0, top: y }; y += info.height; return c; });
+      await sharp({ create: { width: 360, height: y, channels: 3, background: '#ffffff' } }).composite(composite).jpeg({ quality: 72 }).toFile(join(dir, 'look', `page-${n}-overview.jpg`));
+    }
     const sections: PackSection[] = [];
     for (const key of [...where.keys()].filter((k) => k.startsWith(`${n}-`)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) {
       const smeta = read(join(versionDir, `${where.get(key)}.json`));

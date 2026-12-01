@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 // The Web (sites) review check, run as the review runs it, on a made-up upload: two pages that both carry the
@@ -28,7 +29,7 @@ const pack = {
 };
 const say = (what: string) => `${what} shown in this section's picture`;
 const base = () => ({
-  app: { industry: 'saas', tagline: 'Payroll for global teams' },
+  app: { industry: 'saas', industryWhy: 'Sells payroll software to companies', tagline: 'Payroll for global teams' } as Record<string, unknown>,
   pages: { 1: { pageType: 'landing', verdict: 'Home page with hero and footer' }, 2: { pageType: 'pricing', verdict: 'Pricing page with three plans' } },
   sections: {
     '1-1': { sectionType: 'navigation', verdict: say('Top bar with logo') },
@@ -65,7 +66,7 @@ describe('the site review check', () => {
     const out = check(base());
     expect(out).toContain('review check: 3 problem(s) left');
     expect(out).toContain('section 2-1: repeats 1-1');
-    expect(out).toContain('section 2-2: repeats 1-2 (the same Navigation Menu "Products menu" on page 1)');
+    expect(out).toContain('section 2-2: the Navigation Menu "Products menu" is already kept as 1-2 on page 1 — remove this one');
     expect(out).toContain('section 2-4: repeats 1-4');
   });
 
@@ -78,6 +79,55 @@ describe('the site review check', () => {
     const out = check(fixed);
     expect(out).not.toContain('repeats');
     expect(out).toContain('rebuilding the library failed');
+  });
+
+  it('refuses a repeat said to differ when its picture looks the same', async () => {
+    // The same top bar on both pages.
+    mkdirSync(join(reviewDir, 'look'), { recursive: true });
+    for (const key of ['1-1', '2-1']) await sharp({ create: { width: 600, height: 60, channels: 3, background: '#f2f2f2' } }).composite([{ input: { create: { width: 400, height: 20, channels: 3, background: '#222222' } }, left: 100, top: 20 }]).jpeg().toFile(join(reviewDir, 'look', `section-${key}.jpg`));
+    const c = base();
+    c.sections['2-1'] = { sectionType: 'navigation', verdict: say('The top bar again'), differs: 'It has a different product strip' };
+    c.sections['2-2'] = { remove: true, verdict: 'The same Products menu as page 1' };
+    c.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    expect(check(c)).toContain('section 2-1: says it differs from 1-1, but the two pictures look the same');
+  });
+
+  it('keeps a menu on the first page that has it, not a later one', async () => {
+    mkdirSync(join(reviewDir, 'look'), { recursive: true });
+    for (const key of ['1-2', '2-2']) await sharp({ create: { width: 600, height: 300, channels: 3, background: '#ffffff' } }).composite([{ input: { create: { width: 300, height: 200, channels: 3, background: '#335577' } }, left: 50, top: 50 }]).jpeg().toFile(join(reviewDir, 'look', `section-${key}.jpg`));
+    const c = base();
+    c.sections['1-2'] = { remove: true, verdict: 'Moved to the later page instead' };
+    c.sections['2-1'] = { remove: true, verdict: 'The same top bar as page 1' };
+    c.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    expect(check(c)).toContain('belongs on page 1, the first page that has it — keep 1-2 and remove this one');
+    // Removing the first copy under another type changes nothing: it is still the menu on page 1.
+    c.sections['1-2'] = { remove: true, sectionType: 'content', verdict: 'Not a menu, just a panel' };
+    expect(check(c)).toContain('belongs on page 1, the first page that has it — keep 1-2 and remove this one');
+  });
+
+  it('moves a menu the first page missed to the first page', () => {
+    // Page 1 has no Products menu of its own here; page 2 has one, kept.
+    const version = join(data, 'screens', 'site', APP, 'versions', VERSION);
+    mkdirSync(join(version, 'pages'), { recursive: true });
+    mkdirSync(join(version, 'sections'), { recursive: true });
+    writeFileSync(join(version, 'pages', '1.json'), JSON.stringify({ name: 'Home', kind: 'page', pageType: 'landing' }));
+    writeFileSync(join(version, 'pages', '2.json'), JSON.stringify({ name: 'Pricing Page', kind: 'page', pageType: 'pricing' }));
+    for (const key of ['1-1', '1-3', '1-4', '2-1', '2-2', '2-3', '2-4']) {
+      writeFileSync(join(version, 'sections', `${key}.json`), JSON.stringify({ kind: 'section', sectionType: key.endsWith('-2') ? 'nav-menu' : 'content', heading: key === '2-2' ? 'Products menu' : '', parentPage: `pages/${key[0]}`, order: 1000 + Number(key[0]) * 100 + Number(key[2]) }));
+      writeFileSync(join(version, 'sections', `${key}.webp`), 'x');
+    }
+    const p = JSON.parse(JSON.stringify(pack));
+    p.pages[0].sections = p.pages[0].sections.filter((x: { key: string }) => x.key !== '1-2');
+    writeFileSync(join(reviewDir, 'site-review.json'), JSON.stringify(p));
+    const c = base();
+    delete c.sections['1-2'];
+    c.sections['2-1'] = { remove: true, verdict: 'The same top bar as page 1' };
+    c.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    check(c);
+    const moved = JSON.parse(readFileSync(join(version, 'sections', 'Home', '1-5.json'), 'utf-8'));
+    expect(moved).toMatchObject({ sectionType: 'nav-menu', heading: 'Products menu', parentPage: 'pages/1', pageType: 'landing' });
+    expect(existsSync(join(version, 'sections', 'Home', '1-5.webp'))).toBe(true);
+    expect(existsSync(join(version, 'sections', 'Pricing Page', '2-2.json'))).toBe(false);
   });
 
   it('refuses one verdict pasted onto many sections', () => {
@@ -127,6 +177,27 @@ describe('the site review check', () => {
     expect(existsSync(join(version, 'pages', '1.json'))).toBe(false);
     // The review's types still reached the sidecar in its folder.
     expect(JSON.parse(readFileSync(join(version, 'sections', 'Home', '1-1.json'), 'utf-8'))).toMatchObject({ pageType: 'landing' });
+  });
+});
+
+describe('the site review picks the category with a reason', () => {
+  it('will not keep "saas" without saying what software the site sells', () => {
+    const c = base();
+    for (const key of ['2-1', '2-2', '2-4']) c.sections[key] = { remove: true, verdict: 'The same as on page 1' };
+    c.app = { industry: 'saas', tagline: 'Payroll for global teams' };
+    expect(check(c)).toContain('app: industry "saas" is what every new site comes in as');
+  });
+
+  it('asks a site with a store page for ecommerce, or a reason it is no shop', () => {
+    const shop = JSON.parse(JSON.stringify(pack));
+    shop.pages[1].url = 'https://acme.com/store';
+    writeFileSync(join(reviewDir, 'site-review.json'), JSON.stringify(shop));
+    const c = base();
+    for (const key of ['2-1', '2-2', '2-4']) c.sections[key] = { remove: true, verdict: 'The same as on page 1' };
+    c.app = { industry: 'fintech', tagline: 'Payroll for global teams' };
+    expect(check(c)).toContain('but the site sells things — page 2 (/store)');
+    c.app = { industry: 'fintech', industryWhy: 'A bank; the store sells its gift cards', tagline: 'Payroll for global teams' };
+    expect(check(c)).not.toContain('sells things');
   });
 });
 

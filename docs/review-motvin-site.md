@@ -39,14 +39,17 @@ When a site has more than 40 sections, split the pages into up to four parts and
   - `team` — people · `blog` — article cards · `cta` — a short block asking the visitor to sign up or book a demo
   - `contact` — a contact form or details · `footer` — the bottom links block · `content` — anything else (long text, legal copy)
 - **Remove it** (`"remove": true`) when it is no use as an example: empty or nearly blank, a thin strip or spacer, a cookie banner or popup, or a repeat of the section just before it.
-- **The header, its menus and the footer repeat on every page.** Keep each one once — on the first page that has it — and remove the copy on every later page (same type and same heading: the same navigation bar, the same "Products menu", the same footer). Keep a later copy only when it really looks different, and say how in `"differs"` ("Pricing page header has a plan switcher instead of the menus").
+- **The header, its menus and the footer repeat on every page.** Keep each one once — on the first page that has it (usually Home) — and remove the copy on every later page (same type and same heading: the same navigation bar, the same "Products menu", the same footer). Never remove the first page's copy to keep a later one instead.
+  - **Menus** (`nav-menu`, "Watch menu"…) are the site's own and the same everywhere: keep each only on the first page that has it, never again on a later page — even when its picture looks a little different (each catches a slice of its page under it).
+  - **The navigation bar and the footer**: keep a later copy only when it really looks different, and say how in `"differs"` ("dark bar with a row of service icons under it", "Support's own footer with product support links"). A missing country banner, a white instead of grey background or extra blank space is not a difference. The check compares the pictures itself and refuses a copy that looks the same, whatever `"differs"` says.
 - **A verdict**: what you see, in a short sentence of its own for each section ("Three testimonial cards with photos and company logos") — never one sentence pasted onto several sections.
 
 ## 5. Decide the app's category and tagline
 
 `site-review.json` has the app's current facts in `appInfo` (`name`, `industry`, `tagline`, `website`); a new website comes in as `saas` with no tagline. Decide both from the **landing page** (its hero and what the product sections say):
 
-- **`industry`**: one id from `industries` in `site-review.json` — what the product is for. A payroll or HR platform is `saas`, a bank or card is `fintech`, a course site is `education`, an online shop is `ecommerce`, an AI assistant or model is `ai`. Keep the current one when it already fits.
+- **`industry`**: one id from `industries` in `site-review.json` — what the product is for. A payroll or HR platform is `saas`, a bank or card is `fintech`, a course site is `education`, an online shop or a brand that sells its products online (a store, product pages, a bag or cart) is `ecommerce`, an AI assistant or model is `ai`. Keep the current one when it already fits.
+- **`industryWhy`**: needed when you pick `saas` (every new site comes in as `saas`, so say what software it sells), and when the site has a store, shop, cart or bag page but you do not pick `ecommerce` (say why it is not a shop). 4 words or more.
 - **`tagline`**: one short line saying what the product is, in the style of the library's other apps ("Online design and publishing with templates", "Global payroll and HR for distributed teams"): 3 words or more and **at most 45 characters** (it shows on two lines beside the app's name, like Canva's 43), no full stop at the end, no marketing ("the best", "#1"). Keep the current one when it already says it well.
 
 ## 6. Write corrections.json and apply
@@ -55,7 +58,7 @@ Write `corrections.json` in the review folder with **every** page and section, c
 
 ```json
 {
-  "app": { "industry": "saas", "tagline": "Global payroll and HR for distributed teams" },
+  "app": { "industry": "saas", "industryWhy": "Sells payroll software to companies", "tagline": "Global payroll and HR for distributed teams" },
   "pages": {
     "1": { "pageType": "landing", "verdict": "Home page: hero with headline and two buttons, product sections, FAQ" },
     "3": { "remove": true, "verdict": "A 404 page saved by mistake, not a real page" }
@@ -93,7 +96,7 @@ Start **one fresh agent** for this pass: it opens the picture named in each item
 
 `keep` needs a reason; `fixed` needs the change made in `pages` or `sections` too — the check lists again any item said fixed that is unchanged. Then run the check again.
 
-It refuses to apply while anything is missing — no `app` entry, a category not in the list, a tagline that is not one short line, a page or section with no entry, a type that is not in the list, a verdict of fewer than four words, the same verdict on three or more sections, a header, menu or footer kept again on a later page without `"differs"`, an item on the look-again list not decided — and lists each one. It also saves the site's address (from its landing page) when the app has none. Fix them in `corrections.json` and run it again. When it prints **`review check: no problems left`**, the names are in the library and the review is done. Finish only then.
+It refuses to apply while anything is missing — no `app` entry, a category not in the list, a tagline that is not one short line, a page or section with no entry, a type that is not in the list, a verdict of fewer than four words, the same verdict on three or more sections, a header, menu or footer kept again on a later page (a menu ever; a header or footer without `"differs"`, or one whose picture looks the same), a first page's header, menu or footer removed while a later copy is kept, an item on the look-again list not decided — and lists each one. It also saves the site's address (from its landing page) when the app has none. Fix them in `corrections.json` and run it again. When it prints **`review check: no problems left`**, the names are in the library and the review is done. Finish only then.
 
 ## 7. Report
 

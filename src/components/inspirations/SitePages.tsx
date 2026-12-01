@@ -9,7 +9,7 @@ import type { App, Screen } from '@/lib/inspirations/types';
 import { AppLogo } from './AppLogo';
 import { FloatCollectionBar } from './FloatCollectionBar';
 import { CloseIcon } from './Icons';
-import { Screenshot } from './Screenshot';
+import { PageParts, Screenshot } from './Screenshot';
 import { useScreenContextMenu } from './useScreenContextMenu';
 
 /** The screen preview's own address key (SCREEN_PARAM in ScreenPreviewModal.tsx, which imports this file). */
@@ -255,7 +255,8 @@ export function SitePageShot({
   onZoom?: (shown?: Screen, at?: ZoomAt) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const imgRef = useRef<HTMLImageElement>(null);
+  // The page picture: one image, or the box its parts are stacked in (a page taller than WebP holds).
+  const imgRef = useRef<HTMLElement | null>(null);
   const [mark, setMark] = useState<{ id: string; top: number; height: number } | null>(null);
   // An open navigation menu, laid over the top of the page where it opens (it has no place in the page itself).
   const [openMenu, setMenu] = useState<{ page: string; screen: Screen; top: number; left: number; width: number } | null>(null);
@@ -286,17 +287,31 @@ export function SitePageShot({
     scrollRef.current?.scrollTo({ top: 0 });
   }, [page.id]);
   useEffect(() => {
-    if (focus && imgRef.current?.complete) show(sections.find((s) => s.id === focus.id), focus.n > 0);
+    // A page in parts has its full height at once (its box has the page's shape); one image once it has loaded.
+    const ready = imgRef.current instanceof HTMLImageElement ? imgRef.current.complete : Boolean(imgRef.current);
+    if (focus && ready) show(sections.find((s) => s.id === focus.id), focus.n > 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus?.id, focus?.n, page.id]);
 
   const src = inspirationsApi.mediaUrl(page.url);
   return (
     <div className="ins-site-shot" ref={scrollRef} onContextMenu={onContextMenu}>
-      {src && (
+      {src && page.parts && page.parts.length > 1 ? (
+        <PageParts
+          key={page.id}
+          screen={page}
+          alt={`${page.name}, whole page`}
+          className="ins-site-shot-img"
+          boxRef={(node) => { imgRef.current = node; }}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            onZoom?.(undefined, { part: (e.clientY - r.top) / r.height, y: e.clientY });
+          }}
+        />
+      ) : src && (
         // eslint-disable-next-line @next/next/no-img-element -- the whole page at full size, never resized
         <img
-          ref={imgRef}
+          ref={(node) => { imgRef.current = node; }}
           key={page.id}
           src={src}
           alt={`${page.name}, whole page`}

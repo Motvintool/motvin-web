@@ -211,6 +211,11 @@ export type Screen = {
   width: number;
   height: number;
   bytes: number;
+  /**
+   * A website page taller than WebP holds (16,383 px): its pictures top to bottom, the first being `url`. `height`
+   * is all of theirs. Absent for every other screen.
+   */
+  parts?: Array<{ file: string; url: string; width: number; height: number }>;
   platform: Platform;
   screenType: ScreenType;
   /** Every type the screen is, the main one (screenType) first — up to five. Absent from older manifests. */

@@ -22118,3 +22118,12 @@ body:has(aside.ins-guide) .ins-assist-switch {
    gets its mark back when the list closes. */
 .ins-fmenu:has(.ins-fmenu-item.is-open) .ins-fmenu-item.is-selected:not(.is-open) { background: transparent; }
 .ins-fmenu:has(.ins-fmenu-item.is-open) .ins-fmenu-item.is-selected:not(.is-open):hover { background: rgba(0, 0, 0, 0.04); }
+
+/* A website page saved in parts (taller than WebP holds): the parts stacked into one picture, no seam between them. */
+.ins-page-parts { display: flex; flex-direction: column; overflow: hidden; }
+.ins-page-parts > img { display: block; width: 100%; flex: none; object-fit: fill; }
+
+/* Admin → Apps: tick apps for an AI review of several at once. */
+.ins-admin-pick { flex: none; width: 16px; height: 16px; margin: 0 2px 0 0; accent-color: #111; cursor: pointer; }
+.ins-admin-pickall { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ins-sub); white-space: nowrap; cursor: pointer; }
+.ins-admin-pickall input { width: 16px; height: 16px; margin: 0; accent-color: #111; }

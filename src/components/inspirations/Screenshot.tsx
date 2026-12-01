@@ -112,6 +112,11 @@ export function Screenshot({
 
   const direct = src && attempt === 2 ? `${src}${src.includes('?') ? '&' : '?'}retry=1` : src;
 
+  // A whole page saved in parts (taller than WebP holds), shown at full size: its parts stacked into one picture.
+  if (!pageCover && screen.parts && screen.parts.length > 1) {
+    return <PageParts screen={screen} className={`ins-shot-img is-loaded is-site-page ${className}`} alt={label} />;
+  }
+
   return (
     <img
       key={attempt}
@@ -143,5 +148,56 @@ export function Screenshot({
         else setFailed(true);
       }}
     />
+  );
+}
+
+/**
+ * A website page saved in parts, as one picture: the parts stacked top to bottom in a box with the whole page's
+ * shape, so its height is right before any part has loaded (the page view scrolls to a section by its share of it).
+ */
+export function PageParts({
+  screen,
+  className = '',
+  alt,
+  onClick,
+  onLoad,
+  boxRef,
+}: {
+  screen: Screen;
+  className?: string;
+  alt: string;
+  onClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
+  onLoad?: () => void;
+  boxRef?: React.Ref<HTMLDivElement>;
+}) {
+  const parts = screen.parts ?? [];
+  const left = useRef(parts.length);
+  return (
+    <div
+      ref={boxRef}
+      role="img"
+      aria-label={alt}
+      className={`ins-page-parts ${className}`}
+      style={{ aspectRatio: `${screen.width} / ${screen.height}` }}
+      onClick={onClick}
+    >
+      {parts.map((part, i) => (
+        // eslint-disable-next-line @next/next/no-img-element -- a page's part at full size, never resized
+        <img
+          key={part.url}
+          src={inspirationsApi.mediaUrl(part.url) ?? undefined}
+          alt=""
+          width={part.width}
+          height={part.height}
+          loading={i === 0 ? 'eager' : 'lazy'}
+          decoding="async"
+          style={{ height: `${(part.height / screen.height) * 100}%` }}
+          onLoad={() => {
+            left.current -= 1;
+            if (left.current === 0) onLoad?.();
+          }}
+        />
+      ))}
+    </div>
   );
 }

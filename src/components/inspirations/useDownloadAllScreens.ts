@@ -35,17 +35,20 @@ export function useDownloadAllScreens(app: App, screens: Screen[], zipBase = `${
       try {
         const files: ZipFile[] = [];
         for (const screen of list) {
-          const url = inspirationsApi.mediaUrl(screen.url);
-          if (!url) continue;
-          const res = await fetch(url);
-          if (!res.ok) continue;
-          // The stored path already encodes flow and position, so a flow's
-          // screens stay in order and together inside the archive.
-          files.push({
-            name: screen.file.replace(/^[a-z]+\//, ''),
-            data: new Uint8Array(await res.arrayBuffer()),
-            type: 'image/png',
-          });
+          // A website page saved in parts goes in as its parts, each at full sharpness, named in order.
+          for (const part of screen.parts && screen.parts.length > 1 ? screen.parts : [{ file: screen.file, url: screen.url }]) {
+            const url = inspirationsApi.mediaUrl(part.url);
+            if (!url) continue;
+            const res = await fetch(url);
+            if (!res.ok) continue;
+            // The stored path already encodes flow and position, so a flow's
+            // screens stay in order and together inside the archive.
+            files.push({
+              name: part.file.replace(/^[a-z]+\//, ''),
+              data: new Uint8Array(await res.arrayBuffer()),
+              type: 'image/png',
+            });
+          }
         }
         if (!files.length) {
           show('None of the screens could be fetched', { tone: 'error' });

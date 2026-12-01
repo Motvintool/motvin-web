@@ -145,7 +145,7 @@ export function AdminView() {
           {tab === 'protect' && <ProtectPanel />}
           {tab === 'weekly' && <WeeklyAppsPanel state={state} busy={busy} run={run} />}
           {tab === 'screens' && <ScreensPanel state={state} busy={busy} run={run} />}
-          {tab === 'apps' && <AppsPanel state={state} busy={busy} run={run} />}
+          {tab === 'apps' && <AppsPanel state={state} busy={busy} run={run} onReviewed={local ? () => setTab('batch') : undefined} />}
           {tab === 'flows' && <FlowsPanel state={state} busy={busy} run={run} />}
           {tab === 'requests' && <RequestsPanel />}
           {tab === 'mcp' && <McpUsagePanel />}
