@@ -185,6 +185,17 @@ const SHARED = new Set(['navigation', 'nav-menu', 'footer']);
 // another type cannot move a menu, header or footer to a later page.
 const typeOf = (s) => (sectionsIn[s.key]?.remove === true ? s.sectionType : sectionsIn[s.key]?.sectionType ?? s.sectionType);
 const sameKey = (s) => `${typeOf(s)}|${(s.heading ?? '').trim().toLowerCase()}`;
+// A header menu the recorder opened and captured ("Watch menu") is a menu: kept, it stays a menu (so the menu rule
+// below applies to it), or it is removed. Called something else, a copy of it would slip past that rule.
+for (const page of pack.pages) {
+  if (removedPages.has(page.n)) continue;
+  for (const s of page.sections) {
+    const c = sectionsIn[s.key];
+    if (s.sectionType === 'nav-menu' && c && c.remove !== true && c.sectionType !== 'nav-menu') {
+      problems.push(`section ${s.key}: "${s.heading || 'a header menu'}" is a header menu the recorder opened — keep it as "nav-menu" or remove it, never as "${c.sectionType}"`);
+    }
+  }
+}
 // The first copy of each, on the first kept page, whether the reviewer kept it or not.
 const firstOf = new Map();
 for (const page of pack.pages) {

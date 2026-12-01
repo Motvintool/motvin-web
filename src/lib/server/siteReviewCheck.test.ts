@@ -130,6 +130,14 @@ describe('the site review check', () => {
     expect(existsSync(join(version, 'sections', 'Pricing Page', '2-2.json'))).toBe(false);
   });
 
+  it('will not let a header menu be kept under another type', () => {
+    const c = base();
+    c.sections['2-1'] = { remove: true, verdict: 'The same top bar as page 1' };
+    c.sections['2-2'] = { sectionType: 'navigation', verdict: say('Products menu again, as a bar') };
+    c.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    expect(check(c)).toContain('section 2-2: "Products menu" is a header menu the recorder opened — keep it as "nav-menu" or remove it, never as "navigation"');
+  });
+
   it('refuses one verdict pasted onto many sections', () => {
     const lazy = base();
     for (const key of ['1-1', '1-2', '1-3', '1-4']) lazy.sections[key].verdict = 'A section of the page';
