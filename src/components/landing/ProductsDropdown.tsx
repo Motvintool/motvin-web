@@ -77,7 +77,7 @@ export function ProductsDropdown({ open }: { open: boolean }) {
                   Motvin for Figma
                   <span className="product-soon">New</span>
                 </h4>
-                <p>Real app screens, right on your Figma canvas</p>
+                <p>Screens, icons and logos, right on your Figma canvas</p>
               </div>
             </a>
             {/* Motvin Convert */}

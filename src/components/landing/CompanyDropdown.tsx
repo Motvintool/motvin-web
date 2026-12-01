@@ -56,8 +56,8 @@ const ENTRIES: Entry[] = [
   },
   {
     // The Figma plugin: a wide tile like Motvin MCP's, in the left column under it.
-    title: 'Figma plugin',
-    text: 'Real app screens, right on your canvas',
+    title: 'Figma plugins',
+    text: 'Screens, icons and logos, right on your canvas',
     badge: 'New',
     feature: true,
     // Profile photos stacked like Figma's own multiplayer avatars. Free portraits from Unsplash (Unsplash licence),
