@@ -134,7 +134,7 @@ function SiteCard({ screen, app, tab, href, selected, onToggleSelect, namesSite 
     ? pathOf(screen.site?.pageUrl)
     : screen.site?.sectionType === 'nav-menu' && screen.site.heading
       ? screen.site.heading
-      : `on the ${sitePageName(screen.site)}`;
+      : `on the ${sitePageName(screen.site)}${sitePageName(screen.site) === 'Home' ? ' page' : ''}`;
   // On a grid of several websites, each card says whose it is: "Remote · /pricing".
   const sub = namesSite ? [app.name, own].filter(Boolean).join(' · ') : own;
   // A section sits on the card's light grey, so only a whole page's preview, which fills its card, takes the dark look.

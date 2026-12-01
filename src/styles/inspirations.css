@@ -5956,6 +5956,12 @@ select.ins-input {
   border-radius: 24px;
   margin-bottom: var(--ins-space-5);
 }
+/* A faint outline for a white-edged logo (Apple's tile, Uxcel's icon), so it doesn't melt into the page.
+   Drawn just inside the logo's own rounded edge: nothing outside it to be cut off, and no second box. */
+.ins-app-logo.ins-app-logo--light {
+  outline: 1px solid rgba(0, 0, 0, 0.1);
+  outline-offset: -1px;
+}
 
 .ins-masthead-title {
   margin: 0;
@@ -20904,7 +20910,7 @@ body:has(aside.ins-guide) .ins-assist-switch {
     width: 44px !important;
     height: 44px !important;
     border-radius: 11px;
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.07);
+    box-shadow: none;
   }
   .ins-app-grid:not(.ins-shot-panel *) .ins-card-app { font-size: 18px; line-height: 1.35; }
   .ins-app-grid:not(.ins-shot-panel *) .ins-card-tagline { font-weight: 500; color: #7a7a7e; }
@@ -21033,9 +21039,11 @@ body:has(aside.ins-guide) .ins-assist-switch {
     width: 44px !important;
     height: 44px !important;
     border-radius: 11px;
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.07);
+    box-shadow: none;
   }
-  .ins-web-card-app { font-size: 18px; line-height: 1.35; }
+  .ins-web-card-app,
+  .ins-web-card-name,
+  .ins-site-card-name { font-size: 18px; line-height: 1.35; }
   .ins-web-card-tagline,
   .ins-site-card-tagline { font-weight: 500; color: #7a7a7e; }
 }
@@ -21491,10 +21499,12 @@ body:has(aside.ins-guide) .ins-assist-switch {
     width: 40px !important;
     height: 40px !important;
     border-radius: 10px;
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.07);
+    box-shadow: none;
   }
   .ins-grid.ins-app-grid:not(.ins-shot-panel *) .ins-card-app,
-  .ins-web-card-app { font-size: 16px; line-height: 1.3; }
+  .ins-web-card-app,
+  .ins-web-card-name,
+  .ins-site-card-name { font-size: 16px; line-height: 1.3; }
   .ins-grid.ins-app-grid:not(.ins-shot-panel *) .ins-card-tagline,
   .ins-web-card-tagline,
   .ins-site-card-tagline { font-size: 13px; line-height: 1.4; font-weight: 500; color: #7a7a7e; }
@@ -21545,7 +21555,9 @@ body:has(aside.ins-guide) .ins-assist-switch {
 }
 @media (max-width: 640px) {
   .ins-web-card-logo { width: 44px !important; height: 44px !important; }
-  .ins-web-card-app { font-size: 17px; }
+  .ins-web-card-app,
+  .ins-web-card-name,
+  .ins-site-card-name { font-size: 17px; }
   .ins-web-card-tagline,
   .ins-site-card-tagline { font-size: 14px; }
 }
@@ -21847,10 +21859,21 @@ body:has(aside.ins-guide) .ins-assist-switch {
 /* A page card shows the top of the page, as Mobbin does; the whole of it is one click away. */
 .ins-site-card--full-page .ins-site-card-inset .ins-shot-img { object-position: top center; }
 
-/* A section card is one surface: the section, at the size a page card's preview has (the frame's 8% sides, and its
-   12% top shared equally above and below, so it sits in the middle), straight on the card's own grey — without the
-   inset card a whole page's preview sits in. */
-.ins-site-card.ins-site-card--sections .ins-site-card-shot { padding: 6% 8%; }
+/* A section card is one surface, as on Mobbin: the section edge to edge across the card, in the middle of it, straight
+   on the card's own grey — without the inset card a whole page's preview sits in. A tall one fits the card's height. */
+.ins-site-card.ins-site-card--sections .ins-site-card-shot { padding: 0; }
+/* A white section can fill the whole card and hide its grey: a hairline drawn over the section keeps the card's
+   rounded edge, so it never reads as a loose picture on the white page. */
+.ins-site-card.ins-site-card--sections .ins-site-card-shot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.035);
+  pointer-events: none;
+  /* Over the section (z-index 1, earlier in the card), under the hover controls (2 and up). */
+  z-index: 1;
+}
 .ins-site-card.ins-site-card--sections .ins-site-card-inset {
   display: grid;
   height: 100%;

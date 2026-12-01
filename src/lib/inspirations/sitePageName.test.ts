@@ -7,4 +7,9 @@ describe('what a site page is called', () => {
     expect(sitePageName({ pageType: 'pricing', customName: null })).toBe('Pricing Page');
     expect(sitePageName(null)).toBe('Other Page');
   });
+
+  it('is Home for the landing page, unless it was given a name', () => {
+    expect(sitePageName({ pageType: 'landing', customName: null })).toBe('Home');
+    expect(sitePageName({ pageType: 'landing', customName: 'Welcome' })).toBe('Welcome');
+  });
 });

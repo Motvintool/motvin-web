@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -94,6 +94,40 @@ describe('the site review check', () => {
     const record = JSON.parse(readFileSync(join(data, 'apps.json'), 'utf-8')).apps[0];
     expect(record.website).toBe('https://acme.com');
   });
+
+  it('calls the landing page Home', () => {
+    const side = join(data, 'screens', 'site', APP, 'versions', VERSION, 'pages');
+    mkdirSync(side, { recursive: true });
+    writeFileSync(join(side, '1.json'), JSON.stringify({ name: 'Landing Page', kind: 'page', pageType: 'landing' }));
+    const fixed = base();
+    for (const key of ['2-1', '2-2', '2-4']) fixed.sections[key] = { remove: true, verdict: 'The same as on page 1' };
+    check(fixed);
+    expect(JSON.parse(readFileSync(join(side, 'Home', '1.json'), 'utf-8'))).toMatchObject({ name: 'Home', pageType: 'landing' });
+  });
+
+  it('puts each page and its sections in a folder named after the page, as it is named after the review', () => {
+    const version = join(data, 'screens', 'site', APP, 'versions', VERSION);
+    mkdirSync(join(version, 'pages'), { recursive: true });
+    mkdirSync(join(version, 'sections', 'Landing Page'), { recursive: true });
+    writeFileSync(join(version, 'pages', '1.json'), JSON.stringify({ name: 'Landing Page', kind: 'page', pageType: 'landing' }));
+    writeFileSync(join(version, 'pages', '2.json'), JSON.stringify({ name: 'Other Page', customName: 'Apple Support', kind: 'page', pageType: 'other' }));
+    // One loose (an older capture), one in the folder of the page's old name.
+    writeFileSync(join(version, 'sections', 'Landing Page', '1-1.json'), JSON.stringify({ kind: 'section', sectionType: 'navigation' }));
+    writeFileSync(join(version, 'sections', 'Landing Page', '1-1.webp'), 'x');
+    writeFileSync(join(version, 'sections', '2-3.json'), JSON.stringify({ kind: 'section', sectionType: 'faq' }));
+    const fixed = base();
+    for (const key of ['2-1', '2-2', '2-4']) fixed.sections[key] = { remove: true, verdict: 'The same as on page 1' };
+    check(fixed);
+    expect(existsSync(join(version, 'sections', 'Home', '1-1.json'))).toBe(true);
+    expect(existsSync(join(version, 'sections', 'Home', '1-1.webp'))).toBe(true);
+    expect(existsSync(join(version, 'sections', 'Apple Support', '2-3.json'))).toBe(true);
+    expect(existsSync(join(version, 'sections', 'Landing Page'))).toBe(false);
+    expect(existsSync(join(version, 'pages', 'Home', '1.json'))).toBe(true);
+    expect(existsSync(join(version, 'pages', 'Apple Support', '2.json'))).toBe(true);
+    expect(existsSync(join(version, 'pages', '1.json'))).toBe(false);
+    // The review's types still reached the sidecar in its folder.
+    expect(JSON.parse(readFileSync(join(version, 'sections', 'Home', '1-1.json'), 'utf-8'))).toMatchObject({ pageType: 'landing' });
+  });
 });
 
 describe('the site review looks again, with fresh eyes', () => {
@@ -144,7 +178,8 @@ describe('a page named by hand in the recorder', () => {
     const c = base();
     for (const key of ['2-1', '2-2', '2-4']) c.sections[key] = { remove: true, verdict: 'The same as on page 1' };
     check(c);
-    const meta = JSON.parse(readFileSync(join(side, '2.json'), 'utf-8'));
+    // It moved into the folder of its name.
+    const meta = JSON.parse(readFileSync(join(side, 'Plans and partners', '2.json'), 'utf-8'));
     expect(meta).toMatchObject({ name: 'Plans and partners', customName: 'Plans and partners', pageType: 'pricing' });
   });
 });

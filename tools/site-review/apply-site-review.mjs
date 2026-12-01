@@ -7,7 +7,7 @@
 // Rules live here, not only in docs/review-motvin-site.md: a review cannot pass by skipping a section.
 // Prints "review check: no problems left" when done; otherwise lists what is still open and exits 1.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,6 +27,45 @@ const reviewDir = join(data, '..', 'reviews', `${app}-site-${version}`);
 const versionDir = join(data, 'screens', 'site', app, 'versions', version);
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf-8'));
 const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+
+// Pages and sections sit in a folder per page, named after the page (pages/Home/1, sections/Home/1-1); an older
+// capture keeps them loose. Mirrors sitePaths / arrangePageFolders in src/lib/server/siteImport.ts.
+function sitePaths(group) {
+  const root = join(versionDir, group);
+  const out = new Map();
+  if (!existsSync(root)) return out;
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith('.json')) out.set(entry.name.slice(0, -5), `${group}/${entry.name.slice(0, -5)}`);
+    else if (entry.isDirectory()) for (const f of readdirSync(join(root, entry.name))) if (f.endsWith('.json')) out.set(f.slice(0, -5), `${group}/${entry.name}/${f.slice(0, -5)}`);
+  }
+  return out;
+}
+function arrangePageFolders() {
+  const folders = new Map();
+  const used = new Set();
+  const pages = [...sitePaths('pages')].filter(([key]) => /^\d+$/.test(key)).sort((x, y) => Number(x[0]) - Number(y[0]));
+  for (const [key, rel] of pages) {
+    const n = Number(key);
+    const meta = readJson(join(versionDir, `${rel}.json`));
+    const base = (meta.customName || meta.name || `Page ${n}`).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '') || `Page ${n}`;
+    let name = base;
+    for (let k = 2; used.has(name.toLowerCase()); k += 1) name = `${base} ${k}`;
+    used.add(name.toLowerCase());
+    folders.set(n, name);
+  }
+  for (const group of ['pages', 'sections']) {
+    const root = join(versionDir, group);
+    if (!existsSync(root)) continue;
+    for (const [key, rel] of sitePaths(group)) {
+      const folder = folders.get(Number(key.split('-')[0]));
+      if (!folder || rel === `${group}/${folder}/${key}`) continue;
+      mkdirSync(join(root, folder), { recursive: true });
+      for (const ext of ['.webp', '.json']) if (existsSync(join(versionDir, `${rel}${ext}`))) renameSync(join(versionDir, `${rel}${ext}`), join(root, folder, `${key}${ext}`));
+    }
+    for (const entry of readdirSync(root, { withFileTypes: true })) if (entry.isDirectory() && readdirSync(join(root, entry.name)).length === 0) rmSync(join(root, entry.name), { recursive: true });
+  }
+}
+
 
 if (!existsSync(join(reviewDir, 'site-review.json'))) {
   console.error(`No review pack at ${reviewDir}/site-review.json — this is not a Web (site) upload, or it was cleared.`);
@@ -173,28 +212,30 @@ if (problems.length) {
 
 // Apply: types onto the sidecars, removals off the disk. A removed page takes its sections with it.
 let fixes = 0;
+const where = sitePaths('sections');
+const pageAt = sitePaths('pages');
 const drop = (rel) => {
   for (const ext of ['.webp', '.json']) rmSync(join(versionDir, `${rel}${ext}`), { force: true });
   fixes += 1;
 };
 for (const page of pack.pages) {
-  const side = join(versionDir, 'pages', `${page.n}.json`);
-  if (!existsSync(side)) continue;
+  if (!pageAt.has(String(page.n))) continue;
+  const side = join(versionDir, `${pageAt.get(String(page.n))}.json`);
   const c = pagesIn[page.n];
   if (c.remove === true) {
-    drop(`pages/${page.n}`);
-    for (const s of page.sections) if (existsSync(join(versionDir, 'sections', `${s.key}.json`))) drop(`sections/${s.key}`);
+    drop(pageAt.get(String(page.n)));
+    for (const s of page.sections) if (where.has(s.key)) drop(where.get(s.key));
     continue;
   }
   const meta = readJson(side);
   if (meta.pageType !== c.pageType) fixes += 1;
   // A page named by hand in the recorder keeps its name; its type is still the closest one in the list.
-  writeJson(side, { ...meta, pageType: c.pageType, fineType: c.pageType, name: meta.customName || PAGE.get(c.pageType), screenType: { landing: 'landing', pricing: 'pricing', login: 'login', signup: 'signup', product: 'product', 'not-found': 'error' }[c.pageType] ?? 'other', reviewNote: c.verdict.trim() });
+  writeJson(side, { ...meta, pageType: c.pageType, fineType: c.pageType, name: meta.customName || (c.pageType === 'landing' ? 'Home' : PAGE.get(c.pageType)), screenType: { landing: 'landing', pricing: 'pricing', login: 'login', signup: 'signup', product: 'product', 'not-found': 'error' }[c.pageType] ?? 'other', reviewNote: c.verdict.trim() });
   for (const s of page.sections) {
-    const sside = join(versionDir, 'sections', `${s.key}.json`);
-    if (!existsSync(sside)) continue;
+    if (!where.has(s.key)) continue;
+    const sside = join(versionDir, `${where.get(s.key)}.json`);
     const sc = sectionsIn[s.key];
-    if (sc.remove === true) { drop(`sections/${s.key}`); continue; }
+    if (sc.remove === true) { drop(where.get(s.key)); continue; }
     const smeta = readJson(sside);
     if (smeta.sectionType !== sc.sectionType) fixes += 1;
     writeJson(sside, { ...smeta, sectionType: sc.sectionType, fineType: sc.sectionType, name: SECTION.get(sc.sectionType), pageType: c.pageType, reviewNote: sc.verdict.trim() });
@@ -222,6 +263,9 @@ if (record) {
   }
   writeJson(appsFile, appsData);
 }
+
+// Pages may have been renamed: each page and its sections move to the folder of its name now.
+arrangePageFolders();
 
 const build = spawnSync('npm', ['run', '--silent', 'build:inspirations'], { cwd: join(data, '..', '..'), encoding: 'utf-8' });
 if (build.status !== 0) {
