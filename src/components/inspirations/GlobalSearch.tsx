@@ -199,7 +199,7 @@ function loadRecentSearches(): RecentSearch[] {
  */
 export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?: boolean; className?: string }) {
   // A phone's search field is too narrow for the whole line: the short one there.
-  const placeholder = useMediaQuery(SHEET_QUERY) ? 'Search apps…' : 'Search apps, flows & screens';
+  const placeholder = useMediaQuery(SHEET_QUERY) ? 'Search apps…' : 'Search apps, sites, flows & screens';
   const router = useRouter();
   // Opening a screen or flow from search lays it over this page: the page behind stays where it was.
   const pushTo = (href: string) => router.push(href, isOverlayMove(href, pathname, params) ? { scroll: false } : undefined);
@@ -743,7 +743,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
           autoFocus={autoFocus}
           autoComplete="off"
           spellCheck={false}
-          aria-label="Search apps, flows and screens"
+          aria-label="Search apps, sites, flows and screens"
           aria-autocomplete="list"
           aria-controls={listId}
           aria-expanded={open}
@@ -806,7 +806,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                 placeholder={placeholder}
                 autoComplete="off"
                 spellCheck={false}
-                aria-label="Search apps, flows and screens"
+                aria-label="Search apps, sites, flows and screens"
                 onChange={(e) => { setValue(e.target.value); setNavMenuOpen(false); }}
                 onKeyDown={handleKeyDown}
               />

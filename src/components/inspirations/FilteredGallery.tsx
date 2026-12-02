@@ -7,7 +7,7 @@ import { freshFirst } from '@/lib/inspirations/appFreshness';
 import { EMPTY_FILTERS, matchesFilters, parseFilters, serializeFilters, toggleValue, withDefaultPlatform, type ScreenFilters } from '@/lib/inspirations/filters';
 import { screenItemId } from '@/lib/inspirations/savedItems';
 import { INDUSTRY_LABEL } from '@/lib/inspirations/taxonomy';
-import { isDesktopPlatform, type App, type ContentKind, type Industry, type LibraryCounts, type Screen } from '@/lib/inspirations/types';
+import { isDesktopPlatform, type App, type ContentKind, type Industry, type LibraryCounts, type Platform, type Screen } from '@/lib/inspirations/types';
 import { AppsGrid } from './AppsGrid';
 import { EmptyState } from './EmptyState';
 import { FilterPill, FilterToolbar, NavPill, SortPill, ToolbarRow, type SortOption } from './FilterToolbar';
@@ -89,10 +89,13 @@ export function FilteredGallery({
   appId,
   counts,
   active,
+  onlyPlatform,
 }: {
   appId?: string;
   counts: LibraryCounts | null;
   active?: ContentKind;
+  /** Explore on Webs: the apps of one platform only (web apps, or websites), as the heading's In-app / Site switch picks. */
+  onlyPlatform?: Platform;
 }) {
   const { filters, update } = useExploreFilters();
   const meta = useMeta();
@@ -265,7 +268,9 @@ export function FilteredGallery({
   if (allApps && allApps !== shownApps) setShownApps(allApps);
   // In the default order, newly added apps lead, then updated ones; a sort the visitor picks is kept as is.
   const freshness = useLibrarySettings().freshness;
-  const matchingApps = (allApps ?? shownApps)?.filter((a) => appMatchesFilters(a, withDefaultPlatform(filters))) ?? [];
+  const matchingApps = (allApps ?? shownApps)?.filter((a) => appMatchesFilters(a, withDefaultPlatform(filters)) && (!onlyPlatform || a.platforms.includes(onlyPlatform))) ?? [];
+  // The platforms the cards show: the one the switch picked, else the browsed ones.
+  const cardPlatforms = onlyPlatform ? [onlyPlatform] : withDefaultPlatform(filters).platforms;
   const appFilters = useAppFilters(matchingApps);
   // Palette: only the apps whose brand colour (their logo's) is one of the picked ones.
   const palette = readPaletteParam(searchParams.get(PALETTE_PARAM));
@@ -287,7 +292,7 @@ export function FilteredGallery({
   // "+N more" beside the applied filters opens the Filters panel.
   const [openFilters, setOpenFilters] = useState(0);
   const today = useToday();
-  const apps = sort === 'curated' ? freshFirst(paletteApps, freshness, today, withDefaultPlatform(filters).platforms) : paletteApps;
+  const apps = sort === 'curated' ? freshFirst(paletteApps, freshness, today, cardPlatforms) : paletteApps;
   const appsLibraryEmpty = meta.counts.apps === 0;
 
   // The only ScreenFilters dimensions an app feed can't honor.
@@ -329,7 +334,7 @@ export function FilteredGallery({
             apps={apps}
             loading={appsLoading && !shownApps}
             webLayout={filters.platforms.length > 0 && filters.platforms.every(isDesktopPlatform)}
-            platforms={withDefaultPlatform(filters).platforms}
+            platforms={cardPlatforms}
             emptyTitle={appsLibraryEmpty ? 'No apps here yet' : 'No apps match these filters'}
             emptyPlay={!appsLibraryEmpty}
             emptyDescription={

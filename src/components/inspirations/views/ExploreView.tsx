@@ -770,7 +770,7 @@ export function ExploreView() {
       ) : (
       <>
       <Suspense fallback={null}>
-        <FilteredGallery counts={meta.counts} />
+        <FilteredGallery counts={meta.counts} onlyPlatform={inWebs ? (showSites ? 'site' : 'webapp') : undefined} />
       </Suspense>
 
       {mounted && hoveredCategory && (
