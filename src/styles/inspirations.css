@@ -22127,3 +22127,120 @@ body:has(aside.ins-guide) .ins-assist-switch {
 .ins-admin-pick { flex: none; width: 16px; height: 16px; margin: 0 2px 0 0; accent-color: #111; cursor: pointer; }
 .ins-admin-pickall { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ins-sub); white-space: nowrap; cursor: pointer; }
 .ins-admin-pickall input { width: 16px; height: 16px; margin: 0; accent-color: #111; }
+
+/* Explore on Webs: the first column's title switches the lists between Web Apps and Sites. It looks like the other
+   titles; its chevron is the sort pill's, pointing up while the menu (the sort pill's own) is open. */
+.ins-explore-browse-btn { display: inline-flex; align-items: center; gap: 4px; }
+.ins-explore-browse-chev { width: 12px; height: 12px; transition: transform 160ms; }
+.ins-explore-browse-btn[aria-expanded='true'] .ins-explore-browse-chev { transform: rotate(-90deg); }
+/* Its arrow sits on the middle of the capitals, not the line's (1px lower). */
+.ins-explore-browse-chev { position: relative; top: -1px; }
+/* The heading clips what spills out of it (it folds away on scroll); while this menu is open, its shadow is let out. */
+.ins-explore-view:not(.is-head-collapsed) .ins-explore-head-inner:has(.ins-explore-browse .ins-fmenu) { overflow: visible; }
+/* The switch is a small chip: the filter pills' own border, card background and hover, sized to the titles' row
+   (its extra height taken back by negative margins, so the column's lists stay level with the others). */
+.ins-explore-browse-btn {
+  height: 26px;
+  margin: -5px 0;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--ins-border);
+  border-radius: var(--ins-radius-pill);
+  background: var(--ins-card);
+  color: var(--ins-text);
+  transition: border-color var(--ins-fast) var(--ins-ease), background var(--ins-fast) var(--ins-ease);
+}
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] {
+  border-color: var(--ins-border-strong);
+  color: var(--ins-text);
+  text-decoration: none;
+}
+.ins-explore-browse-btn:focus-visible { outline: 2px solid #141414; outline-offset: 2px; border-radius: var(--ins-radius-pill); }
+/* The chip's row stays the titles' height (the chip centred in it), so this column's list lines up with the rest. */
+.ins-explore-browse .ins-explore-taxonomy-title { display: flex; align-items: center; height: 16px; }
+.ins-explore-browse-btn { margin: 0; flex: none; }
+/* The menu's wrapper is an inline box elsewhere; here a block, so it adds no line space above the chip. */
+.ins-popwrap.ins-explore-browse { display: block; }
+/* The menu opens just under the chip (which reaches 5px below the titles' row), with the sort menu's own gap. */
+.ins-explore-browse > .ins-popover { top: calc(100% + 13px); }
+/* The chip's words keep the column titles' own grey. */
+.ins-explore-browse-btn,
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] { color: #8a8a88; }
+/* A little more room inside the chip, either side. */
+.ins-explore-browse-btn { padding: 0 11px 0 13px; }
+/* The chip's words and arrow a step darker than the plain titles, so they read as a control. */
+.ins-explore-browse-btn,
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] { color: #4a4a48; }
+/* The switch reads like a title on hover, always: dark, with the titles' dotted underline under its words — no chip. */
+.ins-explore-browse-btn,
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] {
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: #141414;
+  text-decoration: none;
+}
+.ins-explore-browse-label {
+  text-decoration: underline dotted 1.5px;
+  text-underline-offset: 4px;
+}
+/* With no chip, the menu opens at the sort menu's own distance below the words. */
+.ins-explore-browse > .ins-popover { top: calc(100% + 8px); }
+/* The switch is a chip with a dotted outline (the titles' dotted underline, drawn round it). */
+.ins-explore-browse-btn,
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] {
+  height: 26px;
+  padding: 0 11px 0 13px;
+  border: 1.5px dotted #b8b8b5;
+  border-radius: var(--ins-radius-pill);
+  background: var(--ins-card);
+  color: #4a4a48;
+}
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] { border-color: #141414; color: #141414; }
+.ins-explore-browse-label { text-decoration: none; }
+.ins-explore-browse > .ins-popover { top: calc(100% + 13px); }
+/* The chip's outline: round dots with wider gaps, drawn by the ring instead of a dotted border. */
+.ins-explore-browse-btn,
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] { position: relative; border: 0; }
+.ins-explore-browse-ring { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.ins-explore-browse-ring rect {
+  x: 0.75px; y: 0.75px;
+  width: calc(100% - 1.5px); height: calc(100% - 1.5px);
+  rx: 12.25px;
+  fill: none;
+  stroke: #b8b8b5;
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+  stroke-dasharray: 0 4.5;
+  transition: stroke var(--ins-fast) var(--ins-ease);
+}
+.ins-explore-browse-btn:hover .ins-explore-browse-ring rect,
+.ins-explore-browse-btn:focus-visible .ins-explore-browse-ring rect,
+.ins-explore-browse-btn[aria-expanded='true'] .ins-explore-browse-ring rect { stroke: #141414; }
+/* The chip's dots a little darker. */
+.ins-explore-browse-ring rect { stroke: #8f8f8c; }
+.ins-explore-browse-btn:hover .ins-explore-browse-ring rect,
+.ins-explore-browse-btn:focus-visible .ins-explore-browse-ring rect,
+.ins-explore-browse-btn[aria-expanded='true'] .ins-explore-browse-ring rect { stroke: #141414; }
+/* The chip's arrow: its own line drawing (no mask), rotated up while the menu is open. */
+.ins-explore-browse-chev { flex: none; width: 12px; height: 12px; top: 0; transform: none; background: none; -webkit-mask: none; mask: none; transition: transform 160ms; }
+.ins-explore-browse-btn[aria-expanded='true'] .ins-explore-browse-chev { transform: rotate(180deg); }
+/* The chip's arrow a little larger. */
+.ins-explore-browse-chev { width: 14px; height: 14px; }
+/* Two short words: the menu only as wide as they need, not the sort menu's 220px. */
+.ins-explore-browse .ins-popover.ins-fmenu { min-width: 150px; width: max-content; }

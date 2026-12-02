@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { inspirationsApi } from '@/lib/inspirations/api';
 import { browsedPlatforms, isWebsPlatforms } from '@/lib/inspirations/filters';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
+import { INDUSTRY_LABEL } from '@/lib/inspirations/taxonomy';
 import type { Screen } from '@/lib/inspirations/types';
 import { EmptyState } from '../EmptyState';
 import { NavPill, SortPill, ToolbarRow, type SortOption } from '../FilterToolbar';
@@ -61,6 +62,9 @@ export function SitesView() {
   const tab: SiteTab = params.get('tab') === 'sections' ? 'sections' : 'full-page';
   const list = (name: string) => (params.get(name) ?? '').split(',').filter(Boolean);
   const types = list(SITE_TYPE_PARAM);
+  // A site's category (E-commerce, AI…) is its app's: Explore's Site column links here with ?industry=.
+  const industries = list('industry');
+  const industryOf = (s: Screen) => apps.get(s.appId)?.industry ?? '';
   const rawSort = params.get('sort');
   const sort: SiteSort = SITE_SORTS.some((s) => s.value === rawSort) ? (rawSort as SiteSort) : 'curated';
   // Every choice lives in the address, as on the Screens page; the tab comes from the content pill.
@@ -76,7 +80,17 @@ export function SitesView() {
 
   const typeOf = (s: Screen) => (tab === 'sections' ? s.site?.sectionType : s.site?.pageType) ?? '';
   const content = siteTabContent([...(pages ?? []), ...(sections ?? [])], tab);
+  const categoryCounts = new Map<string, number>();
+  content.list.forEach((sc) => { const i = industryOf(sc); if (i) categoryCounts.set(i, (categoryCounts.get(i) ?? 0) + 1); });
   const filterSections: FilterSection[] = [
+    {
+      key: 'industry',
+      label: 'Category',
+      options: [...categoryCounts.entries()].sort((a, b) => b[1] - a[1]).map(([value, count]) => ({ value, label: INDUSTRY_LABEL[value as keyof typeof INDUSTRY_LABEL] ?? value, count })),
+      selected: industries,
+      onToggle: (v: string) => toggle('industry', industries, v),
+      onClear: () => setParam('industry', null),
+    },
     {
       key: 'type',
       label: tab === 'sections' ? 'Section type' : 'Page type',
@@ -89,7 +103,7 @@ export function SitesView() {
 
   const captured = (s: Screen) => s.capturedAt ?? s.version ?? '';
   const shown = content.list
-    .filter((s) => (!types.length || types.includes(typeOf(s))) && (!colour.appIds || colour.appIds.has(s.appId)))
+    .filter((s) => (!types.length || types.includes(typeOf(s))) && (!industries.length || industries.includes(industryOf(s))) && (!colour.appIds || colour.appIds.has(s.appId)))
     .sort((a, b) =>
       sort === 'newest'
         ? captured(b).localeCompare(captured(a))
@@ -114,6 +128,7 @@ export function SitesView() {
           onClearAll={() => {
             const sp = new URLSearchParams(params.toString());
             sp.delete(SITE_TYPE_PARAM);
+            sp.delete('industry');
             sp.delete(PALETTE_PARAM);
             router.replace(`${pathname}?${sp.toString()}`, { scroll: false });
           }}

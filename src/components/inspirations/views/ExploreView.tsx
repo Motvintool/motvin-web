@@ -9,6 +9,9 @@ import { createPortal } from 'react-dom';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { openSearch, type SearchSection } from '@/lib/inspirations/openSearch';
 import { elementLabel, flowCategoryLabel, INDUSTRY_LABEL, screenTypeLabel } from '@/lib/inspirations/taxonomy';
+import { siteTabContent } from '../SitePages';
+import { MenuLayer, onMenuKeyDown, onTriggerKeyDown, useAutoFocusMenu, useDismiss } from '../FilterToolbar';
+import { useApps } from '../useApps';
 import { FilteredGallery } from '../FilteredGallery';
 import { PageHeading } from '../PageHeading';
 import { RotatingTitle } from '../RotatingTitle';
@@ -18,7 +21,7 @@ import { useAsync } from '../useAsync';
 import { contentKey, useFitResults } from '../useFitResults';
 import { AppLogo } from '../AppLogo';
 import { inspirationsApi } from '@/lib/inspirations/api';
-import { EMPTY_FILTERS, browsedPlatforms } from '@/lib/inspirations/filters';
+import { EMPTY_FILTERS, browsedPlatforms, isWebsPlatforms } from '@/lib/inspirations/filters';
 import { taxonomyEmoji } from '@/lib/inspirations/emoji';
 
 type PreviewItem = { type: 'screen' | 'app'; id: string; name: string; url: string | null; app: App | null };
@@ -108,6 +111,12 @@ function previewImage(item: PreviewItem): string | null {
   return null;
 }
 
+/** The Sites side of the Webs explore lists: its column titles (also the preview keys). */
+const SITE_GROUP = { sites: 'Sites', pages: 'Pages', sections: 'Sections', navigation: 'Navigation' } as const;
+/** The site's own header, menus and footer: a column of their own, apart from the page's content sections. */
+const NAV_SECTION_TYPES = ['navigation', 'nav-menu', 'footer'];
+const NAV_LABEL: Record<string, string> = { navigation: 'Navigation', 'nav-menu': 'Menus', footer: 'Footer' };
+
 async function fetchPreview(category: { id: string; title: string }, platforms: Platform[]): Promise<PreviewItem[]> {
   const scoped = { ...EMPTY_FILTERS, platforms };
   const fromScreens = (screens: Screen[]): PreviewItem[] =>
@@ -123,6 +132,17 @@ async function fetchPreview(category: { id: string; title: string }, platforms: 
   if (category.title === 'UI Elements') {
     return fromScreens((await inspirationsApi.listScreens(scoped, 0, 'curated', { element: category.id })).items);
   }
+  // Webs, Sites side: a website's pages, a page type's pages, a section type's sections. A whole page shows its top.
+  const siteShots = (screens: Screen[]): PreviewItem[] =>
+    screens.slice(0, PREVIEW_LIMIT).map((s) => ({ type: 'screen', id: s.id, name: s.name, url: s.site?.kind === 'page' ? `${s.url}${s.url.includes('?') ? '&' : '?'}cover=1` : s.url, app: null }));
+  // A Site category previews as an In-app one does: the logos of the websites in it.
+  if (category.title === SITE_GROUP.sites) {
+    const withPages = new Set((await inspirationsApi.listSiteScreens('page', '', 1000)).map((s) => s.appId));
+    const apps = (await inspirationsApi.listApps(category.id)).filter((a) => withPages.has(a.id));
+    return apps.slice(0, PREVIEW_LIMIT).map((a) => ({ type: 'app', id: a.id, name: a.name, url: null, app: a }));
+  }
+  if (category.title === SITE_GROUP.pages) return siteShots(await inspirationsApi.listSiteScreens('page', category.id, PREVIEW_LIMIT));
+  if (category.title === SITE_GROUP.sections || category.title === SITE_GROUP.navigation) return siteShots(await inspirationsApi.listSiteScreens('section', category.id, PREVIEW_LIMIT));
   if (category.title === 'Flows') {
     const flows = (await inspirationsApi.listFlows(category.id)).filter((f) => platforms.includes(f.platform));
     if (!flows.length) return [];
@@ -262,6 +282,20 @@ export function ExploreView() {
   const rawPlatform = params.get('platform');
   const withPlatform = (href: string) =>
     rawPlatform ? `${href}${href.includes('?') ? '&' : '?'}platform=${encodeURIComponent(rawPlatform)}` : href;
+
+  // Webs holds two kinds of library, never mixed: web apps and websites. The first column's title switches the
+  // lists between them (Web Apps: categories, screens, UI elements, flows; Sites: sites, pages, sections, navigation).
+  const inWebs = isWebsPlatforms(platforms);
+  const [browse, setBrowse] = useState<'webapps' | 'sites'>('webapps');
+  const [browseOpen, setBrowseOpen] = useState(false);
+  const showSites = inWebs && browse === 'sites';
+  const browseRef = useRef<HTMLDivElement>(null);
+  // The same menu as the Curated / Newest sort: closes on a click outside or Escape, arrow keys move through it.
+  useDismiss(browseOpen, () => setBrowseOpen(false), browseRef);
+  useAutoFocusMenu(browseOpen, browseRef);
+  const { data: sitePages } = useAsync(() => (inWebs ? inspirationsApi.listSiteScreens('page', '', 1000) : Promise.resolve([] as Screen[])), `explore:site-pages:${inWebs}`);
+  const { data: siteSections } = useAsync(() => (inWebs ? inspirationsApi.listSiteScreens('section', '', 1000) : Promise.resolve([] as Screen[])), `explore:site-sections:${inWebs}`);
+  const apps = useApps();
 
   const [hoveredCategory, setHoveredCategory] = useState<{ id: string, title: string } | null>(null);
   // The link under the pointer (or keyboard focus): its name is typed into the heading.
@@ -577,6 +611,49 @@ export function ExploreView() {
     },
   ].filter((group) => group.items.length > 0);
 
+  // The Sites side: each website, then its page types, section types and navigation, the most held first.
+  const sitesHref = (query: string) => `${INSPIRATIONS_ROUTES.sites}?platform=web${query ? `&${query}` : ''}`;
+  const byCount = <T extends { count: number }>(list: T[]) => [...list].sort((a, b) => b.count - a.count);
+  // Categories of the websites held (each site's app's), counted by pages.
+  const siteCategories = new Map<string, number>();
+  (sitePages ?? []).forEach((p) => { const i = apps.get(p.appId)?.industry; if (i) siteCategories.set(i, (siteCategories.get(i) ?? 0) + 1); });
+  const pageTypes = byCount(siteTabContent(sitePages ?? [], 'full-page').types.filter((t) => t.type !== 'other'));
+  const sectionTypes = byCount(siteTabContent(siteSections ?? [], 'sections').types);
+  const siteGroups = [
+    {
+      title: SITE_GROUP.sites,
+      section: 'categories' as SearchSection,
+      items: [...siteCategories.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_TAXONOMY_ITEMS).map(([industry, count]) => ({
+        key: industry,
+        label: INDUSTRY_LABEL[industry as keyof typeof INDUSTRY_LABEL] ?? industry,
+        emoji: taxonomyEmoji('industry', industry),
+        count,
+        href: sitesHref(`industry=${encodeURIComponent(industry)}`),
+      })),
+    },
+    {
+      title: SITE_GROUP.pages,
+      section: 'screens' as SearchSection,
+      // Short, as the other columns' words are: "Home", "Pricing", not "Landing Page", "Pricing Page".
+      items: pageTypes.slice(0, MAX_TAXONOMY_ITEMS).map((t) => ({ key: t.type, label: t.type === 'landing' ? 'Home' : t.label.replace(/ Page$/, ''), emoji: '', count: t.count, href: sitesHref(`type=${encodeURIComponent(t.type)}`) })),
+    },
+    {
+      title: SITE_GROUP.sections,
+      section: 'screens' as SearchSection,
+      items: sectionTypes.filter((t) => !NAV_SECTION_TYPES.includes(t.type)).slice(0, MAX_TAXONOMY_ITEMS).map((t) => ({ key: t.type, label: t.label, emoji: '', count: t.count, href: sitesHref(`tab=sections&type=${encodeURIComponent(t.type)}`) })),
+    },
+    {
+      title: SITE_GROUP.navigation,
+      section: 'screens' as SearchSection,
+      // In the order a page has them: the bar, its menus, the footer.
+      items: NAV_SECTION_TYPES.map((type) => sectionTypes.find((t) => t.type === type)).filter((t): t is NonNullable<typeof t> => Boolean(t))
+        .map((t) => ({ key: t.type, label: NAV_LABEL[t.type] ?? t.label, emoji: '', count: t.count, href: sitesHref(`tab=sections&type=${encodeURIComponent(t.type)}`) })),
+    },
+  ].filter((group) => group.items.length > 0);
+  const shownGroups = showSites ? siteGroups : taxonomyGroups;
+  // The switch shows on Webs from the first paint (Webs holds both kinds), so the title never changes under the eye.
+  const canSwitch = inWebs;
+
   // The heading stays mounted through loading (only what's below it swaps
   // from placeholder to content), so its typed phrase starts once on first
   // paint instead of restarting when the taxonomy arrives.
@@ -586,7 +663,7 @@ export function ExploreView() {
       <div className="ins-explore-head">
         <div className="ins-explore-head-inner">
       <PageHeading title={<RotatingTitle override={hoveredLabel?.text} overrideEmoji={hoveredLabel?.emoji} />} />
-      {!loading && taxonomyGroups.length > 0 && (
+      {!loading && shownGroups.length > 0 && (
         <section
           className="ins-explore-taxonomy"
           aria-label="Explore categories"
@@ -594,18 +671,66 @@ export function ExploreView() {
           // is usually ready by the time the pointer reaches one (each loads
           // once per visit; see loadPreview).
           onPointerEnter={() => {
-            for (const group of taxonomyGroups) {
+            for (const group of shownGroups) {
               for (const item of group.items) void loadPreview({ id: item.key, title: group.title }, platforms).catch(() => undefined);
             }
           }}
         >
-          {taxonomyGroups.map((group) => (
+          {shownGroups.map((group, index) => (
             <div key={group.title} className="ins-explore-taxonomy-group">
-              <h2 className="ins-explore-taxonomy-title">
-                <button type="button" className="ins-explore-taxonomy-titlebtn" onClick={() => openSearch(group.section)}>
-                  {group.title}
-                </button>
-              </h2>
+              {canSwitch && index === 0 ? (
+                // Webs: the first column's title is the switch between web apps and websites — styled as the other
+                // titles, opening the same menu as the Curated / Newest sort.
+                <div className="ins-popwrap ins-explore-browse" ref={browseRef}>
+                  <h2 className="ins-explore-taxonomy-title">
+                    <button
+                      type="button"
+                      className="ins-explore-taxonomy-titlebtn ins-explore-browse-btn"
+                      aria-haspopup="listbox"
+                      aria-expanded={browseOpen}
+                      onClick={() => setBrowseOpen((open) => !open)}
+                      onKeyDown={(e) => onTriggerKeyDown(e, browseOpen, setBrowseOpen)}
+                    >
+                      {/* Its dotted outline, drawn so the dots can be spaced (a dotted border's cannot). */}
+                      <svg className="ins-explore-browse-ring" aria-hidden><rect /></svg>
+                      <span className="ins-explore-browse-label">{showSites ? 'Site' : 'In-app'}</span>
+                      {/* Drawn with the letters' own stroke weight: 1.16 in this 12-unit box, drawn 14px wide, is their 1.35px. */}
+                      <svg className="ins-explore-browse-chev" viewBox="0 0 12 12" aria-hidden>
+                        <path d="M2.25 4.25 6 8 9.75 4.25" fill="none" stroke="currentColor" strokeWidth="1.16" strokeLinecap="butt" strokeLinejoin="miter" />
+                      </svg>
+                    </button>
+                  </h2>
+                  {browseOpen && (
+                    <MenuLayer anchor={browseRef}>
+                      <div className="ins-popover ins-fmenu" role="listbox" aria-label="Browse" onKeyDown={onMenuKeyDown}>
+                        {([['webapps', 'In-app'], ['sites', 'Site']] as const).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            role="option"
+                            aria-selected={browse === value}
+                            className={`ins-fmenu-item ${browse === value ? 'is-selected' : ''}`}
+                            onClick={() => {
+                              setBrowse(value);
+                              setBrowseOpen(false);
+                              setHoveredCategory(null);
+                              setHoveredLabel(null);
+                            }}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </MenuLayer>
+                  )}
+                </div>
+              ) : (
+                <h2 className="ins-explore-taxonomy-title">
+                  <button type="button" className="ins-explore-taxonomy-titlebtn" onClick={() => openSearch(group.section)}>
+                    {group.title}
+                  </button>
+                </h2>
+              )}
               <ul className="ins-explore-taxonomy-list">
                 {group.items.map((item) => (
                   <li key={item.key}>
