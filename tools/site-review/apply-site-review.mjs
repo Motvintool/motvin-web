@@ -180,7 +180,17 @@ for (const page of pack.pages) {
 // The site's header, its menus and its footer are captured again on every page: kept once, on the FIRST page that
 // has them, and each repeat on a later page is removed — unless it really looks different. "differs" alone is not
 // trusted: the two pictures are compared, and a repeat that looks the same is refused whatever the reviewer says.
+// A site can span several addresses (investors.duolingo.com, support.apple.com…). Another address's header or footer
+// is its own when it looks different (Duolingo's investor site): it is kept, not removed as a repeat; one that looks
+// the same (Apple's one bar on support.apple.com too) is a repeat as anywhere. www. is the same address.
 const SHARED = new Set(['navigation', 'nav-menu', 'footer']);
+const hostOf = (page) => {
+  try {
+    return new URL(page.url).host.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
 // A removed section counts as what the recorder saw (its menu stays a menu), so removing the first copy under
 // another type cannot move a menu, header or footer to a later page.
 const typeOf = (s) => (sectionsIn[s.key]?.remove === true ? s.sectionType : sectionsIn[s.key]?.sectionType ?? s.sectionType);
@@ -200,7 +210,29 @@ for (const page of pack.pages) {
 const firstOf = new Map();
 for (const page of pack.pages) {
   if (removedPages.has(page.n)) continue;
-  for (const s of page.sections) if (SHARED.has(typeOf(s)) && !firstOf.has(sameKey(s))) firstOf.set(sameKey(s), { key: s.key, page: page.n, look: s.look });
+  for (const s of page.sections) if (SHARED.has(typeOf(s)) && !firstOf.has(sameKey(s))) firstOf.set(sameKey(s), { key: s.key, page: page.n, look: s.look, host: hostOf(page) });
+}
+// Another address's own header or footer — on a page of another address, looking different from the first copy —
+// is not a repeat: removed, it goes only for a reason (a blank strip, a broken picture) given in "why".
+{
+  const hostSeen = new Set();
+  for (const page of pack.pages) {
+    if (removedPages.has(page.n)) continue;
+    const host = hostOf(page);
+    for (const s of page.sections) {
+      const type = typeOf(s);
+      if (type !== 'navigation' && type !== 'footer') continue;
+      const first = firstOf.get(sameKey(s));
+      const c = sectionsIn[s.key];
+      // Only each address's first copy: its later pages repeat it, as on the main address.
+      if (!first || first.key === s.key || first.host === host || hostSeen.has(`${host}|${type}`)) continue;
+      hostSeen.add(`${host}|${type}`);
+      if (!c || c.remove !== true) continue;
+      if (typeof c.why === 'string' && c.why.trim().split(/\s+/).length >= 4) continue;
+      if (!(await looksDifferent(first.look, s.look))) continue;
+      problems.push(`section ${s.key}: the ${SECTION.get(type) ?? type} of ${host || 'another address'} looks different from ${first.key} on page ${first.page} — it is that address's own, so keep it (say how it differs in "differs"), or say why it is no use in "why" (4 words or more)`);
+    }
+  }
 }
 for (const page of pack.pages) {
   if (removedPages.has(page.n)) continue;
@@ -368,44 +400,53 @@ for (const page of pack.pages) {
   }
 }
 
-// The site's header menus all belong on its first page (Home). One the first page's capture missed, kept on a
-// later page (the first that has it), moves to the first page: after the first page's own menus, with that page's
-// facts. Its picture is the same menu, so nothing is lost and Home shows the whole menu bar's menus together.
+// The site's header menus belong on the first page of their address (Home, for the main address). One that page's
+// capture missed, kept on a later page of the same address (the first that has it), moves to that first page: after
+// its own menus, with that page's facts. Its picture is the same menu, so nothing is lost and the page shows the whole
+// menu bar's menus together. A menu of another address (investors.…) stays with that address's pages.
 {
-  const firstPage = pack.pages.find((p) => !removedPages.has(p.n));
-  if (firstPage) {
-    const now = sitePaths('sections');
+  const now = sitePaths('sections');
+  const firstOfHost = new Map();
+  for (const p of pack.pages) if (!removedPages.has(p.n) && !firstOfHost.has(hostOf(p))) firstOfHost.set(hostOf(p), p);
+  const targets = new Map();
+  const targetFor = (firstPage) => {
+    if (targets.has(firstPage.n)) return targets.get(firstPage.n);
     const firstMeta = pageAt.has(String(firstPage.n)) ? readJson(join(versionDir, `${pageAt.get(String(firstPage.n))}.json`)) : {};
     const usedK = new Set([...firstPage.sections.map((x) => Number(String(x.key).split('-')[1])), ...[...now.keys()].filter((k) => k.startsWith(`${firstPage.n}-`)).map((k) => Number(k.split('-')[1]))]);
     const menuOrders = [...now.entries()].filter(([k]) => k.startsWith(`${firstPage.n}-`)).map(([, rel]) => readJson(join(versionDir, `${rel}.json`))).filter((m) => m.sectionType === 'nav-menu').map((m) => Number(m.order) || 0);
-    let order = menuOrders.length ? Math.max(...menuOrders) : 1000 + firstPage.n * 100 + 1;
-    for (const page of pack.pages) {
-      if (page.n === firstPage.n || removedPages.has(page.n)) continue;
-      for (const sec of page.sections) {
-        const rel = now.get(sec.key);
-        if (!rel) continue;
-        const meta = readJson(join(versionDir, `${rel}.json`));
-        if (meta.sectionType !== 'nav-menu') continue;
-        let k = Math.max(0, ...usedK) + 1;
-        usedK.add(k);
-        order += 0.01;
-        const key = `${firstPage.n}-${k}`;
-        writeJson(join(versionDir, 'sections', `${key}.json`), {
-          ...meta,
-          pageType: firstMeta.pageType ?? meta.pageType,
-          ...(firstMeta.customName ? { customName: firstMeta.customName } : {}),
-          parentPage: `pages/${firstPage.n}`,
-          order: Math.round(order * 100) / 100,
-        });
-        if (!firstMeta.customName) {
-          const moved = readJson(join(versionDir, 'sections', `${key}.json`));
-          delete moved.customName;
-          writeJson(join(versionDir, 'sections', `${key}.json`), moved);
-        }
-        renameSync(join(versionDir, `${rel}.webp`), join(versionDir, 'sections', `${key}.webp`));
-        rmSync(join(versionDir, `${rel}.json`), { force: true });
-        fixes += 1;
+    const t = { firstMeta, usedK, order: menuOrders.length ? Math.max(...menuOrders) : 1000 + firstPage.n * 100 + 1 };
+    targets.set(firstPage.n, t);
+    return t;
+  };
+  for (const page of pack.pages) {
+    if (removedPages.has(page.n)) continue;
+    const firstPage = firstOfHost.get(hostOf(page));
+    if (!firstPage || page.n === firstPage.n) continue;
+    for (const sec of page.sections) {
+      const rel = now.get(sec.key);
+      if (!rel) continue;
+      const meta = readJson(join(versionDir, `${rel}.json`));
+      if (meta.sectionType !== 'nav-menu') continue;
+      const t = targetFor(firstPage);
+      const k = Math.max(0, ...t.usedK) + 1;
+      t.usedK.add(k);
+      t.order += 0.01;
+      const key = `${firstPage.n}-${k}`;
+      writeJson(join(versionDir, 'sections', `${key}.json`), {
+        ...meta,
+        pageType: t.firstMeta.pageType ?? meta.pageType,
+        ...(t.firstMeta.customName ? { customName: t.firstMeta.customName } : {}),
+        parentPage: `pages/${firstPage.n}`,
+        order: Math.round(t.order * 100) / 100,
+      });
+      if (!t.firstMeta.customName) {
+        const moved = readJson(join(versionDir, 'sections', `${key}.json`));
+        delete moved.customName;
+        writeJson(join(versionDir, 'sections', `${key}.json`), moved);
       }
+      renameSync(join(versionDir, `${rel}.webp`), join(versionDir, 'sections', `${key}.webp`));
+      rmSync(join(versionDir, `${rel}.json`), { force: true });
+      fixes += 1;
     }
   }
 }

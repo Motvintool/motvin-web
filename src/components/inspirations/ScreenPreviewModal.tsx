@@ -16,7 +16,7 @@ import { CompareShortcut, ScreenColours } from './ScreenDetailsExtras';
 import { CloseIcon } from './Icons';
 import { ExpandButton, useExpandedPreview } from './PreviewExpand';
 import { SaveButton } from './SaveButton';
-import { SITE_AT_PARAM, SitePageShot, SiteSectionsList, siteSectionName, type ZoomAt } from './SitePages';
+import { SITE_AT_PARAM, SitePageShot, SiteSectionsList, siteSectionName, withSharedParts, type ZoomAt } from './SitePages';
 import { saveItemFor } from './previewSaveAs';
 import { Screenshot } from './Screenshot';
 import { ScreenLightbox } from './ScreenLightbox';
@@ -252,6 +252,15 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
     `screen-preview-patterns:${viewId}`,
   );
   const shownScreen = screens[activeIndex];
+  // A website: the address follows the page (or section) on show — stepping with ← / → or picking one from the title
+  // — so a copied link, a reload or Back opens that one, not the page the preview was first opened on.
+  useEffect(() => {
+    if (!shownScreen?.site || !activeId || activeId === screenId || shownScreen.id !== activeId) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set(SCREEN_PARAM, activeId);
+    url.searchParams.delete(SITE_AT_PARAM);
+    window.history.replaceState(window.history.state, '', url);
+  }, [activeId, screenId, shownScreen]);
   useEffect(() => {
     // A website page or section is matched by its own type (SimilarScreens), so "other" screen type doesn't stop it.
     if (!shownScreen || (!shownScreen.site && (!shownScreen.screenType || shownScreen.screenType === 'other'))) return;
@@ -630,7 +639,11 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
   // The site's pages of this capture (the title's picker), and the one on show — this page, or this section's page.
   const sitePages = isWeb ? siblingScreens.filter((s) => s.site?.kind === 'page' && s.version === view.version) : [];
   const shownPage = isSite ? view : sectionPage;
-  const siteSections = isSite ? siblingScreens.filter((s) => s.site?.kind === 'section' && s.site.parentId === view.id) : [];
+  // A page's own sections, and the site's header, its menus and its footer when the page doesn't carry its own: the
+  // library keeps those once (on the first page of their address — usually Home) so search and the grids never show
+  // them again and again, but every page has them, so each page lists them where they are on it — the bar and its
+  // menus first, the footer last.
+  const siteSections = isSite ? withSharedParts(view, sitePages, siblingScreens) : [];
   // The section this screen is in — iOS, or Webs (web apps and websites) —
   // so a tag or type opened from it stays in that section.
   const viewSection = isDesktopPlatform(view.platform) ? 'web' : view.platform;

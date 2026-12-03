@@ -357,6 +357,54 @@ export function siteSectionName(s: Screen, all: Screen[]): string {
   return same.length > 1 ? `${base(s)} ${same.findIndex((x) => x.id === s.id) + 1}` : base(s);
 }
 
+/** An address of a site ("investors.duolingo.com"; www. is the same one). */
+const siteHostOf = (s: Screen) => {
+  try {
+    return new URL(s.site?.pageUrl ?? '').host.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * A page's sections, with the site's header (and its menus) and footer added when the page has none of its own.
+ * The library keeps those once — on the first page of their address that has them (usually Home) — so search and
+ * the grids never show them again and again; but every page has them, so its list shows them where they are on it:
+ * the bar and its menus first, the footer last. They come from this address's own pages first (an investor site's
+ * own bar), else from the site's first page. Each keeps its own picture and id (the one kept copy), placed on this
+ * page by its height in pixels: the bar at the top, the footer at the bottom (a menu opens over the top).
+ */
+export function withSharedParts(page: Screen, pages: Screen[], all: Screen[]): Screen[] {
+  const partsOf = (p: Screen) => all.filter((s) => s.site?.kind === 'section' && s.site.parentId === p.id);
+  const own = partsOf(page);
+  const others = pages.filter((p) => p.id !== page.id);
+  if (!others.length) return own;
+  const host = siteHostOf(page);
+  const sources = [...others.filter((p) => siteHostOf(p) === host), ...others.filter((p) => siteHostOf(p) !== host)];
+  const isType = (type: string) => (s: Screen) => s.site?.sectionType === type;
+  const place = (s: Screen, from: Screen, at: 'top' | 'bottom'): Screen => {
+    if (!s.site || s.site.top === null) return s;
+    const shareHere = page.height && from.height ? Math.min(1, ((s.site.height ?? 0) * from.height) / page.height) : s.site.height ?? 0;
+    return { ...s, site: { ...s.site, top: at === 'top' ? 0 : Math.max(0, 1 - shareHere), height: shareHere } };
+  };
+  const head: Screen[] = [];
+  if (!own.some(isType('navigation'))) {
+    const from = sources.find((p) => partsOf(p).some(isType('navigation')));
+    if (from) {
+      const parts = partsOf(from);
+      head.push(...parts.filter(isType('navigation')).slice(0, 1).map((s) => place(s, from, 'top')));
+      // The bar's own menus come with it, unless the page has menus of its own.
+      if (!own.some(isType('nav-menu'))) head.push(...parts.filter(isType('nav-menu')));
+    }
+  }
+  const foot: Screen[] = [];
+  if (!own.some(isType('footer'))) {
+    const from = sources.find((p) => partsOf(p).some(isType('footer')));
+    if (from) foot.push(...partsOf(from).filter(isType('footer')).slice(0, 1).map((s) => place(s, from, 'bottom')));
+  }
+  return [...head, ...own, ...foot];
+}
+
 export function SiteSectionsList({ sections, active, onPick }: { sections: Screen[]; active: string | null; onPick: (id: string) => void }) {
   if (!sections.length) return null;
   return (

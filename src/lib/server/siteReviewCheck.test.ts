@@ -130,6 +130,77 @@ describe('the site review check', () => {
     expect(existsSync(join(version, 'sections', 'Pricing Page', '2-2.json'))).toBe(false);
   });
 
+  it('keeps another address\'s own header and footer when they look different', async () => {
+    // Page 2 is on another address of the site (an investor site) with its own top bar and footer, drawn differently.
+    const p = JSON.parse(JSON.stringify(pack));
+    p.pages[1].url = 'https://investors.acme.com/';
+    p.pages[1].sections[1] = section('2-2', 'nav-menu', 'Events menu');
+    writeFileSync(join(reviewDir, 'site-review.json'), JSON.stringify(p));
+    mkdirSync(join(reviewDir, 'look'), { recursive: true });
+    const bar = (left: number) => sharp({ create: { width: 600, height: 60, channels: 3, background: '#ffffff' } }).composite([{ input: { create: { width: 120, height: 20, channels: 3, background: '#222222' } }, left, top: 20 }]).jpeg();
+    for (const key of ['1-1', '1-4']) await bar(20).toFile(join(reviewDir, 'look', `section-${key}.jpg`));
+    for (const key of ['2-1', '2-4']) await bar(440).toFile(join(reviewDir, 'look', `section-${key}.jpg`));
+    const removed = base();
+    removed.sections['2-1'] = { remove: true, verdict: 'The same top bar as page 1' };
+    removed.sections['2-2'] = { sectionType: 'nav-menu', verdict: say('Events menu opened') };
+    removed.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    const refused = check(removed);
+    expect(refused).toContain('section 2-1: the Navigation of investors.acme.com looks different from 1-1');
+    expect(refused).toContain('section 2-4: the Footer of investors.acme.com looks different from 1-4');
+    // Its own menu is not a repeat of anything: kept, no problem.
+    expect(refused).not.toContain('section 2-2');
+    // Kept, saying how it differs: passes.
+    const kept = base();
+    kept.sections['2-1'] = { sectionType: 'navigation', verdict: say('Investor site top bar'), differs: 'Investor links on the right side' };
+    kept.sections['2-2'] = { sectionType: 'nav-menu', verdict: say('Events menu opened') };
+    kept.sections['2-4'] = { sectionType: 'footer', verdict: say('Investor site footer'), differs: 'Investor contact links on the right' };
+    const out = check(kept);
+    expect(out).not.toContain('repeats');
+    expect(out).not.toContain('looks different');
+  });
+
+  it('still removes another address\'s header and footer that look the same (one bar across the site)', async () => {
+    const p = JSON.parse(JSON.stringify(pack));
+    p.pages[1].url = 'https://support.acme.com/';
+    writeFileSync(join(reviewDir, 'site-review.json'), JSON.stringify(p));
+    mkdirSync(join(reviewDir, 'look'), { recursive: true });
+    for (const key of ['1-1', '1-4', '2-1', '2-4']) await sharp({ create: { width: 600, height: 60, channels: 3, background: '#ffffff' } }).composite([{ input: { create: { width: 120, height: 20, channels: 3, background: '#222222' } }, left: 20, top: 20 }]).jpeg().toFile(join(reviewDir, 'look', `section-${key}.jpg`));
+    const c = base();
+    c.sections['2-1'] = { remove: true, verdict: 'The same top bar as page 1' };
+    c.sections['2-2'] = { remove: true, verdict: 'The same Products menu as page 1' };
+    c.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    const out = check(c);
+    expect(out).not.toContain('looks different');
+    expect(out).not.toContain('repeats');
+  });
+
+  it('leaves another address\'s menu on its own page, not moved to Home', () => {
+    const version = join(data, 'screens', 'site', APP, 'versions', VERSION);
+    mkdirSync(join(version, 'pages'), { recursive: true });
+    mkdirSync(join(version, 'sections'), { recursive: true });
+    writeFileSync(join(version, 'pages', '1.json'), JSON.stringify({ name: 'Home', kind: 'page', pageType: 'landing' }));
+    writeFileSync(join(version, 'pages', '2.json'), JSON.stringify({ name: 'Investors', kind: 'page', pageType: 'landing' }));
+    for (const key of ['1-1', '1-3', '1-4', '2-1', '2-2', '2-3', '2-4']) {
+      writeFileSync(join(version, 'sections', `${key}.json`), JSON.stringify({ kind: 'section', sectionType: key.endsWith('-2') ? 'nav-menu' : 'content', heading: key === '2-2' ? 'Events menu' : '', parentPage: `pages/${key[0]}`, order: 1000 + Number(key[0]) * 100 + Number(key[2]) }));
+      writeFileSync(join(version, 'sections', `${key}.webp`), 'x');
+    }
+    const p = JSON.parse(JSON.stringify(pack));
+    p.pages[1].url = 'https://investors.acme.com/';
+    p.pages[1].sections[1] = section('2-2', 'nav-menu', 'Events menu');
+    p.pages[0].sections = p.pages[0].sections.filter((x: { key: string }) => x.key !== '1-2');
+    writeFileSync(join(reviewDir, 'site-review.json'), JSON.stringify(p));
+    const c = base();
+    delete c.sections['1-2'];
+    c.sections['2-1'] = { sectionType: 'navigation', verdict: say('Investor site top bar'), differs: 'Investor links on the right side' };
+    c.sections['2-2'] = { sectionType: 'nav-menu', verdict: say('Events menu opened') };
+    c.sections['2-4'] = { sectionType: 'footer', verdict: say('Investor site footer'), differs: 'Investor contact links on the right' };
+    // Every check passes, so it applies (the rebuild after, outside the real backend, cannot run).
+    expect(check(c)).toContain('rebuilding the library failed');
+    expect(existsSync(join(version, 'sections', 'Home', '1-5.json'))).toBe(false);
+    // It stays with its own page (filed under that page's reviewed name).
+    expect(existsSync(join(version, 'sections', 'Pricing Page', '2-2.json'))).toBe(true);
+  });
+
   it('will not let a header menu be kept under another type', () => {
     const c = base();
     c.sections['2-1'] = { remove: true, verdict: 'The same top bar as page 1' };
