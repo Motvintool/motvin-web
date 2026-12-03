@@ -68,7 +68,7 @@ export function WebCard({
       style={tint ? ({ '--ins-card-tint': tint } as CSSProperties) : undefined}
     >
       <div className="ins-web-card-shot" onClick={openFromFrame}>
-        <CardCorner app={app} platform={cardPlatform} freshness={freshness} playable={Boolean(activeScreen)} />
+        <CardCorner app={app} platform={cardPlatform} freshness={freshness} playable={Boolean(activeScreen)} previewScreenId={activeScreen?.id} />
         {selectable && (
           <button
             type="button"

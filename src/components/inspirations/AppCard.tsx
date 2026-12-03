@@ -293,7 +293,7 @@ export function AppCard({
       style={tint ? ({ '--ins-card-tint': tint } as CSSProperties) : undefined}
     >
       <div className="ins-card-shot" onClick={openFromFrame}>
-        <CardCorner app={app} platform={cardPlatform} freshness={freshness} playable={Boolean(activeScreen)} />
+        <CardCorner app={app} platform={cardPlatform} freshness={freshness} playable={Boolean(activeScreen)} previewScreenId={activeScreen?.id} />
         {selectable && (
           <button
             type="button"
