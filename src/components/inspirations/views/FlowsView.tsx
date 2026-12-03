@@ -54,6 +54,17 @@ export function FlowsView() {
     `flows:${category ?? 'all'}`,
   );
 
+  // The pills offer only what this platform has: every flow (all categories), then the categories and kinds of
+  // the real journeys on the browsed platform — a choice that lists nothing never shows.
+  const { data: allFlows } = useAsync(() => inspirationsApi.listFlows(), 'flows:all');
+  const onPlatform = (allFlows ?? []).filter((f) => platforms.includes(f.platform) && f.screenIds.length > 1);
+  const hasCategory = new Set<string>(onPlatform.map((f) => f.category));
+  const hasKind = new Set<string>(onPlatform.flatMap((f) => (f.kind ? [f.kind] : [])));
+  const categoryOptions = meta.taxonomy.flowCategories
+    .filter((c) => !allFlows || hasCategory.has(c) || c === category)
+    .map((c) => ({ value: c, label: flowCategoryLabel(c) }));
+  const kindOptions = FLOW_KINDS.filter((k) => !allFlows || hasKind.has(k) || k === kind).map((k) => ({ value: k, label: k }));
+
   // Real journeys only, as Mobbin lists them: a section heading with one screen of its own is not a flow.
   const visible = (flows ?? []).filter(
     (f) => platforms.includes(f.platform) && f.screenIds.length > 1 && (!kind || f.kind === kind) && (!colour.appIds || colour.appIds.has(f.appId)),
@@ -125,7 +136,7 @@ export function FlowsView() {
         <PaletteFilter selected={colour.palette} onChange={colour.setPalette} counts={colour.counts} align="start" />
         <FilterPill
           label="Category"
-          options={meta.taxonomy.flowCategories.map((c) => ({ value: c, label: flowCategoryLabel(c) }))}
+          options={categoryOptions}
           selected={category ? [category] : []}
           onToggle={(v) => setParam('category', v === category ? undefined : v)}
           onClear={() => setParam('category')}
@@ -133,7 +144,7 @@ export function FlowsView() {
         />
         <FilterPill
           label="Flow"
-          options={FLOW_KINDS.map((k) => ({ value: k, label: k }))}
+          options={kindOptions}
           selected={kind ? [kind] : []}
           onToggle={(v) => setParam('kind', v === kind ? undefined : v)}
           onClear={() => setParam('kind')}

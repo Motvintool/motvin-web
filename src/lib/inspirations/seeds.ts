@@ -104,7 +104,11 @@ async function appListSeeds(section: 'explore' | 'apps' | 'new', platforms: Plat
 
 /** The seeds for one library page at this address, or none when it's filtered (or the API can't be reached). */
 export async function sectionSeeds(section: SeededSection, searchParams: SearchParams): Promise<Record<string, unknown>> {
-  if (Object.keys(searchParams).some((name) => name !== 'platform')) return {};
+  // `show` picks Web Apps or Sites on Explore and the app lists (`?show=sites`): the same page, so it's seeded too.
+  const showable = section === 'explore' || section === 'apps' || section === 'new';
+  if (Object.keys(searchParams).some((name) => name !== 'platform' && !(showable && name === 'show'))) return {};
+  const rawShow = searchParams.show;
+  const show = (Array.isArray(rawShow) ? rawShow[0] : rawShow) ?? null;
   const raw = searchParams.platform;
   const platform = (Array.isArray(raw) ? raw[0] : raw) ?? null;
   const query = new URLSearchParams(platform ? { platform } : {});
@@ -120,6 +124,14 @@ export async function sectionSeeds(section: SeededSection, searchParams: SearchP
   switch (section) {
     case 'explore':
       bundles.push(() => remember(`explore:${sectionKey}`, () => appListSeeds('explore', platforms, 'filtered-gallery-apps:true:curated')));
+      // Explore's Sites: its lists (Categories, Pages, Sections, Navigation) are built from every site page and
+      // section, under ExploreView's own keys, so they show with the page as the Web Apps lists do.
+      if (show === 'sites' && platforms.every((p) => p === 'site' || p === 'webapp')) {
+        loads['explore:site-pages:true'] = () => inspirationsApi.listSiteScreens('page', '', 1000);
+        loads['explore:site-sections:true'] = () => inspirationsApi.listSiteScreens('section', '', 1000);
+        // Its Categories column reads each site's category from the app list (useApps).
+        loads['apps:all'] = () => inspirationsApi.listApps();
+      }
       break;
     case 'apps':
     case 'new':

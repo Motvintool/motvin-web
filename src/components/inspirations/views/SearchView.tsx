@@ -153,19 +153,26 @@ export function SearchView() {
   // the same filters as every other screen result (patterns themselves aren't tied to one app or platform).
   const patternFilter = (params.get('pattern') ?? '').split(',').filter(Boolean);
   const pickedPatterns = (data?.patterns ?? []).filter((p) => !patternFilter.length || patternFilter.includes(p.category));
+  // Every result pattern's screens are fetched, so the pill counts only the screens on the browsed platform: a
+  // category whose screens are all on another platform is not offered.
+  const allPatternScreenIds = Array.from(new Set((data?.patterns ?? []).flatMap((p) => p.screenIds)));
   const patternScreenIds = Array.from(new Set(pickedPatterns.flatMap((p) => p.screenIds)));
+  const { screens: patternScreenMap, loading: patternScreensLoading } = useScreensByIds(allPatternScreenIds);
   const patternCategoryCounts = (() => {
     const counts = new Map<string, Set<string>>();
     for (const p of data?.patterns ?? []) {
       const ids = counts.get(p.category) ?? new Set<string>();
-      p.screenIds.forEach((id) => ids.add(id));
+      for (const id of p.screenIds) {
+        const screen = patternScreenMap.get(id);
+        if (screen && filters.platforms.includes(screen.platform)) ids.add(id);
+      }
       counts.set(p.category, ids);
     }
     return Array.from(counts.entries())
+      .filter(([category, ids]) => ids.size > 0 || patternFilter.includes(category))
       .map(([category, ids]) => ({ value: category, label: category, count: ids.size }))
       .sort((a, b) => b.count - a.count);
   })();
-  const { screens: patternScreenMap, loading: patternScreensLoading } = useScreensByIds(patternScreenIds);
   const patternScreens = patternScreenIds
     .map((id) => patternScreenMap.get(id))
     .filter((s): s is Screen => Boolean(s))

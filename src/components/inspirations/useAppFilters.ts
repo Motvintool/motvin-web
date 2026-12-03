@@ -8,7 +8,7 @@ import { useToday } from './useToday';
 import { browsedPlatforms, isWebsPlatforms } from '@/lib/inspirations/filters';
 import type { StoreStats } from '@/lib/inspirations/storeStats';
 import { elementLabel, flowCategoryLabel, screenTypeLabel, styleLabel } from '@/lib/inspirations/taxonomy';
-import type { App } from '@/lib/inspirations/types';
+import type { App, Platform } from '@/lib/inspirations/types';
 import type { FilterSection } from './FiltersPanel';
 import { useAsync } from './useAsync';
 import { useLibrarySettings } from './useMeta';
@@ -95,13 +95,18 @@ function daysAgo(iso: string | null | undefined, today: string): number | null {
  *
  * Every option shows how many apps picking it would leave, given everything else that's picked.
  */
-export function useAppFilters(apps: App[]) {
+/**
+ * `only`: the list shows one Webs library alone (Web Apps or Sites). Its Type choice is then moot and goes; Sites
+ * also lose what only web apps have (screens, UI elements, flows, style, captured screens): every count there is 0.
+ */
+export function useAppFilters(apps: App[], { only = null }: { only?: Platform | null } = {}) {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const freshDays = useLibrarySettings().freshness;
   const platforms = browsedPlatforms(params);
   const webs = isWebsPlatforms(platforms);
+  const sitesOnly = only === 'site';
   const hasShots = (a: App) => platforms.some((p) => (a.storeShots?.[p]?.images.length ?? 0) > 0);
   // The day the badges are counted on (useToday), so the "Latest" filter agrees with the cards.
   const today = useToday();
@@ -171,28 +176,28 @@ export function useAppFilters(apps: App[]) {
     {
       key: 'site',
       label: 'Type',
-      show: webs,
+      show: webs && !only,
       options: [
         { value: 'webapp', label: 'Web Apps', test: (a) => a.platforms.includes('webapp') },
         { value: 'site', label: 'Sites', test: (a) => a.platforms.includes('site') },
       ],
     },
-    { key: 'screens', label: 'Screens', show: true, options: facetOptions('screens', screenTypeLabel) },
-    { key: 'ui', label: 'UI elements', show: true, options: facetOptions('ui', elementLabel) },
+    { key: 'screens', label: 'Screens', show: !sitesOnly, options: facetOptions('screens', screenTypeLabel) },
+    { key: 'ui', label: 'UI elements', show: !sitesOnly, options: facetOptions('ui', elementLabel) },
     {
       key: 'flows',
       label: 'Flows',
-      show: true,
+      show: !sitesOnly,
       options: [
         { value: 'any', label: 'Any flow', test: (a) => a.flowCount > 0 },
         ...facetOptions('flows', flowCategoryLabel),
       ],
     },
-    { key: 'looks', label: 'Style', show: true, options: facetOptions('looks', styleLabel) },
+    { key: 'looks', label: 'Style', show: !sitesOnly, options: facetOptions('looks', styleLabel) },
     {
       key: 'size',
       label: 'Captured screens',
-      show: true,
+      show: !sitesOnly,
       options: SIZES.map((s) => ({ value: s.value, label: s.label, test: (a) => a.screenCount >= s.min })),
     },
     {

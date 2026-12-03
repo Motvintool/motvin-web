@@ -15,6 +15,7 @@ import { APPLIED_PILLS_MAX, AppliedFilterPills, FiltersPill } from '../FiltersPa
 import { PageHeading } from '../PageHeading';
 import { PALETTE_PARAM, PaletteFilter, readPaletteParam } from '../PaletteFilter';
 import { APP_FILTER_PARAMS, useAppFilters } from '../useAppFilters';
+import { useApps } from '../useApps';
 import { useAsync } from '../useAsync';
 import { useLogoTints } from '../useLogoTint';
 import { useLibrarySettings, useMeta } from '../useMeta';
@@ -51,13 +52,30 @@ export function AppsView({ week = false }: { week?: boolean }) {
   const pathname = usePathname();
   const meta = useMeta();
 
-  const industries = meta.taxonomy.industries as Industry[];
-  const rawIndustry = params.get('industry');
-  const industry = industries.includes(rawIndustry as Industry) ? (rawIndustry as Industry) : undefined;
-
   // The section being browsed: iOS by default, or Webs (websites and web apps
   // together) — the same platforms every feed and the header nav use.
   const platforms = browsedPlatforms(params);
+  // In Webs, the content menu's Web Apps (`?show=webapps`) and Webs (`?show=sites`, websites) each list their own;
+  // with neither, Webs lists both.
+  const show = isWebsPlatforms(platforms) ? params.get('show') : null;
+  const showOnly: Platform | null = show === 'webapps' ? 'webapp' : show === 'sites' || show === 'webs' ? 'site' : null;
+
+  // The Categories pill's choices: the categories of the apps this list can show (Sites: the websites' own, as
+  // E-commerce), the platform's usual order first; a category picked in the address must be one of them.
+  // On New this week, only the week's picks: a category none of them is in would list nothing.
+  const sectionPlatforms: Platform[] = showOnly ? [showOnly] : platforms;
+  const librarySettings = useLibrarySettings();
+  const sectionApps = [...useApps().values()].filter((a) => a.platforms.some((p) => sectionPlatforms.includes(p)));
+  const pillApps = week ? newThisWeek(sectionApps, librarySettings.newThisWeek, platforms) : sectionApps;
+  const held = new Set(pillApps.map((a) => a.industry).filter(Boolean));
+  const usual = meta.taxonomy.industries as Industry[];
+  const industries: Industry[] = held.size
+    ? [...usual.filter((i) => held.has(i)), ...([...held].filter((i) => !usual.includes(i as Industry)).sort() as Industry[])]
+    : week && sectionApps.length
+      ? [] // A week with no new apps here yet: no categories to offer, so the pill is left out.
+      : usual;
+  const rawIndustry = params.get('industry');
+  const industry = industries.includes(rawIndustry as Industry) ? (rawIndustry as Industry) : undefined;
 
   const rawSort = params.get('sort');
   const sorts = week ? WEEK_SORTS : APP_SORTS;
@@ -77,19 +95,15 @@ export function AppsView({ week = false }: { week?: boolean }) {
   );
 
   // In the default order, newly added apps lead, then updated ones; a sort the visitor picks is kept as is.
-  const settings = useLibrarySettings();
+  const settings = librarySettings;
   const freshness = settings.freshness;
   const today = useToday();
-  // In Webs, the content menu's Web Apps (`?show=webapps`) and Webs (`?show=sites`, websites) each list their own;
-  // with neither, Webs lists both.
-  const show = isWebsPlatforms(platforms) ? params.get('show') : null;
-  const showOnly: Platform | null = show === 'webapps' ? 'webapp' : show === 'sites' || show === 'webs' ? 'site' : null;
   const inSection = (apps ?? []).filter((app) => app.platforms.some((p) => platforms.includes(p) && (!showOnly || p === showOnly)));
   // New this week: only the apps the admin picked — in their order in the default sort, the list's own in any other.
   const weekApps = week ? newThisWeek(inSection, settings.newThisWeek, platforms) : [];
   const weekIds = new Set(weekApps.map((app) => app.id));
   const onPlatform = !week ? inSection : sort === 'curated' ? weekApps : inSection.filter((app) => weekIds.has(app.id));
-  const appFilters = useAppFilters(onPlatform);
+  const appFilters = useAppFilters(onPlatform, { only: showOnly });
   // Palette, as on Explore: only the apps whose brand colour (their logo's) is one of the picked ones.
   const palette = readPaletteParam(params.get(PALETTE_PARAM));
   const tints = useLogoTints(appFilters.filtered);
@@ -128,14 +142,16 @@ export function AppsView({ week = false }: { week?: boolean }) {
         }
       >
         <NavPill counts={meta.counts} />
-        <FilterPill
-          label="Categories"
-          options={industries.map((i) => ({ value: i, label: INDUSTRY_LABEL[i] ?? i }))}
-          selected={industry ? [industry] : []}
-          onToggle={(v) => setParam('industry', v === industry ? undefined : v)}
-          onClear={() => setParam('industry')}
-          multi={false}
-        />
+        {industries.length > 0 && (
+          <FilterPill
+            label="Categories"
+            options={industries.map((i) => ({ value: i, label: INDUSTRY_LABEL[i] ?? i }))}
+            selected={industry ? [industry] : []}
+            onToggle={(v) => setParam('industry', v === industry ? undefined : v)}
+            onClear={() => setParam('industry')}
+            multi={false}
+          />
+        )}
         <SortPill value={sort} options={sorts} onChange={(next) => setParam('sort', next === 'curated' ? undefined : next)} asPill />
         <AppliedFilterPills sections={appFilters.sections} max={APPLIED_PILLS_MAX} onMore={() => setOpenFilters((n) => n + 1)} />
       </ToolbarRow>

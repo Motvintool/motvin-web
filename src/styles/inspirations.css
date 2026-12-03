@@ -1102,6 +1102,8 @@ body {
   margin-top: 16px;
   margin-bottom: 38px;
 }
+/* Explore: the categories columns sit closer under the big title. */
+.ins-explore-head .ins-pagehead { margin-bottom: 24px; }
 
 /* The search page's "Results for “…”" heading gets a little more room above its toolbar. */
 .ins-pagehead:has(.ins-title-query) {
@@ -1922,6 +1924,74 @@ body.ins-toolbar-was-docked:not(.ins-toolbar-docked) .ins-header-content > :not(
 .ins-fpill:hover {
   border-color: var(--ins-border-strong);
 }
+
+/* Explore on Webs: one pill holding the Explore menu and the library on show (Web Apps or Sites) on a faint tint
+   that switches it — same size and weight as the pill's own words, so the two read as one calm control. The
+   pill's border is the wrapper's. */
+.ins-fpill-joined {
+  /* Above the gallery, so the chip's tooltip (which hangs over the first row of cards) is never drawn under a
+     card — also while the chip is pressed, when its press effect puts it on a layer of its own. */
+  position: relative;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  height: 44px;
+  padding-right: 4px;
+  border: 1px solid var(--ins-border);
+  border-radius: var(--ins-radius-pill);
+  background: var(--ins-card);
+  box-sizing: border-box;
+  transition: border-color var(--ins-fast) var(--ins-ease);
+}
+.ins-fpill-joined:hover { border-color: var(--ins-border-strong); }
+.ins-fpill-joined > .ins-fpill {
+  height: 42px;
+  padding-right: 14px;
+  border-color: transparent;
+  background: transparent;
+}
+.ins-fpill-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px 0 14px;
+  border: 0;
+  border-radius: var(--ins-radius-pill);
+  background: var(--ins-hover);
+  color: var(--ins-text);
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: background var(--ins-fast) var(--ins-ease), scale 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ins-fpill-chip:hover { background: var(--ins-input); }
+.ins-fpill-chip:active { scale: 0.96; }
+.ins-fpill-chip:focus-visible { outline: 2px solid var(--ins-text); outline-offset: 2px; }
+.ins-fpill-chip-icon { flex: none; color: var(--ins-muted); }
+/* "Switch to Sites": the black tooltip, under the chip, on hover or keyboard focus. */
+.ins-flow-tip.ins-flow-tip--below { top: calc(100% + 10px); bottom: auto; transform: translate(-50%, -4px); }
+.ins-flow-tip.ins-flow-tip--below::before { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: #111; }
+.ins-fpill-chip:hover .ins-flow-tip--below,
+.ins-fpill-chip:focus-visible .ins-flow-tip--below { opacity: 1; transform: translate(-50%, 0); }
+/* Pressed: the tooltip has done its job; it waits for the next hover. */
+.ins-fpill-chip[data-tip-off] .ins-flow-tip--below { opacity: 0; transform: translate(-50%, -4px); transition-duration: 0s; }
+.ins-fpill-chip-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  animation: ins-fpill-chip-in 180ms var(--ins-ease);
+}
+@keyframes ins-fpill-chip-in {
+  from { opacity: 0; translate: 0 3px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ins-fpill-chip-word { animation: none; }
+}
+
 
 /* Applied reads as the strongest element in the row: the 1px border thickens
    via an inset shadow so the pill's height never shifts. */
@@ -2808,6 +2878,159 @@ select.ins-input {
 
 .ins-web-card-controls {
   background: linear-gradient(to bottom, transparent, #fafafa);
+}
+
+/* Explore on Webs: the first card, a door to the other library (LibraryDoorCard), drawn as a flow card: a white
+   card as tall as its row, that library's pictures across the top (the one in focus whole in the middle, its
+   neighbours cut by the card's edges), its apps listed under them, and "See all" to switch over. */
+.ins-door-card { display: flex; align-self: stretch; }
+.ins-door-card-box {
+  position: relative;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: scale 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color var(--ins-fast) var(--ins-ease);
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #efefef;
+  border-radius: 40px;
+  background: #fff;
+}
+/* Pressed (anywhere but a name or "See all"): the card gives a little, as the app cards' screenshots do, and
+   springs back. */
+@media (hover: hover) {
+  .ins-door-card-box:hover { border-color: #e4e4e4; }
+}
+.ins-door-card-box:active:not(:has(a:active, button:active)) { scale: 0.97; transition-duration: 120ms; }
+@media (prefers-reduced-motion: reduce) {
+  .ins-door-card-box { transition: none; }
+  .ins-door-card-box:active:not(:has(a:active, button:active)) { scale: 1; }
+}
+.ins-door-card-strip {
+  position: relative;
+  flex: none;
+  /* Its size is the frames' measure (cqw, cqh): they keep a page's shape whatever room it has. */
+  container-type: size;
+  /* The middle frame (62% of the card) at a web page's 16:10. */
+  aspect-ratio: 100 / 38.75;
+  margin-top: 28px;
+}
+.ins-door-card-frame {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  /* A web page's 16:10, always: as big as fits — the strip's full height, unless that would be wider than 66% of
+     the card — and centred in the strip. */
+  width: min(66cqw, 160cqh);
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border: 1px solid #ececec;
+  border-radius: 10px;
+  background: #f6f6f6;
+  box-shadow: 0 12px 28px -22px rgba(0, 0, 0, 0.14);
+  translate: -50% -50%;
+  transition: translate 700ms cubic-bezier(0.65, 0, 0.35, 1), opacity 500ms var(--ins-ease), scale 700ms cubic-bezier(0.65, 0, 0.35, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ins-door-card-frame { transition: none; }
+}
+.ins-door-card-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+/* The neighbours, the same size as the one in focus, sit a gap away from it, so the card's edges cut them. */
+.ins-door-card-frame.is-left { translate: calc(-150% - 14px) -50%; }
+.ins-door-card-frame.is-right { translate: calc(50% + 14px) -50%; }
+.ins-door-card-frame.is-gone-left { translate: calc(-250% - 28px) -50%; opacity: 0; }
+.ins-door-card-frame.is-gone-right { translate: calc(150% + 28px) -50%; opacity: 0; }
+.ins-door-card-foot {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 26px 32px 28px;
+}
+.ins-door-card-list {
+  display: flex;
+  flex-direction: column;
+  /* Fewer names leave the pictures more room: two names, bigger pictures. */
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* Each row exactly one name line tall (an inline link in a plain list item gets a taller line box). */
+.ins-door-card-list li { display: flex; min-width: 0; }
+.ins-door-card-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+  max-width: 100%;
+  color: #8a8a8a;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--ins-fast) var(--ins-ease);
+}
+.ins-door-card-item.is-active,
+.ins-door-card-item:hover { color: #121212; }
+.ins-door-card-name { overflow: hidden; text-overflow: ellipsis; }
+/* The logos: sharp on the app in focus, faded on the others. */
+.ins-door-card-logo {
+  flex: none;
+  /* As tall as the name's line (24px type), so the two read as one row. */
+  border-radius: 8px;
+  opacity: 0.45;
+  filter: grayscale(1);
+  transition: opacity var(--ins-fast) var(--ins-ease), filter var(--ins-fast) var(--ins-ease);
+}
+.ins-door-card-item.is-active .ins-door-card-logo,
+.ins-door-card-item:hover .ins-door-card-logo { opacity: 1; filter: none; }
+.ins-door-card-item:focus-visible { outline: 2px solid var(--ins-text); outline-offset: 2px; border-radius: 6px; }
+.ins-door-card-all {
+  flex: none;
+  /* On the last name's line: lifted to sit on its baseline (the names are larger). */
+  margin: 0 0 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #626262;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: color var(--ins-fast) var(--ins-ease);
+}
+.ins-door-card-all:hover { color: #121212; }
+.ins-door-card-all:focus-visible { outline: 2px solid var(--ins-text); outline-offset: 2px; border-radius: 6px; }
+/* Wide screens: the app cards beside it set the row's height (the card's own content counts as no height), and
+   the card fills it — the pictures take what the list (three names at most) leaves. */
+@media (min-width: 760px) {
+  .ins-door-card { contain: size; }
+  .ins-door-card-strip { flex: 1 1 0; min-height: 90px; aspect-ratio: auto; margin-top: 24px; }
+  .ins-door-card-foot { padding: 18px 32px 24px; }
+}
+@media (max-width: 759px) {
+  .ins-door-card-strip { height: 190px; aspect-ratio: auto; }
+  .ins-door-card-box { border-radius: 28px; }
+  .ins-door-card-strip { margin-top: 20px; }
+  .ins-door-card-foot { padding: 20px 22px 22px; }
+  .ins-door-card-item { font-size: 20px; }
+  .ins-door-card-all { font-size: 15px; margin-bottom: 3px; }
+  /* The names are 20px here: the logos follow (the size is set inline, hence the weight). */
+  .ins-door-card-logo { width: 26px !important; height: 26px !important; border-radius: 7px; }
 }
 
 .ins-explore-view .ins-web-card .ins-card-select-ring,
@@ -14683,8 +14906,9 @@ body:has(aside.ins-dock.is-wide:not(.ins-dock-user)) .ins-dock-user.is-beside-ad
   height: 14px;
   background: currentColor;
   transform: rotate(90deg);
-  -webkit-mask: url(/ASSET/Icons/Motvin/chevron-dark.svg) center / contain no-repeat;
-  mask: url(/ASSET/Icons/Motvin/chevron-dark.svg) center / contain no-repeat;
+  /* The chevron drawn in place (chevron-dark.svg's shape), so it shows with the pill, not after a file loads. */
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath fill-rule='evenodd' d='M5.70695 0.871094L11.832 6.99609L5.70695 13.1211L4.17188 11.5898L8.76945 6.99609L4.17188 2.40234L5.70695 0.871094Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath fill-rule='evenodd' d='M5.70695 0.871094L11.832 6.99609L5.70695 13.1211L4.17188 11.5898L8.76945 6.99609L4.17188 2.40234L5.70695 0.871094Z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 /* On wide screens the header's Apps / Webs tabs choose the section, so the iOS / Webs switch is
@@ -20088,6 +20312,8 @@ div.ins-version { cursor: default; flex-wrap: wrap; }
    (32px in, so the same few px over the corner as on the app cards). */
 .ins-web-card-shot > .ins-card-fresh-badge,
 .ins-site-card-shot > .ins-card-fresh-badge { top: 24px; right: 24px; }
+/* The first card's "New": the same tag, in the same corner, over its loop of pictures. */
+.ins-door-card-box > .ins-card-fresh-badge.ins-door-card-new { top: 24px; right: 24px; z-index: 3; }
 
 /* Hovering the other platform's link on an app page ("Web Apps" on Claude's iOS page): a dark preview card
    below it — a few of that platform's screens over "Claude on Web Apps". */
@@ -21073,7 +21299,11 @@ body:has(aside.ins-guide) .ins-assist-switch {
   visibility: hidden;
 }
 .ins-app-grid .ins-card--skeleton .ins-card-shot::after,
-.ins-web-card--skeleton .ins-web-card-shot::after {
+.ins-web-card--skeleton .ins-web-card-shot::after,
+/* A loaded card whose picture is still on its way (slow network): the same shimmer over its frame until the
+   picture is in, so the grey box reads as loading, not empty. */
+.ins-app-grid:not(.ins-shot-panel *) .ins-card:not(.ins-card--skeleton) .ins-card-shot:has(.ins-card-inset .ins-shot-img:not(.is-loaded))::after,
+.ins-web-card:not(.ins-web-card--skeleton) .ins-web-card-shot:has(> .ins-web-card-inset .ins-shot-img:not(.is-loaded))::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -21095,7 +21325,9 @@ body:has(aside.ins-guide) .ins-assist-switch {
 }
 @media (prefers-reduced-motion: reduce) {
   .ins-app-grid .ins-card--skeleton .ins-card-shot::after,
-  .ins-web-card--skeleton .ins-web-card-shot::after { animation: none; background-image: none; }
+  .ins-web-card--skeleton .ins-web-card-shot::after,
+  .ins-app-grid .ins-card .ins-card-shot::after,
+  .ins-web-card .ins-web-card-shot::after { animation: none; background-image: none; }
 }
 
 /* Colour filter (Explore, before Filters): its dot and a chevron, like the Curated pill, opening a small card: a colour field (its square and hex — type
@@ -22244,3 +22476,15 @@ body:has(aside.ins-guide) .ins-assist-switch {
 .ins-explore-browse-chev { width: 14px; height: 14px; }
 /* Two short words: the menu only as wide as they need, not the sort menu's 220px. */
 .ins-explore-browse .ins-popover.ins-fmenu { min-width: 150px; width: max-content; }
+
+/* Explore on Webs: switching Web Apps ↔ Sites. The new lists and cards fade in and rise a few px, the cards a
+   moment after the lists, so the change reads as one smooth step rather than a jump. */
+@keyframes ins-switch-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.ins-switch-in { animation: ins-switch-in 320ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.ins-switch-in--late { animation-delay: 70ms; }
+@media (prefers-reduced-motion: reduce) {
+  .ins-switch-in { animation: none; }
+}

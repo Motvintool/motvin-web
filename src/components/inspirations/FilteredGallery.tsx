@@ -9,6 +9,7 @@ import { screenItemId } from '@/lib/inspirations/savedItems';
 import { INDUSTRY_LABEL } from '@/lib/inspirations/taxonomy';
 import { isDesktopPlatform, type App, type ContentKind, type Industry, type LibraryCounts, type Platform, type Screen } from '@/lib/inspirations/types';
 import { AppsGrid } from './AppsGrid';
+import { LibraryDoorCard } from './LibraryDoorCard';
 import { EmptyState } from './EmptyState';
 import { FilterPill, FilterToolbar, NavPill, SortPill, ToolbarRow, type SortOption } from './FilterToolbar';
 import { ImageIcon } from './Icons';
@@ -36,11 +37,13 @@ import { useLibrarySettings, useMeta } from './useMeta';
  * Screen, so "Top Rated" has real data to sort by even though every demo app
  * is unrated right now — it's a fine order, just not a distinguishing one yet.
  */
-type ExploreAppSort = 'curated' | 'newest' | 'oldest' | 'rating';
+type ExploreAppSort = 'curated' | 'newest' | 'oldest' | 'az' | 'rating';
 const EXPLORE_SORTS: SortOption<ExploreAppSort>[] = [
   { value: 'curated', label: 'Curated' },
   { value: 'newest', label: 'Newest' },
   { value: 'oldest', label: 'Oldest' },
+  // As on the Apps and New this week lists: only the first choice differs per page (what "first" means there).
+  { value: 'az', label: 'A–Z' },
   { value: 'rating', label: 'Top rated' },
 ];
 
@@ -90,12 +93,15 @@ export function FilteredGallery({
   counts,
   active,
   onlyPlatform,
+  websSwitch,
 }: {
   appId?: string;
   counts: LibraryCounts | null;
   active?: ContentKind;
   /** Explore on Webs: the apps of one platform only (web apps, or websites), as the heading's In-app / Site switch picks. */
   onlyPlatform?: Platform;
+  /** Explore on Webs: the Web Apps / Sites chip inside the Explore pill. */
+  websSwitch?: { value: 'webapps' | 'sites'; onChange: (next: 'webapps' | 'sites') => void };
 }) {
   const { filters, update } = useExploreFilters();
   const meta = useMeta();
@@ -271,7 +277,17 @@ export function FilteredGallery({
   const matchingApps = (allApps ?? shownApps)?.filter((a) => appMatchesFilters(a, withDefaultPlatform(filters)) && (!onlyPlatform || a.platforms.includes(onlyPlatform))) ?? [];
   // The platforms the cards show: the one the switch picked, else the browsed ones.
   const cardPlatforms = onlyPlatform ? [onlyPlatform] : withDefaultPlatform(filters).platforms;
-  const appFilters = useAppFilters(matchingApps);
+  const appFilters = useAppFilters(matchingApps, { only: onlyPlatform ?? null });
+  // The Categories pill's choices: on Webs, the categories of the library on show (Sites: the websites' own —
+  // E-commerce, AI — as the heading lists them), else the platform's. Any already picked stays, so it can be cleared.
+  const categoryOptions: string[] = (() => {
+    if (!onlyPlatform) return meta.taxonomy.industries;
+    const held = new Set((allApps ?? shownApps ?? []).filter((a) => a.platforms.includes(onlyPlatform)).map((a) => a.industry).filter(Boolean));
+    const known = meta.taxonomy.industries.filter((v) => held.has(v));
+    const extra = [...held].filter((v) => !known.includes(v)).sort();
+    const picked = filters.industries.filter((v) => !held.has(v));
+    return [...known, ...extra, ...picked];
+  })();
   // Palette: only the apps whose brand colour (their logo's) is one of the picked ones.
   const palette = readPaletteParam(searchParams.get(PALETTE_PARAM));
   const tints = useLogoTints(appFilters.filtered);
@@ -314,10 +330,10 @@ export function FilteredGallery({
               </>
             }
           >
-            <NavPill counts={counts} />
+            <NavPill counts={counts} websSwitch={websSwitch} />
             <FilterPill
               label="Categories"
-              options={meta.taxonomy.industries.map((v) => ({ value: v, label: INDUSTRY_LABEL[v as Industry] ?? v }))}
+              options={categoryOptions.map((v) => ({ value: v, label: INDUSTRY_LABEL[v as Industry] ?? v }))}
               selected={filters.industries}
               onToggle={(v) => update({ industries: toggleValue(filters.industries, v as Industry) })}
               onClear={() => update({ industries: [] })}
@@ -330,6 +346,9 @@ export function FilteredGallery({
               Screen type and style filters don&apos;t apply to apps — clear them to narrow further.
             </p>
           )}
+          {/* Webs: switching Web Apps ↔ Sites brings the other library's cards in with a short fade and rise
+              (keyed by the library, so it plays on each switch). */}
+          <div key={websSwitch?.value ?? 'all'} className={websSwitch ? 'ins-switch-in ins-switch-in--late' : undefined}>
           <AppsGrid
             apps={apps}
             loading={appsLoading && !shownApps}
@@ -343,7 +362,16 @@ export function FilteredGallery({
                 : 'Try removing a filter, or search for something broader.'
             }
             emptyAction={appFilters.active || palette.length ? { label: 'Clear filters', onClick: () => { appFilters.clear(); setPalette([]); } } : undefined}
+            // Webs: the first card opens the other library (Sites from Web Apps, Web Apps from Sites).
+            lead={websSwitch ? (
+              <LibraryDoorCard
+                key={websSwitch.value}
+                to={websSwitch.value === 'sites' ? 'webapps' : 'sites'}
+                onOpen={() => websSwitch.onChange(websSwitch.value === 'sites' ? 'webapps' : 'sites')}
+              />
+            ) : undefined}
           />
+          </div>
         </>
       ) : (
         <>

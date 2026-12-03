@@ -3,20 +3,19 @@
 import { isDesktopPlatform, type App, type Platform, type Screen, type ScreenType } from '@/lib/inspirations/types';
 
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { openSearch, type SearchSection } from '@/lib/inspirations/openSearch';
 import { elementLabel, flowCategoryLabel, INDUSTRY_LABEL, screenTypeLabel } from '@/lib/inspirations/taxonomy';
 import { siteTabContent } from '../SitePages';
-import { MenuLayer, onMenuKeyDown, onTriggerKeyDown, useAutoFocusMenu, useDismiss } from '../FilterToolbar';
 import { useApps } from '../useApps';
 import { FilteredGallery } from '../FilteredGallery';
 import { PageHeading } from '../PageHeading';
 import { RotatingTitle } from '../RotatingTitle';
 import { usePlatformMeta } from '../useMeta';
-import { ExploreSkeleton } from '../Skeletons';
+import { ExploreSkeleton, ExploreTaxonomySkeleton } from '../Skeletons';
 import { useAsync } from '../useAsync';
 import { contentKey, useFitResults } from '../useFitResults';
 import { AppLogo } from '../AppLogo';
@@ -194,7 +193,9 @@ function HoverPreview({
   platforms: Platform[];
 }) {
   const isWeb = platforms.every(isDesktopPlatform);
-  const isScreens = category.title === 'Screens' || category.title === 'Flows' || category.title === 'UI Elements';
+  // Pictures of screens (and, on Sites, of pages, sections and navigation): the picture alone, no name under it.
+  // Logos (Categories, Sites) keep their name.
+  const isScreens = ['Screens', 'Flows', 'UI Elements', SITE_GROUP.pages, SITE_GROUP.sections, SITE_GROUP.navigation].includes(category.title);
 
   const key = previewKey(category, platforms);
   const { data } = useAsync(() => loadPreview(category, platforms), `preview-${key}`);
@@ -283,16 +284,22 @@ export function ExploreView() {
   const withPlatform = (href: string) =>
     rawPlatform ? `${href}${href.includes('?') ? '&' : '?'}platform=${encodeURIComponent(rawPlatform)}` : href;
 
-  // Webs holds two kinds of library, never mixed: web apps and websites. The first column's title switches the
-  // lists between them (Web Apps: categories, screens, UI elements, flows; Sites: sites, pages, sections, navigation).
+  // Webs holds two kinds of library, never mixed: web apps and websites. The gallery toolbar's Web Apps | Sites tabs
+  // switch the lists between them (Web Apps: categories, screens, UI elements, flows; Sites: sites, pages, sections, navigation).
   const inWebs = isWebsPlatforms(platforms);
-  const [browse, setBrowse] = useState<'webapps' | 'sites'>('webapps');
-  const [browseOpen, setBrowseOpen] = useState(false);
+  // Kept in the address (?show=sites), so Back from an app page, a reload or a shared link comes back to the
+  // same library; web apps, the default, leaves it off.
+  const router = useRouter();
+  const pathname = usePathname();
+  const browse: 'webapps' | 'sites' = params.get('show') === 'sites' ? 'sites' : 'webapps';
+  const setBrowse = (next: 'webapps' | 'sites') => {
+    const sp = new URLSearchParams(params.toString());
+    if (next === 'sites') sp.set('show', 'sites');
+    else sp.delete('show');
+    const qs = sp.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
   const showSites = inWebs && browse === 'sites';
-  const browseRef = useRef<HTMLDivElement>(null);
-  // The same menu as the Curated / Newest sort: closes on a click outside or Escape, arrow keys move through it.
-  useDismiss(browseOpen, () => setBrowseOpen(false), browseRef);
-  useAutoFocusMenu(browseOpen, browseRef);
   const { data: sitePages } = useAsync(() => (inWebs ? inspirationsApi.listSiteScreens('page', '', 1000) : Promise.resolve([] as Screen[])), `explore:site-pages:${inWebs}`);
   const { data: siteSections } = useAsync(() => (inWebs ? inspirationsApi.listSiteScreens('section', '', 1000) : Promise.resolve([] as Screen[])), `explore:site-sections:${inWebs}`);
   const apps = useApps();
@@ -622,6 +629,9 @@ export function ExploreView() {
   const siteGroups = [
     {
       title: SITE_GROUP.sites,
+      // Shown as "Categories", as on the Web Apps side (the website categories); "Sites" stays its key, so its
+      // preview shows websites only.
+      heading: 'Categories',
       section: 'categories' as SearchSection,
       items: [...siteCategories.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_TAXONOMY_ITEMS).map(([industry, count]) => ({
         key: industry,
@@ -635,24 +645,24 @@ export function ExploreView() {
       title: SITE_GROUP.pages,
       section: 'screens' as SearchSection,
       // Short, as the other columns' words are: "Home", "Pricing", not "Landing Page", "Pricing Page".
-      items: pageTypes.slice(0, MAX_TAXONOMY_ITEMS).map((t) => ({ key: t.type, label: t.type === 'landing' ? 'Home' : t.label.replace(/ Page$/, ''), emoji: '', count: t.count, href: sitesHref(`type=${encodeURIComponent(t.type)}`) })),
+      items: pageTypes.slice(0, MAX_TAXONOMY_ITEMS).map((t) => ({ key: t.type, label: t.type === 'landing' ? 'Home' : t.label.replace(/ Page$/, ''), emoji: taxonomyEmoji('page', t.type), count: t.count, href: sitesHref(`type=${encodeURIComponent(t.type)}`) })),
     },
     {
       title: SITE_GROUP.sections,
       section: 'screens' as SearchSection,
-      items: sectionTypes.filter((t) => !NAV_SECTION_TYPES.includes(t.type)).slice(0, MAX_TAXONOMY_ITEMS).map((t) => ({ key: t.type, label: t.label, emoji: '', count: t.count, href: sitesHref(`tab=sections&type=${encodeURIComponent(t.type)}`) })),
+      items: sectionTypes.filter((t) => !NAV_SECTION_TYPES.includes(t.type)).slice(0, MAX_TAXONOMY_ITEMS).map((t) => ({ key: t.type, label: t.label, emoji: taxonomyEmoji('section', t.type), count: t.count, href: sitesHref(`tab=sections&type=${encodeURIComponent(t.type)}`) })),
     },
     {
       title: SITE_GROUP.navigation,
       section: 'screens' as SearchSection,
       // In the order a page has them: the bar, its menus, the footer.
       items: NAV_SECTION_TYPES.map((type) => sectionTypes.find((t) => t.type === type)).filter((t): t is NonNullable<typeof t> => Boolean(t))
-        .map((t) => ({ key: t.type, label: NAV_LABEL[t.type] ?? t.label, emoji: '', count: t.count, href: sitesHref(`tab=sections&type=${encodeURIComponent(t.type)}`) })),
+        .map((t) => ({ key: t.type, label: NAV_LABEL[t.type] ?? t.label, emoji: taxonomyEmoji('section', t.type), count: t.count, href: sitesHref(`tab=sections&type=${encodeURIComponent(t.type)}`) })),
     },
   ].filter((group) => group.items.length > 0);
   const shownGroups = showSites ? siteGroups : taxonomyGroups;
-  // The switch shows on Webs from the first paint (Webs holds both kinds), so the title never changes under the eye.
-  const canSwitch = inWebs;
+  // Sites' lists are built from every site page and section: until those are in, their placeholders hold the place.
+  const sitesWaiting = showSites && (!sitePages || !siteSections);
 
   // The heading stays mounted through loading (only what's below it swaps
   // from placeholder to content), so its typed phrase starts once on first
@@ -663,9 +673,12 @@ export function ExploreView() {
       <div className="ins-explore-head">
         <div className="ins-explore-head-inner">
       <PageHeading title={<RotatingTitle override={hoveredLabel?.text} overrideEmoji={hoveredLabel?.emoji} />} />
-      {!loading && shownGroups.length > 0 && (
+      {!loading && sitesWaiting && <ExploreTaxonomySkeleton sites />}
+      {!loading && !sitesWaiting && shownGroups.length > 0 && (
         <section
-          className="ins-explore-taxonomy"
+          // Keyed by the library on show, so switching Web Apps ↔ Sites fades the new lists in.
+          key={inWebs ? browse : 'all'}
+          className={`ins-explore-taxonomy${inWebs ? ' ins-switch-in' : ''}`}
           aria-label="Explore categories"
           // Heading for a link: start every link's preview now, so the card
           // is usually ready by the time the pointer reaches one (each loads
@@ -676,61 +689,13 @@ export function ExploreView() {
             }
           }}
         >
-          {shownGroups.map((group, index) => (
+          {shownGroups.map((group) => (
             <div key={group.title} className="ins-explore-taxonomy-group">
-              {canSwitch && index === 0 ? (
-                // Webs: the first column's title is the switch between web apps and websites — styled as the other
-                // titles, opening the same menu as the Curated / Newest sort.
-                <div className="ins-popwrap ins-explore-browse" ref={browseRef}>
-                  <h2 className="ins-explore-taxonomy-title">
-                    <button
-                      type="button"
-                      className="ins-explore-taxonomy-titlebtn ins-explore-browse-btn"
-                      aria-haspopup="listbox"
-                      aria-expanded={browseOpen}
-                      onClick={() => setBrowseOpen((open) => !open)}
-                      onKeyDown={(e) => onTriggerKeyDown(e, browseOpen, setBrowseOpen)}
-                    >
-                      {/* Its dotted outline, drawn so the dots can be spaced (a dotted border's cannot). */}
-                      <svg className="ins-explore-browse-ring" aria-hidden><rect /></svg>
-                      <span className="ins-explore-browse-label">{showSites ? 'Site' : 'In-app'}</span>
-                      {/* Drawn with the letters' own stroke weight: 1.16 in this 12-unit box, drawn 14px wide, is their 1.35px. */}
-                      <svg className="ins-explore-browse-chev" viewBox="0 0 12 12" aria-hidden>
-                        <path d="M2.25 4.25 6 8 9.75 4.25" fill="none" stroke="currentColor" strokeWidth="1.16" strokeLinecap="butt" strokeLinejoin="miter" />
-                      </svg>
-                    </button>
-                  </h2>
-                  {browseOpen && (
-                    <MenuLayer anchor={browseRef}>
-                      <div className="ins-popover ins-fmenu" role="listbox" aria-label="Browse" onKeyDown={onMenuKeyDown}>
-                        {([['webapps', 'In-app'], ['sites', 'Site']] as const).map(([value, label]) => (
-                          <button
-                            key={value}
-                            type="button"
-                            role="option"
-                            aria-selected={browse === value}
-                            className={`ins-fmenu-item ${browse === value ? 'is-selected' : ''}`}
-                            onClick={() => {
-                              setBrowse(value);
-                              setBrowseOpen(false);
-                              setHoveredCategory(null);
-                              setHoveredLabel(null);
-                            }}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </MenuLayer>
-                  )}
-                </div>
-              ) : (
                 <h2 className="ins-explore-taxonomy-title">
                   <button type="button" className="ins-explore-taxonomy-titlebtn" onClick={() => openSearch(group.section)}>
-                    {group.title}
+                    {(group as { heading?: string }).heading ?? group.title}
                   </button>
                 </h2>
-              )}
               <ul className="ins-explore-taxonomy-list">
                 {group.items.map((item) => (
                   <li key={item.key}>
@@ -766,11 +731,15 @@ export function ExploreView() {
         </div>
       </div>
       {loading ? (
-        <ExploreSkeleton web={platforms.every(isDesktopPlatform)} />
+        <ExploreSkeleton web={platforms.every(isDesktopPlatform)} sites={showSites} />
       ) : (
       <>
       <Suspense fallback={null}>
-        <FilteredGallery counts={meta.counts} onlyPlatform={inWebs ? (showSites ? 'site' : 'webapp') : undefined} />
+        <FilteredGallery
+          counts={meta.counts}
+          onlyPlatform={inWebs ? (showSites ? 'site' : 'webapp') : undefined}
+          websSwitch={inWebs ? { value: browse, onChange: (next) => { setBrowse(next); setHoveredCategory(null); setHoveredLabel(null); } } : undefined}
+        />
       </Suspense>
 
       {mounted && hoveredCategory && (

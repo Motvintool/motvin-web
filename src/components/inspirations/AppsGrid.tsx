@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { inspirationsApi } from '@/lib/inspirations/api';
 import { APP_CARDS_SEED } from '@/lib/inspirations/seedKeys';
@@ -40,6 +40,7 @@ export function AppsGrid({
   emptyPlay = false,
   webLayout = false,
   platforms,
+  lead,
 }: {
   apps: App[];
   loading?: boolean;
@@ -51,6 +52,8 @@ export function AppsGrid({
   webLayout?: boolean;
   /** The platforms being browsed: an app on several shows only these platforms' screens on its card (and its card opens on them). */
   platforms?: readonly Platform[];
+  /** A card of its own before the apps (Explore on Webs: the door to the other library). */
+  lead?: ReactNode;
 }) {
   const { selected, toggle, clear } = useAppSelection();
 
@@ -140,6 +143,7 @@ export function AppsGrid({
   return (
     <>
       <div className={`ins-grid ins-app-grid ${webLayout ? 'ins-web-grid' : ''}`} role="list">
+        {lead}
         {shownApps.map((app) => (
           webLayout ? <WebCard
             key={app.id}

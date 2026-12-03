@@ -304,7 +304,16 @@ function withPlatform(href: string, platform: string | null): string {
 
 const SUBMENU_CLOSE_MS = 150;
 
-export function NavPill({ counts, activeCount = null }: { counts: LibraryCounts | null; activeCount?: number | null }) {
+export function NavPill({
+  counts,
+  activeCount = null,
+  websSwitch,
+}: {
+  counts: LibraryCounts | null;
+  activeCount?: number | null;
+  /** Explore on Webs: a Web Apps / Sites chip inside the pill, which flips the gallery between the two libraries. */
+  websSwitch?: { value: 'webapps' | 'sites'; onChange: (next: 'webapps' | 'sites') => void };
+}) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [open, setOpen] = useState(false);
@@ -475,8 +484,14 @@ export function NavPill({ counts, activeCount = null }: { counts: LibraryCounts 
     );
   };
 
+  // The chip's own words, and the library a click switches to.
+  const chipLabel = websSwitch?.value === 'sites' ? 'Sites' : 'Web Apps';
+  // Its tooltip goes once it's pressed (it would name the other library at once, over the gallery), and comes back
+  // only after the pointer has left and returned.
+  const [chipTipOff, setChipTipOff] = useState(false);
+  const chipNext = websSwitch?.value === 'sites' ? 'webapps' : 'sites';
   return (
-    <div className="ins-popwrap" ref={ref}>
+    <div className={`ins-popwrap${websSwitch ? ' ins-fpill-joined' : ''}`} ref={ref}>
       <button
         type="button"
         className="ins-fpill"
@@ -494,6 +509,28 @@ export function NavPill({ counts, activeCount = null }: { counts: LibraryCounts 
         {activeCount !== null && <span className="ins-fpill-count">{formatCount(activeCount)}</span>}
         <span className="ins-fpill-chev" aria-hidden />
       </button>
+      {websSwitch && (
+        // Joined into the pill: which library the gallery shows; a click switches to the other one.
+        <button
+          type="button"
+          className="ins-fpill-chip"
+          aria-label={`Showing ${chipLabel}. Switch to ${chipNext === 'sites' ? 'Sites' : 'Web Apps'}`}
+          data-tip-off={chipTipOff || undefined}
+          onClick={() => { setChipTipOff(true); websSwitch.onChange(chipNext); }}
+          onMouseLeave={() => setChipTipOff(false)}
+          onBlur={() => setChipTipOff(false)}
+        >
+          {/* The site's own black tooltip (the flow player's), under the chip: the pill can dock at the very top. */}
+          <span className="ins-flow-tip ins-flow-tip--below" aria-hidden="true">
+            Switch to {chipNext === 'sites' ? 'Sites' : 'Web Apps'}
+          </span>
+          {/* The library's name; it changes with a short fade when it switches. */}
+          <span key={chipLabel} className="ins-fpill-chip-word">{chipLabel}</span>
+          <svg className="ins-fpill-chip-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden>
+            <path d="M4.25 6.25 8 3.25l3.75 3M4.25 9.75l3.75 3 3.75-3" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="butt" strokeLinejoin="miter" />
+          </svg>
+        </button>
+      )}
       {open && (
         <MenuLayer anchor={ref}>
           <div ref={menuRef} className="ins-popover ins-fmenu" role="menu" aria-label="Content type" onKeyDown={onMenuKeyDown}>
