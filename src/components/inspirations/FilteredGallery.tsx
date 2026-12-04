@@ -236,8 +236,9 @@ export function FilteredGallery({
   // the same filters as the feed, with the matching words highlighted. It replaces the paged feed while on.
   const textQuery = searchParams.get('text')?.trim() ?? '';
   const { data: textHits, loading: textLoading } = useAsync(
-    () => (textQuery && !exploreMode ? inspirationsApi.search(textQuery, 'text', appId, { limit: 200 }) : Promise.resolve(null)),
-    `gallery-text:${textQuery}:${appId ?? ''}`,
+    // On the browsed platform only: asked of every platform, another's matches could fill the 200 first.
+    () => (textQuery && !exploreMode ? inspirationsApi.search(textQuery, 'text', appId, { limit: 200 }, { platform: withDefaultPlatform(filters).platforms.join(',') }) : Promise.resolve(null)),
+    `gallery-text:${textQuery}:${appId ?? ''}:${withDefaultPlatform(filters).platforms.join(',')}`,
   );
   const textScreens = textHits
     ? textHits.screens.filter(

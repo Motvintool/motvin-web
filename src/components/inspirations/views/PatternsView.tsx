@@ -110,8 +110,9 @@ export function PatternsView() {
   // "Search text in screenshot": keeps the pattern screens whose text matches, with the words highlighted.
   const textQuery = params.get('text')?.trim() ?? '';
   const { data: textHits, loading: textLoading } = useAsync(
-    () => (textQuery ? inspirationsApi.search(textQuery, 'text', undefined, { limit: 200 }) : Promise.resolve(null)),
-    `patterns-text:${textQuery}`,
+    // On the browsed platform only, never another's screens.
+    () => (textQuery ? inspirationsApi.search(textQuery, 'text', undefined, { limit: 200 }, { platform: platforms.join(',') }) : Promise.resolve(null)),
+    `patterns-text:${textQuery}:${platforms.join(',')}`,
   );
   const textIds = textQuery && textHits ? new Set(textHits.screens.map((s) => s.id)) : null;
   const gridScreens = screens.filter((s) => (!textIds || textIds.has(s.id)) && (!colour.appIds || colour.appIds.has(s.appId)));

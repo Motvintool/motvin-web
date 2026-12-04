@@ -126,7 +126,8 @@ export async function sectionSeeds(section: SeededSection, searchParams: SearchP
       bundles.push(() => remember(`explore:${sectionKey}`, () => appListSeeds('explore', platforms, 'filtered-gallery-apps:true:curated')));
       // Explore's Sites: its lists (Categories, Pages, Sections, Navigation) are built from every site page and
       // section, under ExploreView's own keys, so they show with the page as the Web Apps lists do.
-      if (show === 'sites' && platforms.every((p) => p === 'site' || p === 'webapp')) {
+      // Sites is what Webs opens on (no `show`); Web Apps is `?show=webapps`.
+      if (show !== 'webapps' && platforms.every((p) => p === 'site' || p === 'webapp')) {
         loads['explore:site-pages:true'] = () => inspirationsApi.listSiteScreens('page', '', 1000);
         loads['explore:site-sections:true'] = () => inspirationsApi.listSiteScreens('section', '', 1000);
         // Its Categories column reads each site's category from the app list (useApps).

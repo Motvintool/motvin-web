@@ -6,6 +6,7 @@ import { inspirationsApi } from '@/lib/inspirations/api';
 import { browsedPlatforms, isWebsPlatforms } from '@/lib/inspirations/filters';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { INDUSTRY_LABEL } from '@/lib/inspirations/taxonomy';
+import { searchWords, siteMatches } from '@/lib/inspirations/siteMatch';
 import type { Screen } from '@/lib/inspirations/types';
 import { EmptyState } from '../EmptyState';
 import { NavPill, SortPill, ToolbarRow, type SortOption } from '../FilterToolbar';
@@ -65,6 +66,21 @@ export function SitesView() {
   // A site's category (E-commerce, AI…) is its app's: Explore's Site column links here with ?industry=.
   const industries = list('industry');
   const industryOf = (s: Screen) => apps.get(s.appId)?.industry ?? '';
+  // Words searched for in the search box's Sites (?q=): every word in the site's name, the page's or section's
+  // name and type, its heading or its address.
+  const query = (params.get('q') ?? '').trim();
+  const words = searchWords(query);
+  const matches = (sc: Screen) => siteMatches(sc, words, apps.get(sc.appId)?.name);
+  // Text in a screenshot, from the search box's Sites (?text=): the sections whose picture shows those words, and the
+  // pages they are on.
+  const textQuery = (params.get('text') ?? '').trim();
+  const { data: textHits } = useAsync(
+    () => (textQuery ? inspirationsApi.search(textQuery, 'text', undefined, { limit: 200 }, { platform: 'site' }) : Promise.resolve(null)),
+    `sites-text:${textQuery}`,
+  );
+  const textSections = textHits ? new Set(textHits.screens.map((sc) => sc.id)) : null;
+  const textPages = textHits ? new Set(textHits.screens.map((sc) => sc.site?.parentId).filter(Boolean) as string[]) : null;
+  const showsText = (sc: Screen) => !textQuery || (textSections !== null && (sc.site?.kind === 'section' ? textSections.has(sc.id) : textPages!.has(sc.id)));
   const rawSort = params.get('sort');
   const sort: SiteSort = SITE_SORTS.some((s) => s.value === rawSort) ? (rawSort as SiteSort) : 'curated';
   // Every choice lives in the address, as on the Screens page; the tab comes from the content pill.
@@ -103,7 +119,7 @@ export function SitesView() {
 
   const captured = (s: Screen) => s.capturedAt ?? s.version ?? '';
   const shown = content.list
-    .filter((s) => (!types.length || types.includes(typeOf(s))) && (!industries.length || industries.includes(industryOf(s))) && (!colour.appIds || colour.appIds.has(s.appId)))
+    .filter((s) => (!types.length || types.includes(typeOf(s))) && (!industries.length || industries.includes(industryOf(s))) && (!colour.appIds || colour.appIds.has(s.appId)) && matches(s) && showsText(s))
     .sort((a, b) =>
       sort === 'newest'
         ? captured(b).localeCompare(captured(a))
@@ -113,13 +129,21 @@ export function SitesView() {
             ? (apps.get(a.appId)?.name ?? '').localeCompare(apps.get(b.appId)?.name ?? '')
             : 0,
     );
-  const loading = !pages || !sections || !colour.ready;
+  const loading = !pages || !sections || !colour.ready || Boolean(textQuery && !textHits);
   const unit = tab === 'sections' ? 'section' : 'page';
 
   return (
     <>
       {/* Named by what is on show, as the content pill names it ("Full Pages", "Sections"). */}
-      <PageHeading title={tab === 'sections' ? 'Sections' : 'Full Pages'} />
+      {/* Words searched for: titled as the search's own results are ("Results for “price”"); the content pill says
+          Full Pages or Sections. */}
+      <PageHeading
+        title={textQuery || query ? (
+          <>
+            Results for <span className="ins-title-query">“{textQuery || query}”</span>
+          </>
+        ) : tab === 'sections' ? 'Sections' : 'Full Pages'}
+      />
       <ToolbarRow total={null} right={<SortPill value={sort} options={SITE_SORTS} onChange={(next) => setParam('sort', next === 'curated' ? null : next)} />}>
         <NavPill counts={meta.counts} activeCount={loading ? null : shown.length} />
         <PaletteFilter selected={colour.palette} onChange={colour.setPalette} counts={colour.counts} align="start" />
@@ -130,6 +154,8 @@ export function SitesView() {
             sp.delete(SITE_TYPE_PARAM);
             sp.delete('industry');
             sp.delete(PALETTE_PARAM);
+            sp.delete('q');
+            sp.delete('text');
             router.replace(`${pathname}?${sp.toString()}`, { scroll: false });
           }}
           total={loading ? null : shown.length}
@@ -144,6 +170,7 @@ export function SitesView() {
             screens={shown}
             apps={apps}
             tab={tab}
+            textHighlights={textQuery ? textHits?.textHighlights : undefined}
             empty={<EmptyState play title={tab === 'sections' ? 'No site sections match' : 'No site pages match'} description="Try removing a filter." />}
           />
         )}

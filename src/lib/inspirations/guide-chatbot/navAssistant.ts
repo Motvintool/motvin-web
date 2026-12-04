@@ -231,13 +231,16 @@ function listNames(names: string[], show = 3): string {
 }
 
 /** Likely next questions about an app, minus the one just answered. */
-function followUps(app: App, used: Section['tab'] | 'count' | null): NavTarget[] {
-  // A website has pages and sections, not screens and flows: what to ask next about it.
-  if (app.platforms?.length && app.platforms.every((platform) => platform === 'site')) {
+function followUps(app: App, used: Section['tab'] | 'count' | null, on?: Platform | null): NavTarget[] {
+  // A website has pages and sections, not screens and flows: what to ask next about it — a website, or an app on
+  // several platforms opened on its site (Duolingo's), asked about as its site.
+  const onlySite = Boolean(app.platforms?.length) && app.platforms.every((platform) => platform === 'site');
+  if (onlySite || (on === 'site' && app.platforms?.includes('site'))) {
+    const its = onlySite ? app.name : `${app.name} site`;
     const site: { key: Section['tab'] | 'count' | 'sections' | 'pricing'; target: NavTarget }[] = [
-      { key: 'sections', target: { label: `${app.name} sections`, hint: 'Ask', href: '', ask: `${app.name} sections` } },
-      { key: 'count', target: { label: 'How many pages?', hint: 'Ask', href: '', ask: `how many pages does ${app.name} have` } },
-      { key: 'pricing', target: { label: 'Pricing page', hint: 'Ask', href: '', ask: `${app.name} pricing page` } },
+      { key: 'sections', target: { label: `${app.name} sections`, hint: 'Ask', href: '', ask: `${its} sections` } },
+      { key: 'count', target: { label: 'How many pages?', hint: 'Ask', href: '', ask: `how many pages does ${its} have` } },
+      { key: 'pricing', target: { label: 'Pricing page', hint: 'Ask', href: '', ask: `${its} pricing page` } },
     ];
     return site.filter((entry) => entry.key !== used).slice(0, 3).map((entry) => entry.target);
   }
@@ -616,6 +619,10 @@ async function answerAboutApp(app: App, text: string, question: boolean, yesNo: 
   // Where it runs.
   if (platformsAsked.length > 0 || wantsMobile || PLATFORM_ASKED.test(rest)) {
     if (!app.platforms?.length) return { text: `${app.name} doesn’t list a platform yet.`, targets: [appTarget(app)], app };
+    // "how many pages does Duolingo site have": its site's pages, not where it runs.
+    if (asksCount && platformsAsked.includes('site') && app.platforms.includes('site')) {
+      return { text: `${app.name}’s site has ${plural(websitePages.get(app.id) ?? 0, 'page')}.`, targets: [appTarget(app, undefined, 'site'), ...followUps(app, 'count', 'site').slice(0, 2)], app };
+    }
     const onAll = `${app.name} is on ${platformList(app)}.`;
     if (wantsMobile) {
       const mobile = app.platforms.some((platform) => !isDesktopPlatform(platform));
@@ -632,7 +639,7 @@ async function answerAboutApp(app: App, text: string, question: boolean, yesNo: 
       const text = on ? (yesNo ? `Yes — ${onAll}` : onAll) : `${yesNo ? 'No — ' : ''}${app.name} ${asked === 'site' ? (loose ? 'has no web app or site here' : 'has no site here') : `isn’t on ${ON_LABEL[asked]}`}. It’s on ${platformList(app)}.`;
       // "show Swiggy on iOS" still opens Swiggy when it is there; a question never navigates.
       // It opens on that platform: "Claude on web" from iOS goes to Claude's web screens.
-      return { text: !question && on && app.platforms.length > 1 ? `Opening ${app.name} on ${PLATFORM_ONE[asked]}.` : text, targets: [appTarget(app, undefined, on ? asked : undefined), ...followUps(app, null).slice(0, 2)], go: !question && on ? appTarget(app, undefined, asked) : undefined, app };
+      return { text: !question && on && app.platforms.length > 1 ? `Opening ${app.name} on ${PLATFORM_ONE[asked]}.` : text, targets: [appTarget(app, undefined, on ? asked : undefined), ...followUps(app, null, on ? asked : null).slice(0, 2)], go: !question && on ? appTarget(app, undefined, asked) : undefined, app };
     }
     return { text: onAll, targets: [appTarget(app), ...followUps(app, null).slice(0, 2)], app };
   }
@@ -774,14 +781,26 @@ async function keepSection(reply: NavReply, text: string, context: NavContext | 
   const pageOnlyWebs = Boolean(pageApp && !pageApp.platforms?.includes('ios') && !params.get('platform'));
   const section = asksWebs || pageOnlyWebs ? [...WEBS_PLATFORMS] : browsedPlatforms(params);
   if (!asksWebs && (section.includes('ios') || findPlatforms(applySynonyms(text.toLowerCase())).length > 0)) return reply;
+  // Which of an app's two Webs pages a link opens (Duolingo has a web app and a site): the site when the message is
+  // about sites or Sites is on show — Explore on Webs opens on Sites, a list says ?show=sites — the web app when Web
+  // Apps is; else its first.
+  const showing = params.get('show');
+  const onPath = context?.page?.pathname ?? '';
+  const saysSites = context?.ask === 'website' || /\b(?:web)?sites?\b/i.test(text);
+  const viewsSites = (/^\/inspirations\/?$/.test(onPath) && showing !== 'webapps') || showing === 'sites' || showing === 'webs';
+  const prefer: Platform | null = saysSites || (context?.ask !== 'webapp' && viewsSites) ? 'site' : context?.ask === 'webapp' || showing === 'webapps' ? 'webapp' : null;
   const fix = (href: string): string => {
     if (!href.startsWith('/inspirations') || /[?&]platform=/.test(href)) return href;
     const [path, query = ''] = href.split('?');
     const sp = new URLSearchParams(query);
+    // A search asked about sites (or from Sites): the sites' pages with those words — search finds app screens.
+    if (prefer === 'site' && /^\/inspirations\/search\/?$/.test(path) && sp.get('q') && sp.get('mode') !== 'text') {
+      return `${INSPIRATIONS_ROUTES.sites}?platform=web&q=${encodeURIComponent(sp.get('q') ?? '')}`;
+    }
     const slug = /^\/inspirations\/app\/([^/]+)$/.exec(path)?.[1];
     if (slug) {
       const app = index.appBySlug.get(decodeURIComponent(slug));
-      const on = app?.platforms?.find((platform) => section.includes(platform));
+      const on = prefer && app?.platforms?.includes(prefer) && section.includes(prefer) ? prefer : app?.platforms?.find((platform) => section.includes(platform));
       if (!app || !on || app.platforms.length < 2) return href;
       sp.set('platform', on);
     } else if (/^\/inspirations(?:\/(?:apps|new|screens|screenshots|flows|ui-elements|patterns|search))?\/?$/.test(path)) {
@@ -797,10 +816,20 @@ async function keepSection(reply: NavReply, text: string, context: NavContext | 
     const at = href.indexOf('/inspirations');
     return at < 0 ? href : `${href.slice(0, at)}${fix(href.slice(at))}`;
   };
+  // An app opened on its site (Duolingo, from Sites): what to ask next is about its site — sections, pages — not
+  // the flows and screens of its apps.
+  const go = reply.go && target(reply.go);
+  const siteSlug = go && /^\/inspirations\/app\/([^/?#]+)\?(?:[^#]*&)?platform=site(?:&|$)/.exec(go.href)?.[1];
+  const siteApp = siteSlug ? index.appBySlug.get(decodeURIComponent(siteSlug)) : undefined;
+  let targets = reply.targets.map(target);
+  if (siteApp && siteApp.platforms.length > 1 && targets.some((t) => !t.href && t.ask)) {
+    const links = targets.filter((t) => t.href);
+    targets = [...links, ...followUps(siteApp, null, 'site').slice(0, Math.max(2, 3 - links.length))];
+  }
   return {
     ...reply,
-    targets: reply.targets.map(target),
-    go: reply.go && target(reply.go),
+    targets,
+    go,
     results: reply.results?.map(target),
     // "Copy the link to Claude" in Webs copies its web page's link.
     action: reply.action?.kind === 'copy' ? { ...reply.action, href: copyHref(reply.action.href) } : reply.action,
@@ -1083,8 +1112,11 @@ async function resolveInner(raw: string, context: NavContext | undefined, notes:
   // An app being talked about ("show canva", then "pricing") keeps the question: its screens, not a website's page.
   const carriedApp = !ask && context?.app && !isWebsite(context.app) && !findApps(lower, everyApp).length;
   const inWebs = !ask && !carriedApp && Boolean(scope && isWebsPlatforms(scope));
-  const otherApps = findApps(lower, everyApp).filter((app) => !isWebsite(app));
-  const namedSite = findApps(lower, everyApp).find(isWebsite) ?? null;
+  // An app also on Sites, asked about as its site ("Duolingo site sections", or anything asked on Sites), is that
+  // site here, as a website is.
+  const asSite = (app: App): boolean => (app.platforms ?? []).includes('site') && ((app.platforms ?? []).every((p) => p === 'site') || ask === 'website' || /\b(?:web)?sites?\b/.test(lower));
+  const otherApps = findApps(lower, everyApp).filter((app) => !asSite(app));
+  const namedSite = findApps(lower, everyApp).find(asSite) ?? null;
   const openSite = !otherApps.length && ask !== 'ios' && ask !== 'webapp' ? (isWebsite(pageApp) ? pageApp : isWebsite(context?.app) ? context?.app ?? null : null) : null;
   const siteApp = namedSite ?? openSite;
   const sitePageType = findSitePageType(lower);
@@ -1185,7 +1217,8 @@ async function resolveInner(raw: string, context: NavContext | undefined, notes:
       return { text: `Showing ${screenType!.label.toLowerCase()} screens from Web Apps. On Sites, ${found.length === 1 ? `${found[0].label.replace(` ${label}`, '')} has ${aOrAn(label)} too.` : `${plural(found.length, 'site')} have ${aOrAn(label)} too.`}`, targets: [grid], go: { ...webAppScreens, href: `${INSPIRATIONS_ROUTES.screens}?type=${screenType!.key}&platform=web` } };
     }
     // Every website's page of that type, in one grid — as the Screens page shows every app's screens.
-    if (found.length) return { text: `Showing ${label}s from ${plural(found.length, 'site')}.`, targets: webAppScreens ? [webAppScreens] : [], go: grid, results: found };
+    // Sites asked for by name: the sites' pages alone, no Web App screens beside them.
+    if (found.length) return { text: `Showing ${label}s from ${plural(found.length, 'site')}.`, targets: webAppScreens && ask !== 'website' ? [webAppScreens] : [], go: grid, results: found };
     // No website has it: say so when websites were asked for; Webs or a page on Webs goes on to the Web App screens.
     if (ask === 'website' || ((ask === 'webs' || inWebs) && !webAppScreens)) return { text: `No site has ${aOrAn(label)} yet.`, targets: webAppScreens ? [webAppScreens] : [{ label: 'Sites', hint: 'Webs', href: WEBSITES_LIST }] };
   }

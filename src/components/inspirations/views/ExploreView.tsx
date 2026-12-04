@@ -287,14 +287,14 @@ export function ExploreView() {
   // Webs holds two kinds of library, never mixed: web apps and websites. The gallery toolbar's Web Apps | Sites tabs
   // switch the lists between them (Web Apps: categories, screens, UI elements, flows; Sites: sites, pages, sections, navigation).
   const inWebs = isWebsPlatforms(platforms);
-  // Kept in the address (?show=sites), so Back from an app page, a reload or a shared link comes back to the
-  // same library; web apps, the default, leaves it off.
+  // Sites first: the Webs tab opens on the websites; Web Apps is kept in the address (?show=webapps), so Back from an
+  // app page, a reload or a shared link comes back to the same library.
   const router = useRouter();
   const pathname = usePathname();
-  const browse: 'webapps' | 'sites' = params.get('show') === 'sites' ? 'sites' : 'webapps';
+  const browse: 'webapps' | 'sites' = params.get('show') === 'webapps' ? 'webapps' : 'sites';
   const setBrowse = (next: 'webapps' | 'sites') => {
     const sp = new URLSearchParams(params.toString());
-    if (next === 'sites') sp.set('show', 'sites');
+    if (next === 'webapps') sp.set('show', 'webapps');
     else sp.delete('show');
     const qs = sp.toString();
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
@@ -649,12 +649,12 @@ export function ExploreView() {
     },
     {
       title: SITE_GROUP.sections,
-      section: 'screens' as SearchSection,
+      section: 'elements' as SearchSection,
       items: sectionTypes.filter((t) => !NAV_SECTION_TYPES.includes(t.type)).slice(0, MAX_TAXONOMY_ITEMS).map((t) => ({ key: t.type, label: t.label, emoji: taxonomyEmoji('section', t.type), count: t.count, href: sitesHref(`tab=sections&type=${encodeURIComponent(t.type)}`) })),
     },
     {
       title: SITE_GROUP.navigation,
-      section: 'screens' as SearchSection,
+      section: 'elements' as SearchSection,
       // In the order a page has them: the bar, its menus, the footer.
       items: NAV_SECTION_TYPES.map((type) => sectionTypes.find((t) => t.type === type)).filter((t): t is NonNullable<typeof t> => Boolean(t))
         .map((t) => ({ key: t.type, label: NAV_LABEL[t.type] ?? t.label, emoji: taxonomyEmoji('section', t.type), count: t.count, href: sitesHref(`tab=sections&type=${encodeURIComponent(t.type)}`) })),

@@ -1,7 +1,7 @@
 import { inspirationsApi } from './api';
 import { countsOn, PLATFORM_ONE } from './appCounts';
 import { INSPIRATIONS_ROUTES } from './routes';
-import { INDUSTRY_LABEL, screenTypeLabel } from './taxonomy';
+import { INDUSTRY_LABEL, pageTypeLabel, screenTypeLabel, sectionTypeLabel } from './taxonomy';
 import type { Industry, Platform } from './types';
 
 /**
@@ -22,6 +22,8 @@ export type SearchSuggestion = {
   hint: string;
   href: string;
   iconSrc?: string;
+  /** What it is, for its icon when it has no logo: the search box's own section icons (Screens, UI Elements, Categories). */
+  kind?: 'screens' | 'elements' | 'categories';
 };
 
 /**
@@ -52,6 +54,16 @@ export async function suggestQueries(raw: string, limit = 7, scope?: readonly Pl
     return platform === 'ios' || platform === 'webapp' || platform === 'site' ? platform : null;
   };
 
+  // Sites alone (the search box's Sites): sites are pages and sections — never app screens, patterns or flows.
+  const sitesOnly = scoped && scope!.every((platform) => platform === 'site');
+  const webAppsOnly = scoped && scope!.every((platform) => platform === 'webapp');
+  // An app list of a category: in Webs, Web Apps' or Sites' own list.
+  const listOf = (query: string) => `${INSPIRATIONS_ROUTES.apps}?${query}${sitesOnly ? '&platform=web&show=sites' : webAppsOnly ? '&platform=web&show=webapps' : section ? `&${section}` : ''}`;
+
+  // A word's stem counts too, on every platform: "price" finds Pricing, "features" Features ("pric", "featur").
+  const stem = q.length >= 4 ? q.replace(/(?:ing|es|e|s)$/, '') : q;
+  const says = (...texts: string[]) => !q || texts.some((text) => { const t = text.toLowerCase(); return t.includes(q) || (stem !== q && t.includes(stem)); });
+
   const out: SearchSuggestion[] = [];
 
   const push = (s: SearchSuggestion) => {
@@ -75,7 +87,7 @@ export async function suggestQueries(raw: string, limit = 7, scope?: readonly Pl
     iconSrc: inspirationsApi.mediaUrl(app.logo) ?? undefined,
   });
   if (asksShots && shotSets.length) {
-    if (!rest) push({ label: 'App Store screenshots', hint: `${shotSets.length} app${shotSets.length === 1 ? '' : 's'}`, href: withSection(INSPIRATIONS_ROUTES.screenshots) });
+    if (!rest) push({ label: 'App Store screenshots', hint: `${shotSets.length} app${shotSets.length === 1 ? '' : 's'}`, href: withSection(INSPIRATIONS_ROUTES.screenshots), kind: 'screens' });
     for (const entry of shotSets) if (!rest || entry.app.name.toLowerCase().includes(rest)) push(shotOf(entry));
   }
 
@@ -83,9 +95,11 @@ export async function suggestQueries(raw: string, limit = 7, scope?: readonly Pl
     if (!q || app.name.toLowerCase().includes(q)) {
       // The platform it is found on, in place of a plain "App": "Web App · AI · 33 screens".
       const platform = app.platforms.find(inScope) ?? app.platforms[0];
+      const count = countsOn(app, platform ? [platform] : scope).screens;
       push({
         label: app.name,
-        hint: `${platform ? PLATFORM_ONE[platform] : 'App'} · ${INDUSTRY_LABEL[app.industry] ?? app.industry} · ${countsOn(app, platform ? [platform] : scope).screens} screens`,
+        // A site counts pages: "Site · Education · 9 pages".
+        hint: `${platform ? PLATFORM_ONE[platform] : 'App'} · ${INDUSTRY_LABEL[app.industry] ?? app.industry} · ${count} ${platform === 'site' ? (count === 1 ? 'page' : 'pages') : 'screens'}`,
         href: INSPIRATIONS_ROUTES.app(app, platform),
         iconSrc: inspirationsApi.mediaUrl(app.logo) ?? undefined,
       });
@@ -94,29 +108,49 @@ export async function suggestQueries(raw: string, limit = 7, scope?: readonly Pl
     }
   }
 
-  for (const type of meta.taxonomy.screenTypes) {
+  // Sites: their page types and section types, each with how many there are, opening every site's of that type.
+  if (sitesOnly) {
+    const [pages, sections] = await Promise.all([inspirationsApi.listSiteScreens('page', '', 1000), inspirationsApi.listSiteScreens('section', '', 1000)]);
+    const tally = (list: typeof pages, of: (s: (typeof pages)[number]) => string | null | undefined) => {
+      const counts = new Map<string, number>();
+      for (const s of list) { const t = of(s); if (t) counts.set(t, (counts.get(t) ?? 0) + 1); }
+      return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    };
+    for (const [type, count] of tally(pages, (s) => s.site?.pageType)) {
+      if (type === 'other') continue;
+      const label = type === 'landing' ? 'Home' : pageTypeLabel(type).replace(/ Page$/, '');
+      if (says(label, type)) push({ label: `${label} pages`, hint: `Site pages · ${count}`, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&type=${encodeURIComponent(type)}`, kind: 'screens' });
+    }
+    for (const [type, count] of tally(sections, (s) => s.site?.sectionType)) {
+      const label = type === 'nav-menu' ? 'Menu' : sectionTypeLabel(type);
+      if (says(label, type) || (type === 'nav-menu' && 'navigation menus'.includes(q))) push({ label: `${label} sections`, hint: `Site sections · ${count}`, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&tab=sections&type=${encodeURIComponent(type)}`, kind: 'elements' });
+    }
+  }
+
+  for (const type of sitesOnly ? [] : meta.taxonomy.screenTypes) {
     if (typesHere && !typesHere.has(type)) continue;
     const label = screenTypeLabel(type);
-    if (!q || label.toLowerCase().includes(q) || type.includes(q)) {
-      push({ label: `${label} screens`, hint: 'Screen type', href: withSection(`${INSPIRATIONS_ROUTES.screens}?type=${type}`) });
+    if (says(label, type)) {
+      push({ label: `${label} screens`, hint: 'Screen type', href: withSection(`${INSPIRATIONS_ROUTES.screens}?type=${type}`), kind: 'screens' });
     }
   }
 
   for (const industry of meta.taxonomy.industries) {
     if (scoped && !apps.some((app) => app.industry === industry)) continue;
     const label = INDUSTRY_LABEL[industry as Industry] ?? industry;
-    if (!q || label.toLowerCase().includes(q) || industry.includes(q)) {
-      push({ label: `${label} apps`, hint: 'Industry', href: withSection(`${INSPIRATIONS_ROUTES.apps}?industry=${industry}`) });
+    if (says(label, industry)) {
+      push({ label: `${label} ${sitesOnly ? 'sites' : 'apps'}`, hint: 'Industry', href: listOf(`industry=${industry}`), kind: 'categories' });
     }
   }
 
-  for (const pattern of patterns) {
+  for (const pattern of sitesOnly ? [] : patterns) {
     if (scoped && !pattern.screenIds.some((id) => { const platform = platformOfId(id); return platform !== null && inScope(platform); })) continue;
-    if (!q || pattern.name.toLowerCase().includes(q)) {
+    if (says(pattern.name)) {
       push({
         label: pattern.name,
         hint: `Pattern · ${pattern.category}`,
         href: withSection(INSPIRATIONS_ROUTES.pattern(pattern)),
+        kind: 'elements',
       });
     }
   }

@@ -9,7 +9,7 @@ import { focusOnOpen } from '@/lib/inspirations/focusOnOpen';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { storeAction, type StoreAction } from '@/lib/inspirations/storeAction';
 import { useStoreHref } from './StoreMenuItem';
-import { INDUSTRY_LABEL, pageTypeLabel, PLATFORM_LABEL, sitePageName, SCREEN_STATE_LABEL, SCREEN_TYPE_LABEL, screenTypeLabel, sectionTypeLabel, styleLabel } from '@/lib/inspirations/taxonomy';
+import { INDUSTRY_LABEL, PAGE_TYPE_LABEL, pageTypeLabel, PLATFORM_LABEL, SECTION_TYPE_LABEL, sitePageName, SCREEN_STATE_LABEL, SCREEN_TYPE_LABEL, screenTypeLabel, sectionTypeLabel, styleLabel } from '@/lib/inspirations/taxonomy';
 import { isDesktopPlatform, type Flow, type Platform, type Screen } from '@/lib/inspirations/types';
 import { AppLogo } from './AppLogo';
 import { CompareShortcut, ScreenColours } from './ScreenDetailsExtras';
@@ -92,7 +92,17 @@ export function ScreenPreviewOverlay() {
  * "modal" would add type and state filters together and find almost
  * nothing); a word from the tag list opens a search for it.
  */
-function tagHref(tag: string, section: string): string {
+function tagHref(tag: string, section: string, site?: boolean): string {
+  // A site's page or section: its tags open Sites — its page or section type, its category's sites, every site, or
+  // the sites' pages with that word — never app screens.
+  if (site) {
+    const sites = `${INSPIRATIONS_ROUTES.sites}?platform=web`;
+    if (Object.hasOwn(PAGE_TYPE_LABEL, tag)) return `${sites}&type=${tag}`;
+    if (Object.hasOwn(SECTION_TYPE_LABEL, tag)) return `${sites}&tab=sections&type=${tag}`;
+    if (Object.hasOwn(INDUSTRY_LABEL, tag)) return `${INSPIRATIONS_ROUTES.apps}?industry=${tag}&platform=web&show=sites`;
+    if (tag === 'site' || tag === 'web') return sites;
+    return `${sites}&q=${encodeURIComponent(tag.replace(/-/g, ' '))}`;
+  }
   const screens = INSPIRATIONS_ROUTES.screens;
   if (Object.hasOwn(SCREEN_TYPE_LABEL, tag)) return `${screens}?type=${tag}&platform=${section}`;
   if (Object.hasOwn(SCREEN_STATE_LABEL, tag)) return `${screens}?state=${tag}&platform=${section}`;
@@ -1342,7 +1352,7 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
                   </h3>
                   <div className="ins-details-pills">
                     {view.tags.map((t) => (
-                      <Link key={t} href={tagHref(t, viewSection)} className="ins-details-pill ins-details-pill--tag">
+                      <Link key={t} href={tagHref(t, viewSection, Boolean(view.site))} className="ins-details-pill ins-details-pill--tag">
                         <span aria-hidden="true">#</span>
                         {t}
                       </Link>

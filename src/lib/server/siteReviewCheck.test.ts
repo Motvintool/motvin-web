@@ -201,6 +201,30 @@ describe('the site review check', () => {
     expect(existsSync(join(version, 'sections', 'Pricing Page', '2-2.json'))).toBe(true);
   });
 
+  it('lets a later copy of a menu stand in for a first copy that shows no open menu', () => {
+    const version = join(data, 'screens', 'site', APP, 'versions', VERSION);
+    mkdirSync(join(version, 'pages'), { recursive: true });
+    mkdirSync(join(version, 'sections'), { recursive: true });
+    writeFileSync(join(version, 'pages', '1.json'), JSON.stringify({ name: 'Home', kind: 'page', pageType: 'landing' }));
+    writeFileSync(join(version, 'pages', '2.json'), JSON.stringify({ name: 'Pricing Page', kind: 'page', pageType: 'pricing' }));
+    for (const key of ['1-1', '1-2', '1-3', '1-4', '2-1', '2-2', '2-3', '2-4']) {
+      writeFileSync(join(version, 'sections', `${key}.json`), JSON.stringify({ kind: 'section', sectionType: key.endsWith('-2') ? 'nav-menu' : 'content', heading: key.endsWith('-2') ? 'Products menu' : '', parentPage: `pages/${key[0]}`, order: 1000 + Number(key[0]) * 100 + Number(key[2]) }));
+      writeFileSync(join(version, 'sections', `${key}.webp`), key);
+    }
+    const c = base();
+    c.sections['2-1'] = { remove: true, verdict: 'The same top bar as page 1' };
+    c.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    // Without a reason, the first copy must stay.
+    c.sections['1-2'] = { remove: true, verdict: 'Menu did not open here' };
+    expect(check(c)).toContain('keep 1-2 and remove this one');
+    // With one, the later copy takes its place, on page 1, where the first one sat in the bar.
+    c.sections['1-2'] = { remove: true, verdict: 'Menu did not open here', why: 'the Products menu did not open' };
+    expect(check(c)).toContain('rebuilding the library failed');
+    const moved = JSON.parse(readFileSync(join(version, 'sections', 'Home', '1-5.json'), 'utf-8'));
+    expect(moved).toMatchObject({ sectionType: 'nav-menu', heading: 'Products menu', parentPage: 'pages/1', order: 1102 });
+    expect(readFileSync(join(version, 'sections', 'Home', '1-5.webp'), 'utf-8')).toBe('2-2');
+  });
+
   it('will not let a header menu be kept under another type', () => {
     const c = base();
     c.sections['2-1'] = { remove: true, verdict: 'The same top bar as page 1' };

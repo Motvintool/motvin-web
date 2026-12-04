@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { inspirationsApi } from '@/lib/inspirations/api';
@@ -15,6 +16,7 @@ import { MenuLayer, onMenuKeyDown, onTriggerKeyDown, ToolbarRow, useAutoFocusMen
 import { APPLIED_PILLS_MAX, AppliedFilterPills, FiltersPill, type FilterSection } from '../FiltersPanel';
 import { FlowList } from '../FlowList';
 import { ScreenshotTextSearch } from '../ScreenshotTextSearch';
+import { OtherPlatforms } from '../OtherPlatforms';
 import { SearchEmpty } from '../SearchEmpty';
 import { CloseIcon, SearchIcon } from '../Icons';
 import { PageHeading } from '../PageHeading';
@@ -121,8 +123,9 @@ export function SearchView() {
   // The "Search text in screenshot" box only narrows this page's screens: it matches its own text against the
   // screenshots and keeps the result screens that contain it. The main query (q) is untouched.
   const { data: textHits, loading: textLoading } = useAsync(
-    () => (textQuery ? inspirationsApi.search(textQuery, 'text', undefined, { limit: 200 }) : Promise.resolve(null)),
-    `search-text:${textQuery}`,
+    // On this page's platform only (Web Apps' or iOS' screens), never another's.
+    () => (textQuery ? inspirationsApi.search(textQuery, 'text', undefined, { limit: 200 }, { platform: filters.platforms.join(',') }) : Promise.resolve(null)),
+    `search-text:${textQuery}:${filters.platforms.join(',')}`,
   );
   // Only once the text matches are in — until then the results stay as they are, rather than dropping to 0.
   const textIds = textQuery && textHits ? new Set(textHits.screens.map((s) => s.id)) : null;
@@ -271,6 +274,12 @@ export function SearchView() {
   // Screenshot-text box (ScreenshotTextSearch): prefilled with the query; it writes ?text=, closing drops it.
   const closeText = () => setParam('text', undefined);
 
+  // The words name an app that isn't on this platform ("canva" on iOS): say where it is, with a link to it, so the
+  // screens that only mention it are not taken for it.
+  const here: 'ios' | 'webapp' = filters.platforms.includes('ios') ? 'ios' : 'webapp';
+  const namedElsewhere = !textSearch && query ? [...apps.values()].find((app) => app.name.toLowerCase() === query.toLowerCase() && !app.platforms.includes(here)) : undefined;
+  const elsewhereOn = namedElsewhere ? (namedElsewhere.platforms.find((p) => p !== 'site') ?? namedElsewhere.platforms[0]) : undefined;
+
   if (!query) {
     // Starting points come from what the store holds, so nothing here promises content that is not in the library.
     const starters = [
@@ -350,6 +359,15 @@ export function SearchView() {
           </>
         }
       />
+      {namedElsewhere && elsewhereOn && (
+        <p className="ins-search-elsewhere">
+          {namedElsewhere.name} isn’t on {here === 'ios' ? 'iOS' : 'Web Apps'}.{' '}
+          <Link href={INSPIRATIONS_ROUTES.app(namedElsewhere, elsewhereOn)}>
+            Open {namedElsewhere.name} on {elsewhereOn === 'ios' ? 'iOS' : elsewhereOn === 'webapp' ? 'Web Apps' : 'Sites'}
+            <span aria-hidden="true"> →</span>
+          </Link>
+        </p>
+      )}
 
       <ToolbarRow
         total={null}
@@ -398,7 +416,10 @@ export function SearchView() {
           <ScreenGridSkeleton count={kind === 'apps' ? 4 : 10} meta={kind === 'apps'} web={webGrid} />
         </div>
       ) : (first?.total ?? 0) === 0 && !anyFilter ? (
-        <SearchEmpty query={query} platform={filters.platforms[0] ?? 'ios'} />
+        // Nothing here: where the same words do find something (Web Apps, Sites…), so it is never a dead end.
+        <SearchEmpty query={query} platform={filters.platforms[0] ?? 'ios'}>
+          <OtherPlatforms query={query} on={filters.platforms.includes('ios') ? 'ios' : 'webapp'} text={textSearch} />
+        </SearchEmpty>
       ) : (
         <div className="ins-results">
           {kind === 'apps' && data.apps.length > 0 && (
@@ -461,7 +482,12 @@ export function SearchView() {
 
           {countFor(kind) === 0 &&
             !(kind === 'patterns' && data.patterns.length > 0) &&
-            (kindFiltered ? filteredEmpty : <EmptyState play title={`No ${KINDS.find((x) => x.id === kind)?.label.toLowerCase()} matched “${query}”`} />)}
+            (kindFiltered ? filteredEmpty : (
+              <>
+                <EmptyState play title={`No ${KINDS.find((x) => x.id === kind)?.label.toLowerCase()} matched “${query}”`} />
+                <OtherPlatforms query={query} on={filters.platforms.includes('ios') ? 'ios' : 'webapp'} text={textSearch} />
+              </>
+            ))}
         </div>
       )}
     </>

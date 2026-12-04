@@ -83,7 +83,43 @@ function useViewerHref() {
  * then names its website. No `tab`: pages and sections together (a collection), each card drawn as what it is.
  * `onRemoveItem`: a collection's grid — each card has the remove button instead of picking and Save.
  */
-export function SiteGrid({ screens, app, apps, tab, empty, onRemoveItem }: { screens: Screen[]; app?: App; apps?: Map<string, App>; tab?: SiteTab; empty: React.ReactNode; onRemoveItem?: (id: string) => void }) {
+/** Where words found by "Text in Screenshot" sit on a picture, in percent of it. */
+type TextBox = { left: number; top: number; width: number; height: number };
+
+/**
+ * The found words marked on a section card, as on a screen card: the card shows its section whole and centred
+ * (object-fit: contain), so the marks are laid over the part of the card the picture is drawn on.
+ */
+function ContainedHighlights({ screen, boxes }: { screen: Screen; boxes: TextBox[] }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [drawn, setDrawn] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  useEffect(() => {
+    const box = ref.current?.parentElement;
+    if (!box || !screen.width || !screen.height) return;
+    const ratio = screen.width / screen.height;
+    const fit = () => {
+      const W = box.clientWidth;
+      const H = box.clientHeight;
+      let width = W;
+      let height = W / ratio;
+      if (height > H) { height = H; width = H * ratio; }
+      setDrawn({ left: (W - width) / 2, top: (H - height) / 2, width, height });
+    };
+    fit();
+    const watch = new ResizeObserver(fit);
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, [screen.width, screen.height]);
+  return (
+    <span ref={ref} className="ins-site-card-highlights" style={drawn ?? { display: 'none' }} aria-hidden>
+      {boxes.map((b, i) => (
+        <span key={`${b.left}-${b.top}-${i}`} className="ins-card-text-highlight" style={{ left: `${b.left}%`, top: `${b.top}%`, width: `${b.width}%`, height: `${b.height}%` }} />
+      ))}
+    </span>
+  );
+}
+
+export function SiteGrid({ screens, app, apps, tab, empty, onRemoveItem, textHighlights }: { screens: Screen[]; app?: App; apps?: Map<string, App>; tab?: SiteTab; empty: React.ReactNode; onRemoveItem?: (id: string) => void; textHighlights?: Record<string, TextBox[]> }) {
   const appOf = (screen: Screen) => app ?? apps?.get(screen.appId);
   const hrefFor = useViewerHref();
   // Picked cards, saved to a collection together from the bar below — as on every screen grid.
@@ -103,7 +139,7 @@ export function SiteGrid({ screens, app, apps, tab, empty, onRemoveItem }: { scr
         {screens.map((screen) => {
           const of = appOf(screen);
           const cardTab = tab ?? (isSiteSection(screen) ? 'sections' : 'full-page');
-          return of ? <SiteCard key={screen.id} screen={screen} app={of} tab={cardTab} href={hrefFor(screen)} selected={selectedIds.has(screen.id)} onToggleSelect={() => toggle(screen.id)} namesSite={!app} onRemove={onRemoveItem ? () => onRemoveItem(screen.id) : undefined} /> : null;
+          return of ? <SiteCard key={screen.id} screen={screen} app={of} tab={cardTab} href={hrefFor(screen)} selected={selectedIds.has(screen.id)} onToggleSelect={() => toggle(screen.id)} namesSite={!app} onRemove={onRemoveItem ? () => onRemoveItem(screen.id) : undefined} highlights={cardTab === 'sections' ? textHighlights?.[screen.id] : undefined} /> : null;
         })}
       </div>
       {selected.length > 0 && (
@@ -123,7 +159,7 @@ export function SiteGrid({ screens, app, apps, tab, empty, onRemoveItem }: { scr
  * A page or section card: the picture opens the viewer. Like a screen card it has the select circle (pick
  * several, save them together) and, on hover, Save (picks it) and Copy; in a collection, the remove button instead.
  */
-function SiteCard({ screen, app, tab, href, selected, onToggleSelect, namesSite = false, onRemove }: { screen: Screen; app: App; tab: SiteTab; href: string; selected: boolean; onToggleSelect: () => void; namesSite?: boolean; onRemove?: () => void }) {
+function SiteCard({ screen, app, tab, href, selected, onToggleSelect, namesSite = false, onRemove, highlights }: { screen: Screen; app: App; tab: SiteTab; href: string; selected: boolean; onToggleSelect: () => void; namesSite?: boolean; onRemove?: () => void; highlights?: TextBox[] }) {
   const router = useRouter();
   const shot = useScreenContextMenu(screen, app, () => `${window.location.origin}${href}`);
   const type = typeOf(screen, tab);
@@ -182,6 +218,7 @@ function SiteCard({ screen, app, tab, href, selected, onToggleSelect, namesSite 
             }}
           >
             <Screenshot screen={screen} sizes="(max-width: 900px) 100vw, 640px" />
+            {highlights?.length ? <ContainedHighlights screen={screen} boxes={highlights} /> : null}
           </Link>
         </div>
         {/* On hover: a screen card's own Save (picks it) and Copy (the PNG) over a fade. On a grid of several sites

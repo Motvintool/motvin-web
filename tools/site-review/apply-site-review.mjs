@@ -208,6 +208,8 @@ for (const page of pack.pages) {
 }
 // The first copy of each, on the first kept page, whether the reviewer kept it or not.
 const firstOf = new Map();
+// A menu whose first copy is no use: the later copy kept in its place.
+const menuStandIn = new Map();
 for (const page of pack.pages) {
   if (removedPages.has(page.n)) continue;
   for (const s of page.sections) if (SHARED.has(typeOf(s)) && !firstOf.has(sameKey(s))) firstOf.set(sameKey(s), { key: s.key, page: page.n, look: s.look, host: hostOf(page) });
@@ -245,8 +247,22 @@ for (const page of pack.pages) {
     // A header menu ("Watch menu") is the site's own, the same on every page: it is kept on the first page that has
     // it and nowhere else — however its picture differs (each catches a slice of its page under it).
     if (c.sectionType === 'nav-menu') {
-      problems.push(sectionsIn[first.key]?.remove === true
-        ? `section ${s.key}: the ${label} belongs on page ${first.page}, the first page that has it — keep ${first.key} and remove this one`
+      // A first copy that is no use (the menu didn't open in its picture), removed with why: the first later copy
+      // kept takes its place — it moves to the first page, below — and any copy after that is a repeat of it.
+      const firstC = sectionsIn[first.key];
+      const brokenFirst = firstC?.remove === true && typeof firstC.why === 'string' && firstC.why.trim().split(/\s+/).length >= 4;
+      if (brokenFirst) {
+        const stand = menuStandIn.get(sameKey(s));
+        if (!stand) {
+          menuStandIn.set(sameKey(s), s.key);
+          continue;
+        }
+        if (stand === s.key) continue;
+        problems.push(`section ${s.key}: the ${label} is already kept as ${stand} (in place of ${first.key}, which didn't show it) — remove this one`);
+        continue;
+      }
+      problems.push(firstC?.remove === true
+        ? `section ${s.key}: the ${label} belongs on page ${first.page}, the first page that has it — keep ${first.key} and remove this one (or, if ${first.key}'s picture shows no open menu, say so in its "why")`
         : `section ${s.key}: the ${label} is already kept as ${first.key} on page ${first.page} — remove this one`);
       continue;
     }
@@ -368,6 +384,8 @@ if (problems.length) {
 // Apply: types onto the sidecars, removals off the disk. A removed page takes its sections with it.
 let fixes = 0;
 const where = sitePaths('sections');
+// Where each removed header menu sat in its page's bar (its order), by page and name.
+const removedMenuAt = new Map();
 const pageAt = sitePaths('pages');
 const drop = (rel) => {
   // Its picture, sidecar and any parts ("7.part2.webp").
@@ -393,7 +411,13 @@ for (const page of pack.pages) {
     if (!where.has(s.key)) continue;
     const sside = join(versionDir, `${where.get(s.key)}.json`);
     const sc = sectionsIn[s.key];
-    if (sc.remove === true) { drop(where.get(s.key)); continue; }
+    if (sc.remove === true) {
+      // A removed menu's place in its bar, for the copy that may stand in for it (moved to this page below).
+      const gone = readJson(sside);
+      if (gone.sectionType === 'nav-menu' && gone.heading && Number.isFinite(Number(gone.order))) removedMenuAt.set(`${page.n}|${String(gone.heading).trim().toLowerCase()}`, Number(gone.order));
+      drop(where.get(s.key));
+      continue;
+    }
     const smeta = readJson(sside);
     if (smeta.sectionType !== sc.sectionType) fixes += 1;
     writeJson(sside, { ...smeta, sectionType: sc.sectionType, fineType: sc.sectionType, name: SECTION.get(sc.sectionType), pageType: c.pageType, reviewNote: sc.verdict.trim() });
@@ -430,14 +454,16 @@ for (const page of pack.pages) {
       const t = targetFor(firstPage);
       const k = Math.max(0, ...t.usedK) + 1;
       t.usedK.add(k);
-      t.order += 0.01;
+      // In place of a copy that page had and lost (its picture showed no open menu): that copy's place in the bar.
+      const standsFor = removedMenuAt.get(`${firstPage.n}|${String(meta.heading ?? '').trim().toLowerCase()}`);
+      if (standsFor === undefined) t.order += 0.01;
       const key = `${firstPage.n}-${k}`;
       writeJson(join(versionDir, 'sections', `${key}.json`), {
         ...meta,
         pageType: t.firstMeta.pageType ?? meta.pageType,
         ...(t.firstMeta.customName ? { customName: t.firstMeta.customName } : {}),
         parentPage: `pages/${firstPage.n}`,
-        order: Math.round(t.order * 100) / 100,
+        order: standsFor ?? Math.round(t.order * 100) / 100,
       });
       if (!t.firstMeta.customName) {
         const moved = readJson(join(versionDir, 'sections', `${key}.json`));

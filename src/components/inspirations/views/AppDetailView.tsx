@@ -530,8 +530,9 @@ function AppDetailBody({
 
   const textActive = debouncedTextQuery.trim().length > 0;
   const { data: textSearchData } = useAsync(
-    () => (textActive ? inspirationsApi.search(debouncedTextQuery, 'text', app.id) : Promise.resolve(null)),
-    `app-text-search:${app.id}:${debouncedTextQuery}`,
+    // This app on the platform on show only: Duolingo's iOS screens never answer on its web app page.
+    () => (textActive ? inspirationsApi.search(debouncedTextQuery, 'text', app.id, undefined, { platform: app.platforms.join(',') }) : Promise.resolve(null)),
+    `app-text-search:${app.id}:${app.platforms.join(',')}:${debouncedTextQuery}`,
   );
   const textLoading = textActive && textSearchData === null;
   const textMatchedIds = textActive && textSearchData ? new Set(textSearchData.screens.map((s) => s.id)) : null;

@@ -6,6 +6,7 @@ import { activeJob, dismissJob, getJob, killTree, resumeJob, startJob, stopJob }
 import { clearReviewFolder, inspirationsDataDir, reviewFolder, reviewState } from '@/lib/server/reviews';
 import { tagUntaggedFlows } from '@/lib/server/flowKinds';
 import { fillScreenGaps } from '@/lib/server/screenGaps';
+import { readSiteText } from '@/lib/server/siteText';
 import { buildSiteReviewPack, importSiteCapture, isSiteCapture } from '@/lib/server/siteImport';
 
 /**
@@ -885,6 +886,9 @@ function finishReview(batch: Batch, item: BatchItem): boolean {
   // Its new flows join the search's Flows groups (each gets its standard kind), and any screen left with no UI
   // elements or no type gets them, in the background, so it shows in the Screens and UI Elements tabs too.
   void tagUntaggedFlows().then(fillScreenGaps);
+  // A site's sections have their text read now, as an app's screens do during upload, so Text in Screenshot on
+  // Sites finds it at once rather than the first search waiting for it.
+  if (platform === 'site' && item.appId) void readSiteText(item.appId);
   return true;
 }
 
