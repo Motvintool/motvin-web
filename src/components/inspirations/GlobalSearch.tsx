@@ -764,6 +764,16 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
   const sitePageRows = isSites && siteShots
     ? siteTabContent(siteShots.pages, 'full-page').types.filter((t) => t.type !== 'other').sort((a, b) => b.count - a.count).map((t) => ({ key: t.type, label: t.type === 'landing' ? 'Home' : t.label.replace(/ Page$/, ''), count: t.count, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&type=${encodeURIComponent(t.type)}` }))
     : [];
+  // Top rated's page cards on Sites, as iOS and Web Apps have their screen cards: the busiest page types, each
+  // with two real pages of that type, from two different sites where there are two.
+  const sitePageCards = isSites && siteShots
+    ? sitePageRows.slice(0, TYPE_CARDS_SHOWN).map((row) => {
+        const ofType = siteShots.pages.filter((page) => page.site?.pageType === row.key);
+        const first = ofType[0];
+        const second = ofType.find((page) => page.appId !== first?.appId) ?? ofType[1];
+        return { ...row, shots: [first, second].filter((page): page is Screen => Boolean(page)) };
+      }).filter((card) => card.shots.length > 0)
+    : [];
   const siteSectionRows = isSites && siteShots
     ? siteTabContent(siteShots.sections, 'sections').types.sort((a, b) => b.count - a.count).map((t) => ({ key: t.type, label: t.type === 'nav-menu' ? 'Menus' : t.label, count: t.count, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&tab=sections&type=${encodeURIComponent(t.type)}` }))
     : [];
@@ -837,7 +847,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     section === 'top' && isSites
       ? [
           ...visibleTopApps.map((app) => ({ onActivate: () => { close(); pushTo(appHrefInScope(app)); } })),
-          ...sitePageRows.slice(0, SITE_TOP_ROWS).map((row) => ({ onActivate: () => { close(); pushTo(row.href); } })),
+          ...sitePageCards.map((card) => ({ onActivate: () => { close(); pushTo(card.href); } })),
           ...siteSectionRows.slice(0, SITE_TOP_ROWS).map((row) => ({ onActivate: () => { close(); pushTo(row.href); } })),
         ]
       : section === 'top'
@@ -1178,21 +1188,29 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                   </div>
                   <section className="ins-search-top-section">
                     <div className="ins-search-top-heading">Pages</div>
-                    <div className="ins-search-top-elements">
-                      {sitePageRows.slice(0, SITE_TOP_ROWS).map((row, i) => {
-                        const itemIndex = visibleTopApps.length + i;
+                    <div className="ins-search-top-screens">
+                      {sitePageCards.map(({ key, label, href, shots }, index) => {
+                        const itemIndex = visibleTopApps.length + index;
+                        const [front, back] = shots.map((shot) => optimizedImage(inspirationsApi.mediaUrl(shot.url) ?? '', IMAGE_SIZE.small));
                         return (
                           <button
-                            key={row.key}
+                            key={key}
                             type="button"
-                            className={itemIndex === browseActive ? 'is-active' : ''}
+                            className={`is-web ${index === 0 ? 'is-featured' : ''} ${itemIndex === browseActive ? 'is-active' : ''}`}
                             onMouseEnter={() => setBrowseActive(itemIndex)}
                             onMouseLeave={() => setBrowseActive((current) => (current === itemIndex ? -1 : current))}
                             onFocus={() => setBrowseActive(itemIndex)}
-                            onClick={() => { close(); pushTo(row.href); }}
+                            onClick={() => { close(); pushTo(href); }}
                           >
-                            <span><img src="/ASSET/search-modal/top-rated/element.svg" alt="" width={20} height={20} /></span>{row.label}
-                            <em className="ins-search-top-count">{formatCount(row.count)}</em>
+                            <strong>{label}</strong>
+                            <span className="ins-search-top-screen-go" aria-hidden="true">
+                              <img src="/ASSET/Icons/Motvin/view-apps.svg" alt="" width={16} height={16} />
+                            </span>
+                            <span className="ins-search-top-screen-preview" aria-hidden="true">
+                              {back && <img className="is-back" src={back.src} srcSet={back.srcSet} alt="" loading="lazy" />}
+                              {front && <img className="is-front" src={front.src} srcSet={front.srcSet} alt="" loading="lazy" />}
+                            </span>
+                            <span className="ins-search-top-screen-fade" aria-hidden="true" />
                           </button>
                         );
                       })}
@@ -1202,7 +1220,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                     <div className="ins-search-top-heading">Sections</div>
                     <div className="ins-search-top-elements">
                       {siteSectionRows.slice(0, SITE_TOP_ROWS).map((row, i) => {
-                        const itemIndex = visibleTopApps.length + Math.min(sitePageRows.length, SITE_TOP_ROWS) + i;
+                        const itemIndex = visibleTopApps.length + sitePageCards.length + i;
                         return (
                           <button
                             key={row.key}

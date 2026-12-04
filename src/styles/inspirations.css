@@ -813,24 +813,32 @@ body {
 .ins-search-modal.is-searching .ins-search-modal-results { flex: 0 1 auto; min-height: 0; height: auto; }
 .ins-search-modal-nav { display: flex; flex-direction: column; gap: 4px; padding: 20px; background: linear-gradient(90deg, #fff, rgba(255,255,255,0)); }
 .ins-search-modal-nav button { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 24px; border-radius: 999px; color: #1d1d1d; font-size: 16px; text-align: left; }
-.ins-search-modal-nav button img { display: block; flex: none; width: auto; height: 20px; max-width: 20px; object-fit: contain; }
+.ins-search-modal-nav button img { display: block; flex: none; box-sizing: border-box; width: 20px; height: 20px; object-fit: contain; }
+/* Most of the modal's icons are drawn ~15px inside a 20px square; Screens (grid) and UI Elements (list) are drawn
+   edge to edge. Inset to match, so every icon looks the same size and every label starts at the same place. */
+.ins-search-modal img[src$="/search-modal/icons/grid.svg"] { box-sizing: border-box; padding: 2.5px; object-fit: contain; }
+.ins-search-modal img[src$="/search-modal/icons/list.svg"] { box-sizing: border-box; padding: 1.5px; object-fit: contain; }
 .ins-search-modal-nav button.is-active, .ins-search-modal-nav button:hover { background: #e6e6e6; }
+/* The icons are drawn in fixed colours (Top rated's dark, the rest grey); here each is grey, and dark on the
+   picked section only (hovering keeps it grey), so the dark icon follows the selection. */
+.ins-search-modal-nav button img { filter: brightness(0); opacity: 0.32; transition: opacity 120ms ease; }
+.ins-search-modal-nav button.is-active img { opacity: 0.72; }
 .ins-search-modal-results { height: 100%; min-width: 0; padding: 16px 24px 16px; overflow-y: auto; }
 /* The column's foot fades out, so what scrolls on below reads as continuing rather than cut off at the edge.
    A mask on the scroller itself: it stays at the bottom of the view as the list moves under it. */
 .ins-search-modal-results {
   /* Long and eased in and out (a cosine curve in fine stops): the fade starts and ends without a visible edge,
      so the list melts away rather than ending at a line. The fade is short, so only the last row or so dims. */
-  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1.000) calc(100% - 112px), rgba(0, 0, 0, 0.983) calc(100% - 103px), rgba(0, 0, 0, 0.933) calc(100% - 93px), rgba(0, 0, 0, 0.854) calc(100% - 84px), rgba(0, 0, 0, 0.750) calc(100% - 75px), rgba(0, 0, 0, 0.629) calc(100% - 65px), rgba(0, 0, 0, 0.500) calc(100% - 56px), rgba(0, 0, 0, 0.371) calc(100% - 47px), rgba(0, 0, 0, 0.250) calc(100% - 37px), rgba(0, 0, 0, 0.146) calc(100% - 28px), rgba(0, 0, 0, 0.067) calc(100% - 19px), rgba(0, 0, 0, 0.017) calc(100% - 9px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1.000) calc(100% - 112px), rgba(0, 0, 0, 0.983) calc(100% - 103px), rgba(0, 0, 0, 0.933) calc(100% - 93px), rgba(0, 0, 0, 0.854) calc(100% - 84px), rgba(0, 0, 0, 0.750) calc(100% - 75px), rgba(0, 0, 0, 0.629) calc(100% - 65px), rgba(0, 0, 0, 0.500) calc(100% - 56px), rgba(0, 0, 0, 0.371) calc(100% - 47px), rgba(0, 0, 0, 0.250) calc(100% - 37px), rgba(0, 0, 0, 0.146) calc(100% - 28px), rgba(0, 0, 0, 0.067) calc(100% - 19px), rgba(0, 0, 0, 0.017) calc(100% - 9px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1.000) calc(100% - 56px), rgba(0, 0, 0, 0.983) calc(100% - 52px), rgba(0, 0, 0, 0.933) calc(100% - 46px), rgba(0, 0, 0, 0.854) calc(100% - 42px), rgba(0, 0, 0, 0.750) calc(100% - 38px), rgba(0, 0, 0, 0.629) calc(100% - 32px), rgba(0, 0, 0, 0.500) calc(100% - 28px), rgba(0, 0, 0, 0.371) calc(100% - 24px), rgba(0, 0, 0, 0.250) calc(100% - 18px), rgba(0, 0, 0, 0.146) calc(100% - 14px), rgba(0, 0, 0, 0.067) calc(100% - 10px), rgba(0, 0, 0, 0.017) calc(100% - 4px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1.000) calc(100% - 56px), rgba(0, 0, 0, 0.983) calc(100% - 52px), rgba(0, 0, 0, 0.933) calc(100% - 46px), rgba(0, 0, 0, 0.854) calc(100% - 42px), rgba(0, 0, 0, 0.750) calc(100% - 38px), rgba(0, 0, 0, 0.629) calc(100% - 32px), rgba(0, 0, 0, 0.500) calc(100% - 28px), rgba(0, 0, 0, 0.371) calc(100% - 24px), rgba(0, 0, 0, 0.250) calc(100% - 18px), rgba(0, 0, 0, 0.146) calc(100% - 14px), rgba(0, 0, 0, 0.067) calc(100% - 10px), rgba(0, 0, 0, 0.017) calc(100% - 4px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
   /* The fade ends a little above the panel's foot, not against it. */
   margin-bottom: 16px;
 }
 .ins-search-modal-body.has-nav > .ins-search-modal-results { height: calc(100% - 16px); }
 /* Scrolled down, the top fades too, so the list reads as running on above as well as below. */
 .ins-search-modal-results.is-scrolled {
-  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.000) 0px, rgba(0, 0, 0, 0.017) 5px, rgba(0, 0, 0, 0.067) 11px, rgba(0, 0, 0, 0.146) 16px, rgba(0, 0, 0, 0.250) 21px, rgba(0, 0, 0, 0.371) 27px, rgba(0, 0, 0, 0.500) 32px, rgba(0, 0, 0, 0.629) 37px, rgba(0, 0, 0, 0.750) 43px, rgba(0, 0, 0, 0.854) 48px, rgba(0, 0, 0, 0.933) 53px, rgba(0, 0, 0, 0.983) 59px, rgba(0, 0, 0, 1.000) 64px, rgba(0, 0, 0, 1.000) calc(100% - 112px), rgba(0, 0, 0, 0.983) calc(100% - 103px), rgba(0, 0, 0, 0.933) calc(100% - 93px), rgba(0, 0, 0, 0.854) calc(100% - 84px), rgba(0, 0, 0, 0.750) calc(100% - 75px), rgba(0, 0, 0, 0.629) calc(100% - 65px), rgba(0, 0, 0, 0.500) calc(100% - 56px), rgba(0, 0, 0, 0.371) calc(100% - 47px), rgba(0, 0, 0, 0.250) calc(100% - 37px), rgba(0, 0, 0, 0.146) calc(100% - 28px), rgba(0, 0, 0, 0.067) calc(100% - 19px), rgba(0, 0, 0, 0.017) calc(100% - 9px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.000) 0px, rgba(0, 0, 0, 0.017) 5px, rgba(0, 0, 0, 0.067) 11px, rgba(0, 0, 0, 0.146) 16px, rgba(0, 0, 0, 0.250) 21px, rgba(0, 0, 0, 0.371) 27px, rgba(0, 0, 0, 0.500) 32px, rgba(0, 0, 0, 0.629) 37px, rgba(0, 0, 0, 0.750) 43px, rgba(0, 0, 0, 0.854) 48px, rgba(0, 0, 0, 0.933) 53px, rgba(0, 0, 0, 0.983) 59px, rgba(0, 0, 0, 1.000) 64px, rgba(0, 0, 0, 1.000) calc(100% - 112px), rgba(0, 0, 0, 0.983) calc(100% - 103px), rgba(0, 0, 0, 0.933) calc(100% - 93px), rgba(0, 0, 0, 0.854) calc(100% - 84px), rgba(0, 0, 0, 0.750) calc(100% - 75px), rgba(0, 0, 0, 0.629) calc(100% - 65px), rgba(0, 0, 0, 0.500) calc(100% - 56px), rgba(0, 0, 0, 0.371) calc(100% - 47px), rgba(0, 0, 0, 0.250) calc(100% - 37px), rgba(0, 0, 0, 0.146) calc(100% - 28px), rgba(0, 0, 0, 0.067) calc(100% - 19px), rgba(0, 0, 0, 0.017) calc(100% - 9px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.000) 0px, rgba(0, 0, 0, 0.017) 5px, rgba(0, 0, 0, 0.067) 11px, rgba(0, 0, 0, 0.146) 16px, rgba(0, 0, 0, 0.250) 21px, rgba(0, 0, 0, 0.371) 27px, rgba(0, 0, 0, 0.500) 32px, rgba(0, 0, 0, 0.629) 37px, rgba(0, 0, 0, 0.750) 43px, rgba(0, 0, 0, 0.854) 48px, rgba(0, 0, 0, 0.933) 53px, rgba(0, 0, 0, 0.983) 59px, rgba(0, 0, 0, 1.000) 64px, rgba(0, 0, 0, 1.000) calc(100% - 56px), rgba(0, 0, 0, 0.983) calc(100% - 52px), rgba(0, 0, 0, 0.933) calc(100% - 46px), rgba(0, 0, 0, 0.854) calc(100% - 42px), rgba(0, 0, 0, 0.750) calc(100% - 38px), rgba(0, 0, 0, 0.629) calc(100% - 32px), rgba(0, 0, 0, 0.500) calc(100% - 28px), rgba(0, 0, 0, 0.371) calc(100% - 24px), rgba(0, 0, 0, 0.250) calc(100% - 18px), rgba(0, 0, 0, 0.146) calc(100% - 14px), rgba(0, 0, 0, 0.067) calc(100% - 10px), rgba(0, 0, 0, 0.017) calc(100% - 4px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.000) 0px, rgba(0, 0, 0, 0.017) 5px, rgba(0, 0, 0, 0.067) 11px, rgba(0, 0, 0, 0.146) 16px, rgba(0, 0, 0, 0.250) 21px, rgba(0, 0, 0, 0.371) 27px, rgba(0, 0, 0, 0.500) 32px, rgba(0, 0, 0, 0.629) 37px, rgba(0, 0, 0, 0.750) 43px, rgba(0, 0, 0, 0.854) 48px, rgba(0, 0, 0, 0.933) 53px, rgba(0, 0, 0, 0.983) 59px, rgba(0, 0, 0, 1.000) 64px, rgba(0, 0, 0, 1.000) calc(100% - 56px), rgba(0, 0, 0, 0.983) calc(100% - 52px), rgba(0, 0, 0, 0.933) calc(100% - 46px), rgba(0, 0, 0, 0.854) calc(100% - 42px), rgba(0, 0, 0, 0.750) calc(100% - 38px), rgba(0, 0, 0, 0.629) calc(100% - 32px), rgba(0, 0, 0, 0.500) calc(100% - 28px), rgba(0, 0, 0, 0.371) calc(100% - 24px), rgba(0, 0, 0, 0.250) calc(100% - 18px), rgba(0, 0, 0, 0.146) calc(100% - 14px), rgba(0, 0, 0, 0.067) calc(100% - 10px), rgba(0, 0, 0, 0.017) calc(100% - 4px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
 }
 /* Typed results hug their list, so there's nothing running on below to fade into: shown whole. */
 .ins-search-modal.is-searching .ins-search-modal-results { -webkit-mask-image: none; mask-image: none; }
@@ -852,9 +860,6 @@ body {
 .ins-search-modal-item:hover .ins-search-modal-item-mark, .ins-search-modal-item.is-active .ins-search-modal-item-mark,
 .ins-search-search-action:hover > span, .ins-search-search-action:focus-visible > span, .ins-search-search-action.is-active > span { background: #dcdcdc; }
 .ins-search-modal-item-mark img.is-kind { width: 20px; height: 20px; object-fit: contain; filter: brightness(0); opacity: 0.9; }
-/* The Screens icon is a solid block: a size smaller, so it weighs the same as the outline icons. */
-.ins-search-modal-item-mark img.is-kind.is-screens { width: 16px; height: 16px; }
-.ins-search-chip-icon.is-kind.is-screens { width: 16px; height: 16px; margin: 0 2px; }
 .ins-search-modal-item span:last-child { display: grid; gap: 0; min-width: 0; }
 .ins-search-modal-item strong, .ins-search-modal-item small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ins-search-modal-item strong { font-size: 16px; font-weight: 400; }
@@ -992,6 +997,11 @@ body {
 .ins-search-top-screens button.is-featured .ins-search-top-screen-preview .is-front { box-shadow: 8px 0 20px rgba(0, 0, 0, 0.12); }
 .ins-search-top-screen-fade { position: absolute; right: 0; bottom: 0; left: 0; z-index: 2; height: 63px; background: linear-gradient(to bottom, rgba(230, 230, 230, 0), #e6e6e6); pointer-events: none; transition: background 160ms ease; }
 .ins-search-top-screens button.is-active .ins-search-top-screen-fade, .ins-search-top-screens button:hover .ins-search-top-screen-fade { background: linear-gradient(to bottom, rgba(221, 221, 221, 0), #dddddd); }
+/* Web pages are short and wide: a phone-tall fade would cover the whole page picture, so theirs only softens the
+   bottom edge, and the small cards' pages are drawn a little larger. */
+.ins-search-top-screens button.is-web .ins-search-top-screen-fade { height: 6px; }
+.ins-search-top-screens button.is-web:not(.is-featured) .ins-search-top-screen-preview { right: 10px; width: 112px; height: 72px; }
+.ins-search-top-screens button.is-web:not(.is-featured) .ins-search-top-screen-preview img { width: 100px; height: 66px; }
 .ins-search-top-elements { display: flex; flex-wrap: wrap; gap: 12px; }
 .ins-search-top-elements button { display: inline-flex; align-items: center; gap: 4px; height: 42px; padding: 0 16px 0 12px; border-radius: 999px; background: #e6e6e6; color: #000; font-size: 15px; font-weight: 500; white-space: nowrap; transition: background 160ms ease; }
 .ins-search-top-elements button.is-active, .ins-search-top-elements button:hover { background: #dddddd; }
@@ -22509,7 +22519,7 @@ body:has(aside.ins-guide) .ins-assist-switch {
 /* A recent search's platform icon, in the chip's icon spot: muted, as the magnifier it stands in for. */
 .ins-search-chip-platform { display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; color: var(--ins-muted); }
 /* A picked row's icon (Screens, UI Elements, Categories), as dark as the platform icons beside it. */
-.ins-search-chip-icon.is-kind { filter: brightness(0); opacity: 0.92; }
+.ins-search-chip-icon.is-kind { width: 20px; filter: brightness(0); opacity: 0.92; }
 
 /* An empty search: where the same words find something on another platform, as the search box's rows look. */
 .ins-other-platforms { display: grid; gap: 12px; width: min(100%, 480px); margin: 8px auto 32px; text-align: left; }
