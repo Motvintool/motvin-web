@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { fail, verifyAdmin } from '@/lib/server/adminAuth';
-import { batchFilesDir, claudeCli, controlBatch, createBatch, geminiCli, listBatches, recordsDir, startBatchRunner } from '@/lib/server/batch';
+import { batchFilesDir, claudeCli, controlBatch, createBatch, geminiCli, listBatches, recordsDir, startBatchRunner, undoBatchInspection } from '@/lib/server/batch';
 import type { BatchSettings } from '@/lib/server/batch';
 
 /**
@@ -73,6 +73,12 @@ export async function PATCH(request: Request) {
   if (!admin) return fail('This account may not administer the library.', 403);
   const params = new URL(request.url).searchParams;
   const action = params.get('action');
+  // Undo of the site inspector's fixes: the site as it was before them.
+  if (action === 'undo-inspection') {
+    const undone = await undoBatchInspection(params.get('id') ?? '', params.get('item') ?? '');
+    if (!undone) return fail('No such batch.', 404);
+    return Response.json({ success: true, batch: undone }, { headers: { 'Cache-Control': 'no-store' } });
+  }
   if (!action || !['pause', 'resume', 'retry', 'skip', 'stop', 'stop-now', 'clear'].includes(action)) return fail('action must be pause, resume, retry, skip, stop, stop-now or clear.', 400);
   const batch = controlBatch(params.get('id') ?? '', action as 'pause', params.get('item') ?? undefined);
   if (!batch) return fail('No such batch.', 404);

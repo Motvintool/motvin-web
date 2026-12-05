@@ -289,7 +289,7 @@ function keptRows(data: Buffer, width: number, channels: number, height: number,
 }
 
 /** The backend's own manifest build; the running backend picks the new manifest up by itself. */
-function rebuildLibrary(): Promise<void> {
+export function rebuildLibrary(): Promise<void> {
   const backend = resolve(inspirationsDataDir(), '..', '..');
   return new Promise((done, fail) => {
     const child = spawn('npm', ['run', '--silent', 'build:inspirations'], { cwd: backend, env: process.env });

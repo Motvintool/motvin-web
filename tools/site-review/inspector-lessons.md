@@ -1,0 +1,30 @@
+# Site inspector — lessons
+
+Mistakes made before, on real sites, and what is right instead. Read these before inspecting a site, and do not
+repeat them. New lessons are added at the end: by hand, and each time the admin undoes an inspection in Agent Upload.
+
+## Shared parts are kept once per top bar
+
+- **A page that shares a top bar keeps none of its own copies.** A site's top bar, its menus and its footer repeat on
+  every page; the library keeps each once, on the first page of that top bar. About and Pricing on Uxcel share Home's
+  bar: their missing top bar, menus and footer are right, not lost. Putting them back made duplicates (Uxcel,
+  2026-12-05).
+- **A part of the site with its own top bar keeps its own.** Uxcel's Blog and Teams pages have their own bars, with
+  other menus ("Categories, Stories, Learn, Product" on the Blog). Their bar and menus belong on their own page, even
+  when a menu has the same name as one on Home (Teams' "Resources" menu shows customer stories and webinars; Home's
+  shows blog and glossary). Tell bars apart by their menus, not by the picture: two bars with the same logo and
+  button look 90% alike whatever their links (`compare` prints both bars' menus).
+- **A part's menus never sit on Home.** Uxcel's Blog and Teams menus were all moved onto Home by the review; they
+  belong on their own bar's first page (2026-12-05).
+
+## Blank and broken pieces
+
+- **A piece cut from the wrong place comes out blank.** Uxcel's Navigation piece was cut 65 px below the bar and saved
+  as plain white. `measure` says "BLANK" for such a piece (under 0.02% drawn). A very plain footer (pale links under
+  a lot of white, Duolingo's investor site) is about 0.3% drawn: it is not blank.
+
+## Before removing or adding
+
+- **Two logo strips on one page can both be right.** Uxcel's Home has two. Compare them before deciding one is a repeat.
+- **Prove it before fixing it.** Use `measure` and `compare` on the pieces, and open the pictures: a repeat is about
+  90% alike and up, a different menu with the same name 40% or less.
