@@ -65,7 +65,7 @@ function ink(g) {
  * apart at the best place), or when it adds drawing the first does not have (an extra row of icons). Checked on a
  * real site's 23 repeats: every same copy and every different one judged right.
  */
-async function looksDifferent(firstRel, laterRel) {
+async function looksDifferent(firstRel, laterRel, unreadable = true) {
   try {
     const [first, later] = await Promise.all([grey(firstRel), grey(laterRel)]);
     const laterTaller = later.h > first.h;
@@ -89,8 +89,8 @@ async function looksDifferent(firstRel, laterRel) {
     }
     return best > 0.65 || added > 0.15;
   } catch {
-    // A picture that cannot be read is not held against the review.
-    return true;
+    // A picture that cannot be read is not held against the review (unreadable: what it counts as).
+    return unreadable;
   }
 }
 const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
@@ -194,7 +194,40 @@ const hostOf = (page) => {
 // A removed section counts as what the recorder saw (its menu stays a menu), so removing the first copy under
 // another type cannot move a menu, header or footer to a later page.
 const typeOf = (s) => (sectionsIn[s.key]?.remove === true ? s.sectionType : sectionsIn[s.key]?.sectionType ?? s.sectionType);
-const sameKey = (s) => `${typeOf(s)}|${(s.heading ?? '').trim().toLowerCase()}`;
+// Which top bar each page has. Most sites have one bar on every page, but a part of the site can have its own
+// (Uxcel's Blog and Teams pages: their own bar, with their own "Product" and "Resources" menus): those pages' top bar
+// and menus are their own — never repeats of the first bar's, even with the same name. A page with no menus and no
+// Navigation piece, or one whose picture can't be read, goes with the first bar: pages are only split when seen to differ.
+const barOfPage = new Map();
+// Two pages share a bar when their bars' menus are mostly the same (half or more of the names: a page that missed one
+// of its menus still matches) and the bar pictures don't look different. The menus tell bars apart that look alike —
+// Uxcel's have the same logo and button, only the links between them differ.
+{
+  const bars = [];
+  const menusOf = (page) => new Set(page.sections.filter((x) => x.sectionType === 'nav-menu').map((x) => String(x.heading ?? '').toLowerCase().replace(/\bmenu\b/g, '').trim()).filter(Boolean));
+  const alike = (a, b) => {
+    if (!a.size || !b.size) return true;
+    const both = [...a].filter((m) => b.has(m)).length;
+    return both / new Set([...a, ...b]).size >= 0.5;
+  };
+  for (const page of pack.pages) {
+    if (removedPages.has(page.n)) continue;
+    const nav = page.sections.find((x) => x.sectionType === 'navigation' && x.look);
+    const menus = menusOf(page);
+    let bar = -1;
+    for (let i = 0; i < bars.length && bar < 0; i++) {
+      if (!alike(bars[i].menus, menus)) continue;
+      if (nav && bars[i].look && (await looksDifferent(bars[i].look, nav.look, false))) continue;
+      bar = i;
+    }
+    if (bar < 0) { bars.push({ look: nav?.look ?? null, menus }); bar = bars.length - 1; }
+    barOfPage.set(page.n, bar);
+  }
+}
+const pageOfKey = new Map(pack.pages.flatMap((page) => page.sections.map((x) => [x.key, page.n])));
+// The top bar and its menus go by bar; a footer is the site's one footer (the same under every bar) unless its picture
+// says otherwise — the repeat rule below.
+const sameKey = (s) => `${typeOf(s)}|${(s.heading ?? '').trim().toLowerCase()}|${typeOf(s) === 'footer' ? 0 : barOfPage.get(pageOfKey.get(s.key)) ?? 0}`;
 // A header menu the recorder opened and captured ("Watch menu") is a menu: kept, it stays a menu (so the menu rule
 // below applies to it), or it is removed. Called something else, a copy of it would slip past that rule.
 for (const page of pack.pages) {
@@ -214,25 +247,35 @@ for (const page of pack.pages) {
   if (removedPages.has(page.n)) continue;
   for (const s of page.sections) if (SHARED.has(typeOf(s)) && !firstOf.has(sameKey(s))) firstOf.set(sameKey(s), { key: s.key, page: page.n, look: s.look, host: hostOf(page) });
 }
-// Another address's own header or footer — on a page of another address, looking different from the first copy —
-// is not a repeat: removed, it goes only for a reason (a blank strip, a broken picture) given in "why".
+// The site's very first copy of each, whatever bar it is under: what another bar's own header or footer is told apart from.
+const firstAnyOf = new Map();
+const anyKey = (s) => `${typeOf(s)}|${(s.heading ?? '').trim().toLowerCase()}`;
+for (const page of pack.pages) {
+  if (removedPages.has(page.n)) continue;
+  for (const s of page.sections) if (SHARED.has(typeOf(s)) && !firstAnyOf.has(anyKey(s))) firstAnyOf.set(anyKey(s), { key: s.key, page: page.n, look: s.look, host: hostOf(page), bar: barOfPage.get(page.n) ?? 0 });
+}
+// Another bar's own header or footer — another address (Duolingo's investor site) or another part of the site
+// (Uxcel's Blog), looking different from the first copy — is not a repeat: removed, it goes only for a reason (a
+// blank strip, a broken picture) given in "why".
 {
   const hostSeen = new Set();
   for (const page of pack.pages) {
     if (removedPages.has(page.n)) continue;
     const host = hostOf(page);
+    const bar = barOfPage.get(page.n) ?? 0;
     for (const s of page.sections) {
       const type = typeOf(s);
       if (type !== 'navigation' && type !== 'footer') continue;
-      const first = firstOf.get(sameKey(s));
+      const first = firstAnyOf.get(anyKey(s));
       const c = sectionsIn[s.key];
-      // Only each address's first copy: its later pages repeat it, as on the main address.
-      if (!first || first.key === s.key || first.host === host || hostSeen.has(`${host}|${type}`)) continue;
-      hostSeen.add(`${host}|${type}`);
+      // Only each bar's first copy: its later pages repeat it, as on the main bar's pages.
+      // On the same address, only a top bar is a part's own (a footer is the site's one footer).
+      if (!first || first.key === s.key || (first.host === host && (type === 'footer' || first.bar === bar)) || hostSeen.has(`${host}|${bar}|${type}`)) continue;
+      hostSeen.add(`${host}|${bar}|${type}`);
       if (!c || c.remove !== true) continue;
       if (typeof c.why === 'string' && c.why.trim().split(/\s+/).length >= 4) continue;
       if (!(await looksDifferent(first.look, s.look))) continue;
-      problems.push(`section ${s.key}: the ${SECTION.get(type) ?? type} of ${host || 'another address'} looks different from ${first.key} on page ${first.page} — it is that address's own, so keep it (say how it differs in "differs"), or say why it is no use in "why" (4 words or more)`);
+      problems.push(`section ${s.key}: the ${SECTION.get(type) ?? type} of ${first.host === host ? `page ${page.n} (this part of the site has its own top bar)` : host || 'another address'} looks different from ${first.key} on page ${first.page} — it is that address's own, so keep it (say how it differs in "differs"), or say why it is no use in "why" (4 words or more)`);
     }
   }
 }
@@ -278,6 +321,51 @@ for (const page of pack.pages) {
     }
   }
 }
+// What a person checking the result would look for (the Uxcel upload's faults):
+// - A top bar's own menu or the bar itself removed with no reason: a menu lost from the library. The first copy of each
+//   (on its bar's first page) goes only for a reason given in "why" (4 words or more) — a menu that didn't open, a
+//   blank strip — or for a later copy kept in its place.
+for (const [k, first] of firstOf) {
+  const type = k.split('|')[0];
+  if (type !== 'nav-menu' && type !== 'navigation') continue;
+  const c = sectionsIn[first.key];
+  if (!c || c.remove !== true) continue;
+  if (typeof c.why === 'string' && c.why.trim().split(/\s+/).length >= 4) continue;
+  const laterKept = pack.pages.some((page) => !removedPages.has(page.n) && page.sections.some((x) => x.key !== first.key && sameKey(x) === k && sectionsIn[x.key] && sectionsIn[x.key].remove !== true));
+  if (laterKept) continue;
+  const heading = pack.pages.flatMap((page) => page.sections).find((x) => x.key === first.key)?.heading;
+  problems.push(`section ${first.key}: the ${SECTION.get(type) ?? type}${heading ? ` "${heading}"` : ''} is removed and kept nowhere else — it would be lost from the library: keep it, or say why it is no use in "why" (4 words or more)`);
+}
+// - A kept piece that came out blank: nothing drawn on it (a Navigation cut below its bar). It is no use.
+for (const page of pack.pages) {
+  if (removedPages.has(page.n)) continue;
+  for (const s of page.sections) {
+    const c = sectionsIn[s.key];
+    if (!c || c.remove === true || !s.look) continue;
+    try {
+      // Drawn: the share of pixels that stand out from the background. Blank: under 0.02% (Duolingo's plainest footer,
+      // pale links under a lot of white, is 0.33%).
+      const { data } = await sharp(join(reviewDir, s.look)).resize({ width: 960 }).greyscale().raw().toBuffer({ resolveWithObject: true });
+      const count = new Uint32Array(256);
+      for (const v of data) count[v] += 1;
+      let bg = 0;
+      for (let v = 1; v < 256; v++) if (count[v] > count[bg]) bg = v;
+      let ink = 0;
+      for (const v of data) if (Math.abs(v - bg) > 40) ink += 1;
+      if (data.length && ink / data.length < 0.0002) problems.push(`section ${s.key}: its picture is blank (one plain colour, nothing in it) — remove it and say so in "why"`);
+    } catch { /* a picture that can't be read is not called blank */ }
+  }
+}
+
+// Claude's doubts: where a rule above seems wrong for this site ("these two Resources menus show different links"),
+// it says so here — the rules still decide, and the doubts are shown to the admin in Agent Upload.
+const doubts = Array.isArray(corrections.doubts) ? corrections.doubts : [];
+for (const [i, d] of doubts.entries()) {
+  if (!d || typeof d.about !== 'string' || !d.about.trim() || typeof d.doubt !== 'string' || d.doubt.trim().split(/\s+/).length < 6) {
+    problems.push(`doubts ${i + 1}: needs "about" (what it is about: "section 5-3") and "doubt" (what seems wrong and why, 6 words or more)`);
+  }
+}
+
 // Each kept section is described from its own picture: one sentence pasted onto many is not a review.
 const verdictUses = new Map();
 for (const [key, c] of Object.entries(sectionsIn)) {
@@ -427,11 +515,13 @@ for (const page of pack.pages) {
 // The site's header menus belong on the first page of their address (Home, for the main address). One that page's
 // capture missed, kept on a later page of the same address (the first that has it), moves to that first page: after
 // its own menus, with that page's facts. Its picture is the same menu, so nothing is lost and the page shows the whole
-// menu bar's menus together. A menu of another address (investors.…) stays with that address's pages.
+// menu bar's menus together. A menu of another address (investors.…), or of another top bar (Uxcel's Blog has its
+// own), stays with the first page of that address and bar.
 {
   const now = sitePaths('sections');
   const firstOfHost = new Map();
-  for (const p of pack.pages) if (!removedPages.has(p.n) && !firstOfHost.has(hostOf(p))) firstOfHost.set(hostOf(p), p);
+  const placeOf = (p) => `${hostOf(p)}|${barOfPage.get(p.n) ?? 0}`;
+  for (const p of pack.pages) if (!removedPages.has(p.n) && !firstOfHost.has(placeOf(p))) firstOfHost.set(placeOf(p), p);
   const targets = new Map();
   const targetFor = (firstPage) => {
     if (targets.has(firstPage.n)) return targets.get(firstPage.n);
@@ -444,7 +534,7 @@ for (const page of pack.pages) {
   };
   for (const page of pack.pages) {
     if (removedPages.has(page.n)) continue;
-    const firstPage = firstOfHost.get(hostOf(page));
+    const firstPage = firstOfHost.get(placeOf(page));
     if (!firstPage || page.n === firstPage.n) continue;
     for (const sec of page.sections) {
       const rel = now.get(sec.key);
@@ -509,7 +599,27 @@ if (build.status !== 0) {
 }
 rmSync(join(reviewDir, 'reviewing.json'), { force: true });
 const reviewedAt = new Date().toISOString();
-writeJson(join(reviewDir, 'reviewed.json'), { reviewedAt, fixes, problems: [], kind: 'site', lookedAgain: lookItems.length });
+// What the library should now hold, for Agent Upload's result check: each kept top bar on its page, and each kept
+// menu on its bar's first page (where the menus were gathered above).
+const expected = { navigations: [], menus: [] };
+{
+  const placeOf = (p) => `${hostOf(p)}|${barOfPage.get(p.n) ?? 0}`;
+  const firstOfPlace = new Map();
+  for (const p of pack.pages) if (!removedPages.has(p.n) && !firstOfPlace.has(placeOf(p))) firstOfPlace.set(placeOf(p), p.n);
+  for (const page of pack.pages) {
+    if (removedPages.has(page.n)) continue;
+    for (const sec of page.sections) {
+      const c = sectionsIn[sec.key];
+      if (!c || c.remove === true) continue;
+      if (c.sectionType === 'navigation') expected.navigations.push(page.n);
+      if (c.sectionType === 'nav-menu') expected.menus.push({ heading: String(sec.heading ?? '').trim(), page: firstOfPlace.get(placeOf(page)) ?? page.n });
+    }
+  }
+}
+writeJson(join(reviewDir, 'reviewed.json'), {
+  reviewedAt, fixes, problems: [], kind: 'site', lookedAgain: lookItems.length, expected,
+  doubts: doubts.map((d) => ({ about: d.about.trim(), doubt: d.doubt.trim() })),
+});
 // The mark also goes in the library's own list, as an app review's does: the "Not reviewed" label reads it, and it
 // stays when the review's folder is deleted.
 const marksFile = join(data, 'reviewed.json');

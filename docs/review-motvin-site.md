@@ -42,6 +42,7 @@ When a site has more than 40 sections, split the pages into up to four parts and
 - **The header, its menus and the footer repeat on every page.** Keep each one once — on the first page that has it (usually Home) — and remove the copy on every later page (same type and same heading: the same navigation bar, the same "Products menu", the same footer). Never remove the first page's copy to keep a later one instead.
   - **A site on several addresses** (`investors.duolingo.com`, `support.apple.com`…): a page of another address whose header or footer **looks different** (its own links, its own logo line) has its own — keep that address's first copy and say how it differs in `"differs"`; it is not a repeat. One that looks the same (Apple's one bar on `support.apple.com` too) is a repeat as anywhere: remove it. Remove another address's own only when it is no use (a blank strip, a broken picture), and say why in `"why"` (4 words or more). Its menus with their own names (EVENTS, PRESS…) stay on that address's page.
   - **Menus** (`nav-menu`, "Watch menu"…) are the site's own and the same everywhere: keep each only on the first page that has it, never again on a later page — even when its picture looks a little different (each catches a slice of its page under it).
+  - **A part of the site with its own top bar** (Uxcel's Blog and Teams pages: other links, their own "Product" and "Resources" menus): its top bar and menus are its own, not repeats — keep that part's first copy of each, even when a menu has the same name as one on Home. The check knows which pages share a bar (from their menus' names and the bar's picture) and only asks to remove repeats within the same bar. The footer is still the site's one footer unless it looks different.
   - **A menu picture that shows no open menu** (just the bar and the page under it: the menu didn't open when it was captured) is no use: remove it and say so in `"why"` ("the Watch menu did not open"). If it is the first copy, keep the next page's copy that does show the menu open — it takes the first one's place on the first page, in its spot in the bar — and remove the copies after it.
   - **The navigation bar and the footer**: keep a later copy only when it really looks different, and say how in `"differs"` ("dark bar with a row of service icons under it", "Support's own footer with product support links"). A missing country banner, a white instead of grey background or extra blank space is not a difference. The check compares the pictures itself and refuses a copy that looks the same, whatever `"differs"` says.
 - **A verdict**: what you see, in a short sentence of its own for each section ("Three testimonial cards with photos and company logos") — never one sentence pasted onto several sections.
@@ -98,7 +99,21 @@ Start **one fresh agent** for this pass: it opens the picture named in each item
 
 `keep` needs a reason; `fixed` needs the change made in `pages` or `sections` too — the check lists again any item said fixed that is unchanged. Then run the check again.
 
-It refuses to apply while anything is missing — no `app` entry, a category not in the list, a tagline that is not one short line, a page or section with no entry, a type that is not in the list, a verdict of fewer than four words, the same verdict on three or more sections, a header, menu or footer kept again on a later page (a menu ever; a header or footer without `"differs"`, or one whose picture looks the same), a first page's header, menu or footer removed while a later copy is kept, another address's own header or footer (one that looks different) removed without `"why"`, an item on the look-again list not decided — and lists each one. It also saves the site's address (from its landing page) when the app has none. Fix them in `corrections.json` and run it again. When it prints **`review check: no problems left`**, the names are in the library and the review is done. Finish only then.
+## 6c. Doubts — when a rule seems wrong for this site
+
+The check's rules decide. But when one of them seems wrong for this site — two menus with the same name that show different links, a "repeat" that is really another part's own top bar — do what the check says **and** write your doubt, so the admin sees it in Agent Upload:
+
+```json
+"doubts": [
+  { "about": "section 5-4", "doubt": "This Resources menu shows customer stories and webinars, not the Home one's blog and glossary links" }
+]
+```
+
+`about` names what it is about (a section or page key); `doubt` says what seems wrong and why, from the pictures (6 words or more). Write one only for a real doubt — none is fine.
+
+It refuses to apply while anything is missing — no `app` entry, a category not in the list, a tagline that is not one short line, a page or section with no entry, a type that is not in the list, a verdict of fewer than four words, the same verdict on three or more sections, a header, menu or footer kept again on a later page (a menu ever; a header or footer without `"differs"`, or one whose picture looks the same), a first page's header, menu or footer removed while a later copy is kept, another address's own header or footer (one that looks different) removed without `"why"`, a top bar or menu removed and kept nowhere else without `"why"`, a kept piece whose picture is blank, a doubt without `"about"` or a 6-word `"doubt"`, an item on the look-again list not decided — and lists each one. It also saves the site's address (from its landing page) when the app has none. Fix them in `corrections.json` and run it again. When it prints **`review check: no problems left`**, the names are in the library and the review is done. Finish only then.
+
+After the review, Agent Upload checks the result in the library, as a person would: no blank piece, every kept top bar and menu there and on its own bar's first page. If something is wrong, it starts this review once more, with the problems listed in its request — fix each one in `corrections.json` and run the check again.
 
 ## 7. Report
 

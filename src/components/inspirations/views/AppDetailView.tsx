@@ -408,7 +408,7 @@ function FlowTreePill({
 }
 
 /** A link to the same app on one of its platforms, for the masthead's Platform line. */
-type PlatformLink = { platform: Platform; href: string; current: boolean; preview: Screen[] };
+type PlatformLink = { platform: Platform; href: string; current: boolean; preview: Screen[]; counts?: string };
 
 /**
  * /inspirations/app/[slug] — one product, one platform at a time. An app on more than one
@@ -458,6 +458,15 @@ export function AppDetailView({ app, screens, flows, patterns }: { app: App; scr
     const query = sp.toString();
     // Its hover preview: that platform's card pictures, else its first screens.
     const theirs = screens.filter((s) => s.platform === p);
+    // A site is whole pages and their sections: its preview shows pages, and it counts both ("5 pages · 52
+    // sections"), as a site is counted everywhere else — not "screens".
+    if (p === 'site') {
+      const pages = theirs.filter((s) => s.site?.kind !== 'section');
+      const sections = theirs.length - pages.length;
+      const many = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
+      const counts = [pages.length > 0 && many(pages.length, 'page'), sections > 0 && many(sections, 'section')].filter(Boolean).join(' · ');
+      return { platform: p, current: p === platform, href: query ? `${pathname}?${query}` : pathname, preview: pages.slice(0, 4), counts };
+    }
     const picked = (app.cardScreens ?? []).map((id) => theirs.find((s) => s.id === id)).filter((s): s is Screen => Boolean(s));
     return { platform: p, current: p === platform, href: query ? `${pathname}?${query}` : pathname, preview: (picked.length ? picked : theirs).slice(0, 4) };
   });
@@ -961,7 +970,7 @@ function AppDetailBody({
                       {link.current ? (
                         <span className="ins-fact-platform is-current" aria-current="page">{PLATFORM_LABEL[link.platform] ?? link.platform}</span>
                       ) : (
-                        <PlatformPeek app={app} platform={link.platform} label={PLATFORM_LABEL[link.platform] ?? link.platform} href={link.href} screens={link.preview}>
+                        <PlatformPeek app={app} platform={link.platform} label={PLATFORM_LABEL[link.platform] ?? link.platform} href={link.href} screens={link.preview} counts={link.counts}>
                           {PLATFORM_LABEL[link.platform] ?? link.platform}
                         </PlatformPeek>
                       )}

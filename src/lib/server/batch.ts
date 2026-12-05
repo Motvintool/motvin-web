@@ -7,6 +7,7 @@ import { clearReviewFolder, inspirationsDataDir, reviewFolder, reviewState } fro
 import { tagUntaggedFlows } from '@/lib/server/flowKinds';
 import { fillScreenGaps } from '@/lib/server/screenGaps';
 import { readSiteText } from '@/lib/server/siteText';
+import { checkSiteResult } from '@/lib/server/siteResultCheck';
 import { buildSiteReviewPack, importSiteCapture, isSiteCapture } from '@/lib/server/siteImport';
 
 /**
@@ -52,6 +53,7 @@ export type BatchStage =
   | 'choose' // waiting for the admin's clean-up choice in the Motvin agent
   | 'review-queued'
   | 'reviewing'
+  | 'checking' // a site's result checked against what its review kept (siteResultCheck)
   | 'review-ready' // manual review: the "Ask agent to review" button
   | 'done'
   | 'skipped'
@@ -93,6 +95,14 @@ export type BatchItem = {
   countedAt?: number | null;
   /** An app already in the library, reviewed again (the AI review button): no upload, straight to the review. */
   again?: boolean;
+  /** A site's result checks so far: one that finds problems sends it back to the review once, then to the admin. */
+  resultTries?: number;
+  /** Set once a site's result has been checked and found right (or left for the admin). */
+  resultChecked?: boolean;
+  /** What the result check found wrong, for the review that fixes it and for the admin. */
+  resultProblems?: string[];
+  /** Where Claude thought a rule did not fit this site: shown in Agent Upload, never acted on by itself. */
+  doubts?: { about: string; doubt: string }[];
 };
 
 export type Batch = {
@@ -462,6 +472,7 @@ async function tick() {
       }
       for (const item of batch.items) changed = followUpload(batch, item) || changed;
       for (const item of batch.items) changed = followReview(batch, item) || changed;
+      for (const item of batch.items) changed = (await followCheck(batch, item)) || changed;
       if (batch.state === 'running') {
         for (let started = 0; started < 4 && startNextUpload(batch); started++) changed = true;
         // Up to the setting's number of reviews side by side.
@@ -492,7 +503,7 @@ function summaryLine(batch: Batch): string {
 
 /** One upload at a time — and never while the admin's own upload is running. */
 /** Apps under way, from their upload to the end of their review. */
-const ACTIVE: BatchStage[] = ['uploading', 'choose', 'review-queued', 'reviewing'];
+const ACTIVE: BatchStage[] = ['uploading', 'choose', 'review-queued', 'reviewing', 'checking'];
 const appsAtOnce = (batch: Batch) => batch.settings.appsAtOnce ?? 1;
 
 function startNextUpload(batch: Batch): boolean {
@@ -753,6 +764,10 @@ function startNextReview(batch: Batch): boolean {
     'Open every page and section picture in the review package before deciding it. If you start agents, start them all in one single message and wait until every one has returned; never end your reply while any agent is still working.',
     'When the check lists "look again" items, start one fresh agent for them (step 6b): it opens each listed picture, decides keep or fixed with a reason, and writes "lookAgain" in corrections.json.',
     `Write any helper script or scratch file in the review folder ${reviewFolder(item.appId, platform, item.version)}, never in motvin-web or motvin-backend themselves.`,
+    ...(item.resultProblems?.length
+      ? [`This is a second review: after the first, the result check found these problems in the library — fix each one in corrections.json (keep a lost menu or top bar, remove a blank piece, say why if it really is no use), then run apply-site-review again: ${item.resultProblems.map((p, i) => `(${i + 1}) ${p}`).join(' ')}.`]
+      : []),
+    'If a rule of the check seems wrong for this site, do as the check says and write it in "doubts" (see the review steps): the admin will see it.',
     'Finish only when apply-site-review says "review check: no problems left".',
   ].join(' ') : [
     `Follow motvin-web/docs/review-motvin.md to review ${item.appId} ${platform} ${item.version}.`,
@@ -876,6 +891,61 @@ function followReview(batch: Batch, item: BatchItem): boolean {
 }
 
 function finishReview(batch: Batch, item: BatchItem): boolean {
+  const { platform } = batch.settings;
+  // A site is checked as a person would check it before it counts as done (followCheck).
+  if (platform === 'site' && item.appId && item.version && !item.resultChecked) {
+    item.stage = 'checking';
+    item.note = 'Checking the result';
+    return true;
+  }
+  return completeReview(batch, item);
+}
+
+/**
+ * A reviewed site, checked against what its review kept: no blank piece, every kept menu and top bar in the library and
+ * on its own page. Problems send it back to the review once, with them listed for Claude; still wrong after that, it is
+ * left for the admin with them written out — never counted done with a fault in it. Claude's doubts are kept on the
+ * item for the admin either way.
+ */
+async function followCheck(batch: Batch, item: BatchItem): Promise<boolean> {
+  if (item.stage !== 'checking' || !item.appId || !item.version) return false;
+  const { platform } = batch.settings;
+  const { problems, doubts } = await checkSiteResult(item.appId, item.version).catch(() => ({ problems: [] as string[], doubts: [] }));
+  if (doubts.length) item.doubts = doubts;
+  if (!problems.length) {
+    item.resultChecked = true;
+    item.resultProblems = [];
+    logLine(`${item.title}: result check clean`);
+    return completeReview(batch, item);
+  }
+  item.resultProblems = problems;
+  logLine(`${item.title}: result check found ${problems.length} problem(s): ${problems.join('; ')}`);
+  if ((item.resultTries ?? 0) < 1) {
+    item.resultTries = (item.resultTries ?? 0) + 1;
+    // Reviewed again: its last review is set aside (and marked under way, so the library's own "reviewed" mark is not
+    // taken for this review being done before it starts).
+    const folder = reviewFolder(item.appId, platform, item.version);
+    try {
+      if (existsSync(join(folder, 'reviewed.json'))) writeFileSync(join(folder, 'reviewed-before.json'), readFileSync(join(folder, 'reviewed.json')));
+      rmSync(join(folder, 'reviewed.json'), { force: true });
+      writeFileSync(join(folder, 'reviewing.json'), `${JSON.stringify({ since: new Date().toISOString(), why: 'result check' })}\n`);
+    } catch {
+      // The folder is gone: the review starts it again.
+    }
+    item.again = true;
+    item.stage = 'review-queued';
+    item.note = `The result check found ${problems.length} problem${problems.length === 1 ? '' : 's'} — reviewing again to fix ${problems.length === 1 ? 'it' : 'them'}`;
+    return true;
+  }
+  item.resultChecked = true;
+  item.stage = 'needs-you';
+  item.note = `Result check: ${problems[0]}${problems.length > 1 ? ` (and ${problems.length - 1} more)` : ''}`;
+  item.finishedAt = new Date().toISOString();
+  if (batch.settings.notify !== 'off') notify(item.result?.appName ?? item.title, `Needs you — the result check found ${problems.length} problem${problems.length === 1 ? '' : 's'}`);
+  return true;
+}
+
+function completeReview(batch: Batch, item: BatchItem): boolean {
   const { platform } = batch.settings;
   if (batch.settings.afterReview === 'cleanup' && item.appId && item.version) clearReviewFolder(item.appId, platform, item.version);
   item.stage = 'done';
