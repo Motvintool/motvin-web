@@ -84,6 +84,29 @@ describe('the site inspector\'s fix tool', () => {
     expect(run('restore', '2-1', '2', 'the blog has its own top bar')).toContain('restored 2-1');
   });
 
+  it('restores a footer that looks different, and refuses the same footer with a strip above it', async () => {
+    // Klarna: Careers has its own footer (other columns); Contact's is Home's without the legal strip on top.
+    const sharp = (await import('sharp')).default;
+    const bars = (rows: number[], top = 0) => sharp({ create: { width: 600, height: 300 + top, channels: 3, background: '#ffffff' } })
+      .composite(rows.map((y) => ({ input: { create: { width: 400, height: 16, channels: 3, background: '#111111' } }, left: (y * 37) % 160, top: top + y })))
+      .webp();
+    const home = [20, 60, 100, 140, 180, 220, 260];
+    libPiece('Home', '1-9', { sectionType: 'footer', heading: '', parentPage: 'pages/1' });
+    await bars(home, 120).toFile(join(lib, 'sections', 'Home', '1-9.webp'));
+    await bars([30, 90, 150, 240]).toFile(join(rec, 'sections', 'other-foot.webp'));
+    await bars(home).toFile(join(rec, 'sections', 'same-foot.webp'));
+    const recorded = JSON.parse(readFileSync(join(rec, 'site.json'), 'utf-8'));
+    recorded.pages.push({ url: 'https://acme.com/careers', pageType: 'careers', file: 'pages/3.webp', sections: [{ k: 1, sectionType: 'footer', heading: '', file: 'sections/other-foot.webp' }] });
+    recorded.pages.push({ url: 'https://acme.com/contact', pageType: 'contact', file: 'pages/4.webp', sections: [{ k: 1, sectionType: 'footer', heading: '', file: 'sections/same-foot.webp' }] });
+    writeFileSync(join(rec, 'site.json'), JSON.stringify(recorded));
+    for (const [n, name] of [[3, 'Careers'], [4, 'Contact']] as const) {
+      mkdirSync(join(lib, 'pages', name), { recursive: true });
+      writeFileSync(join(lib, 'pages', name, `${n}.json`), JSON.stringify({ name, kind: 'page', pageType: name.toLowerCase() }));
+    }
+    expect(run('restore', '4-1', '4', 'the contact page lost its footer')).toContain('refused: 4-1 is the same footer');
+    expect(run('restore', '3-1', '3', 'careers has its own footer columns')).toContain('restored 3-1');
+  });
+
   it('measures and compares pieces, so a problem is proved before it is fixed', async () => {
     const sharp = (await import('sharp')).default;
     const white = () => sharp({ create: { width: 600, height: 60, channels: 3, background: '#ffffff' } });

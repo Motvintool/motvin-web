@@ -106,15 +106,14 @@ const sameBar = (a, b) => {
   if (!x.size || !y.size) return true;
   return [...x].filter((m) => y.has(m)).length / new Set([...x, ...y]).size >= 0.5;
 };
+// Two top bars or footers under this share (alike, below) are different ones; a true repeat scores about 90% and up.
+const DIFFERENT_BELOW = 60;
 // The copy of a shared piece the library already keeps for page n's top bar (or, a footer, anywhere), else null.
-function keptCopy(type, heading, n) {
-  if (!SHARED.has(type)) return null;
-  for (const p of libraryPieces().values()) {
-    if (p.meta.sectionType !== type || !same(p.meta.heading, heading)) continue;
-    if (type === 'footer' || sameBar(pageOf(p.meta), n)) return p;
-  }
-  return null;
+function keptCopies(type, heading, n) {
+  if (!SHARED.has(type)) return [];
+  return [...libraryPieces().values()].filter((p) => p.meta.sectionType === type && same(p.meta.heading, heading) && (type === 'footer' || sameBar(pageOf(p.meta), n)));
 }
+const keptCopy = (type, heading, n) => keptCopies(type, heading, n)[0] ?? null;
 
 // The site as it was before the first change: Agent Upload's Undo puts it back.
 function backUp() {
@@ -133,6 +132,14 @@ function placeOn(n) {
   const dir = folder ? join(versionDir, 'sections', folder) : join(versionDir, 'sections');
   mkdirSync(dir, { recursive: true });
   return { key: `${n}-${Math.max(0, ...used, 0) + 1}`, dir, page: pages.get(n) };
+}
+// A recording piece's place on library page n, as the library stores it: top and height as shares of the page's
+// height. Null when it goes on another page or has no place (a menu).
+function placeOnPage(from, n) {
+  const H = Number(from.page.cssHeight) || (Number(from.page.height) / (Number(from.page.scale) || 2));
+  if (from.n !== n || !H || !Number.isFinite(from.s.top) || !Number.isFinite(from.s.height)) return { top: null, height: null };
+  const share = (v) => Math.round((v / H) * 10000) / 10000;
+  return { top: share(from.s.top), height: share(from.s.height) };
 }
 // After the page's own menus (a menu goes with the bar's menus), else in its own place.
 function orderOn(n, type, wanted) {
@@ -169,7 +176,8 @@ async function drawnShare(file) {
 // How alike two pictures look, 0–100%, by what is drawn on them (text, logos, buttons), not their background: two top
 // bars with the same logo but other links are only partly alike. A drawn pixel of one counts as matched when the
 // other has one at the same place or next to it; scored over the shorter picture's height.
-async function alike(a, b) {
+// fromBottom: the two lined up by their bottom edges (a footer with a legal strip above it on one page only).
+async function alike(a, b, fromBottom = false) {
   const W = 480;
   const mask = async (file) => {
     const { data, info } = await sharp(file).resize({ width: W }).greyscale().raw().toBuffer({ resolveWithObject: true });
@@ -183,18 +191,19 @@ async function alike(a, b) {
   };
   const [x, y] = await Promise.all([mask(a), mask(b)]);
   const h = Math.min(x.h, y.h);
-  const near = (m, i) => {
+  const ox = fromBottom ? (x.h - h) * W : 0; const oy = fromBottom ? (y.h - h) * W : 0;
+  const near = (m, o, i) => {
     const r = Math.floor(i / W); const c = i % W;
     for (let dr = -1; dr <= 1; dr += 1) for (let dc = -1; dc <= 1; dc += 1) {
       const rr = r + dr; const cc = c + dc;
-      if (rr >= 0 && rr < h && cc >= 0 && cc < W && m[rr * W + cc]) return true;
+      if (rr >= 0 && rr < h && cc >= 0 && cc < W && m[o + rr * W + cc]) return true;
     }
     return false;
   };
   let inkX = 0; let inkY = 0; let matched = 0;
   for (let i = 0; i < h * W; i += 1) {
-    if (x.m[i]) { inkX += 1; if (near(y.m, i)) matched += 1; }
-    if (y.m[i]) { inkY += 1; if (near(x.m, i)) matched += 1; }
+    if (x.m[ox + i]) { inkX += 1; if (near(y.m, oy, i)) matched += 1; }
+    if (y.m[oy + i]) { inkY += 1; if (near(x.m, ox, i)) matched += 1; }
   }
   if (!inkX && !inkY) return 100;
   const heightShare = h / Math.max(x.h, y.h);
@@ -217,7 +226,8 @@ if (command === 'measure') {
 if (command === 'compare') {
   const [a, b] = args;
   const x = pictureOf(a); const y = pictureOf(b);
-  const score = await alike(x.file, y.file);
+  // Lined up by the top and by the bottom: the better of the two (a footer with a legal strip above it on one page).
+  const score = Math.max(await alike(x.file, y.file), await alike(x.file, y.file, true));
   console.log(`${x.label} and ${y.label}: ${score}% alike${score >= 90 ? ' — look the same' : score >= 70 ? ' — similar' : ' — different'}`);
   // Two top bars can look alike yet be different bars (other links between the same logo and button): their menus tell.
   const pageOfRef = (ref) => (String(ref).startsWith('rec:') ? Number(String(ref).slice(4).split('-')[0]) : pageOf(libraryPieces().get(String(ref))?.meta ?? {}));
@@ -268,7 +278,18 @@ if (command === 'restore') {
   const from = recordingPiece(recKey);
   if (!from) fail(`the recording has no piece ${recKey} (see list)`);
   const n = Number(onPage);
-  const kept = keptCopy(from.s.sectionType, from.s.heading, from.n);
+  let kept = keptCopy(from.s.sectionType, from.s.heading, from.n);
+  // A top bar or footer that looks different from every kept one is this part of the site's own (Klarna's Careers
+  // footer: 54% alike at best) — not a repeat, even when the menu names say "same bar". Menus stay kept once.
+  if (kept && from.s.sectionType !== 'nav-menu') {
+    const file = join(recording, from.s.file);
+    kept = null;
+    // A picture that can't be read can't be told apart: it counts as a repeat.
+    const score = async (b) => { try { return Math.max(await alike(file, b), await alike(file, b, true)); } catch { return 100; } };
+    for (const p of keptCopies(from.s.sectionType, from.s.heading, from.n)) {
+      if (!existsSync(p.webp) || (await score(p.webp)) >= DIFFERENT_BELOW) { kept = p; break; }
+    }
+  }
   if (kept) fail(`${recKey} is the same ${from.s.sectionType}${from.s.heading ? ` "${from.s.heading}"` : ''} the library keeps as ${kept.key} on page ${pageOf(kept.meta)} — a site's top bar, menus and footer are kept once per top bar, so another copy would be a repeat`);
   const lib = [...libraryPieces().values()];
   // A copy: the same top bar, menu or footer, or a piece with the same heading, on that page. Two logo strips or two
@@ -290,8 +311,9 @@ if (command === 'restore') {
     pageType: place.page.meta.pageType,
     ...(place.page.meta.customName ? { customName: place.page.meta.customName } : {}),
     parentPage: `pages/${n}`,
-    top: null,
-    height: null,
+    // Where it sits on its page (a share of the page's height), so clicking it in Full Page scrolls there — known
+    // only on its own page; a menu has none.
+    ...placeOnPage(from, n),
     heading: from.s.heading ?? '',
     capturedAt: version,
     order: orderOn(n, from.s.sectionType, 1000 + n * 100 + from.k),
