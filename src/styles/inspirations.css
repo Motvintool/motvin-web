@@ -1392,6 +1392,32 @@ html:has(.ins-explore-view) {
   object-position: top center;
 }
 
+/* Sections and navigation: the full picture at the card's width, its own
+   height — nothing cropped. The card hugs the picture showing: the others
+   sit over it out of flow instead of setting the height. */
+.ins-explore-cursor-logo.is-screen.is-web.is-hug {
+  aspect-ratio: auto;
+  height: auto;
+  /* No taller than the old 16:10 card (240 × 10/16); a taller section shows its top. */
+  max-height: 150px;
+  object-fit: cover;
+}
+/* Every web picture card (pages, sections, navigation, screens) has gentler
+   corners: with the full 24px curve a thin strip reads as a pill. */
+.ins-explore-cursor-preview.is-screen.is-web {
+  border-radius: 12px;
+}
+.ins-explore-cursor-logo.is-screen.is-web {
+  border-radius: 4px;
+}
+.ins-explore-cursor-preview.is-hug .ins-explore-cursor-stack {
+  position: relative;
+}
+.ins-explore-cursor-preview.is-hug .ins-explore-cursor-slide:not(.is-active) {
+  position: absolute;
+  inset: 0 0 auto 0;
+}
+
 .ins-explore-cursor-title {
   margin: 0;
   font-family: var(--font-outfit), sans-serif;

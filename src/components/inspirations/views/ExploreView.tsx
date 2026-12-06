@@ -197,6 +197,9 @@ function HoverPreview({
   // Logos (Categories, Sites) keep their name.
   const isScreens = ['Screens', 'Flows', 'UI Elements', SITE_GROUP.pages, SITE_GROUP.sections, SITE_GROUP.navigation].includes(category.title);
 
+  // Sections and navigation are strips of a page, any height: fill the card's width at their own height, the card hugging them.
+  const isHug = isWeb && (category.title === SITE_GROUP.sections || category.title === SITE_GROUP.navigation);
+
   const key = previewKey(category, platforms);
   const { data } = useAsync(() => loadPreview(category, platforms), `preview-${key}`);
 
@@ -231,7 +234,7 @@ function HoverPreview({
 
   return createPortal(
     <div 
-      className={`ins-explore-cursor-preview ${isScreens ? 'is-screen' : ''} ${isWeb ? 'is-web' : ''}`}
+      className={`ins-explore-cursor-preview ${isScreens ? 'is-screen' : ''} ${isWeb ? 'is-web' : ''} ${isHug ? 'is-hug' : ''}`}
       style={{ position: 'fixed', top, left }}
     >
       {/* Every item stays mounted, stacked in one cell, and the cycle only
@@ -244,7 +247,7 @@ function HoverPreview({
               <img
                 src={inspirationsApi.mediaUrl(item.url) ?? item.url}
                 alt=""
-                className={`ins-explore-cursor-logo is-screen ${isWeb ? 'is-web' : ''}`}
+                className={`ins-explore-cursor-logo is-screen ${isWeb ? 'is-web' : ''} ${isHug ? 'is-hug' : ''}`}
               />
             ) : item.app ? (
               <AppLogo app={item.app} size={84} className="ins-explore-cursor-logo" />
