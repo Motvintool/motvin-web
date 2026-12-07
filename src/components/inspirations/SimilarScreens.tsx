@@ -15,6 +15,19 @@ import { useScreenContextMenu } from './useScreenContextMenu';
 /** The section a screen's similar screens come from: Webs (web apps and websites) or iOS. */
 const sectionOf = (screen: Screen): Screen['platform'][] => (isDesktopPlatform(screen.platform) ? ['webapp', 'site'] : ['ios']);
 
+/** A phone-width window (the grid's own 640px step): the web pages' masonry goes to 2 columns. */
+function useNarrow() {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 640px)');
+    const on = () => setNarrow(mq.matches);
+    on();
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return narrow;
+}
+
 /** How many the grid holds: a 3 × 3 grid of wide web pages, 5 × 3 of phones, this screen in the middle. */
 const cellsOf = (screen: Screen) => (isDesktopPlatform(screen.platform) ? 9 : 15);
 
@@ -197,8 +210,45 @@ export function SimilarScreens({
   useEffect(() => {
     onSummary?.({ title });
   }, [onSummary, title]);
+  // Web pages differ wildly in height: laid out Pinterest-style, each in the shortest column so far, so a short
+  // page leaves no hole beside a long one. 3 columns, 2 on a phone (as the grid's own CSS).
+  const narrow = useNarrow();
+  const masonry = web && !waiting;
+  const columns: Array<Array<{ screen: Screen; isCurrent: boolean; i: number }>> = [];
+  if (masonry) {
+    const count = narrow ? 2 : 3;
+    const heights = Array.from({ length: count }, () => 0);
+    for (let c = 0; c < count; c++) columns.push([]);
+    grid.forEach((cell, i) => {
+      const c = heights.indexOf(Math.min(...heights));
+      columns[c].push({ ...cell, i });
+      heights[c] += (cell.screen.height || 1000) / (cell.screen.width || 1440) + 0.05;
+    });
+  }
+  const cell = ({ screen, isCurrent }: { screen: Screen; isCurrent: boolean }, i: number) => (
+    <SimilarCell
+      key={screen.id}
+      screen={screen}
+      app={apps.get(screen.appId)}
+      isCurrent={isCurrent}
+      step={Math.abs(i - middle)}
+      label={isCurrent ? `Back to this ${site ? site.kind : 'screen'}` : `Open ${apps.get(screen.appId)?.name ?? 'this app'}'s ${typeLabel}${site ? '' : ' screen'}`}
+      onOpen={() => (isCurrent ? onBack() : onPick(screen))}
+      selected={selectedIds.has(screen.id)}
+      onToggleSelect={() => toggleSelection(screen.id)}
+    />
+  );
   return (
     <div className={`ins-similar ${web ? 'is-web' : ''}`} role="region" aria-label={title}>
+      {masonry ? (
+        <div className="ins-similar-grid is-masonry" role="list">
+          {columns.map((col, c) => (
+            <div key={c} className="ins-similar-col">
+              {col.map((x) => cell(x, x.i))}
+            </div>
+          ))}
+        </div>
+      ) : (
       <div className="ins-similar-grid" role="list">
         {/* While the others load, their places hold soft blanks round this screen, so the grid doesn't jump. */}
         {waiting && blanks(Math.floor(cells / 2), 'before')}
@@ -217,6 +267,7 @@ export function SimilarScreens({
         ))}
         {waiting && blanks(cells - 1 - Math.floor(cells / 2), 'after')}
       </div>
+      )}
       {selectedScreens.length > 0 && (
         <FloatCollectionBar
           screens={selectedScreens}

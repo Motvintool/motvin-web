@@ -2014,6 +2014,12 @@ body.ins-toolbar-was-docked:not(.ins-toolbar-docked) .ins-header-content > :not(
 .ins-fpill-chip:active { scale: 0.96; }
 .ins-fpill-chip:focus-visible { outline: 2px solid var(--ins-text); outline-offset: 2px; }
 .ins-fpill-chip-icon { flex: none; color: var(--ins-muted); }
+/* On a phone the toolbar pills are 38px (see the 759px block): the joined pill matches them. */
+@media (max-width: 759px) {
+  .ins-fpill-joined { height: 38px; }
+  .ins-fpill-joined > .ins-fpill { height: 36px; }
+  .ins-fpill-chip { height: 30px; font-size: 15px; }
+}
 /* "Switch to Sites": the black tooltip, under the chip, on hover or keyboard focus. */
 .ins-flow-tip.ins-flow-tip--below { top: calc(100% + 10px); bottom: auto; transform: translate(-50%, -4px); }
 .ins-flow-tip.ins-flow-tip--below::before { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: #111; }
@@ -18748,7 +18754,15 @@ html.ins-bat-on .ins-search-bat { display: block; }
 }
 /* The pills' pale grey outline vanishes on frosted glass over dark screens; a see-through dark one reads the
    same on white and stays visible over anything. Hover and applied keep their own, darker outlines. */
-:is(.ins-ftoolbar, .ins-tabbar-row).is-docked :is(.ins-fpill, .ins-fsort):not(.is-applied):not(:hover) {
+:is(.ins-ftoolbar, .ins-tabbar-row).is-docked :is(.ins-fpill, .ins-fsort):not(.is-applied):not(:hover):not(.ins-fpill-joined > *) {
+  border-color: rgba(11, 12, 14, 0.1);
+}
+/* Explore joined with the Web Apps / Sites chip: one outline, the wrapper's — the Explore pill inside it gets none
+   (else a second ring sits inside the first). Docked, the wrapper turns see-through like the other pills. */
+:is(.ins-ftoolbar, .ins-tabbar-row).is-docked .ins-fpill-joined {
+  background: transparent;
+}
+:is(.ins-ftoolbar, .ins-tabbar-row).is-docked .ins-fpill-joined:not(:hover) {
   border-color: rgba(11, 12, 14, 0.1);
 }
 
@@ -20497,7 +20511,11 @@ div.ins-version { cursor: default; flex-wrap: wrap; }
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06);
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.ins-similar.is-web .ins-similar-shot { border-radius: 1.67% / 2.7%; }
+/* A web page: one even 16px corner whatever its height (a share of a tall page's height made long, uneven ones). */
+.ins-similar.is-web .ins-similar-shot { border-radius: 16px; }
+/* Web pages, Pinterest-style: columns, each page under the one above it — no holes beside a short page. */
+.ins-similar-grid.is-masonry { display: flex; align-items: flex-start; }
+.ins-similar-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 .ins-similar-shot .ins-shot-img,
 .ins-similar-shot .ins-shot-missing { display: block; width: 100%; height: auto; border: 0; border-radius: 0; }
 /* Hover lifts it a touch, no shadow. */
@@ -20513,7 +20531,7 @@ div.ins-version { cursor: default; flex-wrap: wrap; }
 @keyframes insSimilarCurrentIn { from { opacity: 0.4; transform: scale(1.6); } }
 /* While the other apps' screens load: soft blanks in their places (a phone's shape, or a web page's), pulsing. */
 .ins-similar-blank { display: block; aspect-ratio: 1179 / 2556; border-radius: 12.41% / 5.65%; background: #f3f3f2; animation: insSimilarBlank 1.2s ease-in-out infinite alternate; }
-.ins-similar.is-web .ins-similar-blank { aspect-ratio: 16 / 10; border-radius: 1.67% / 2.7%; }
+.ins-similar.is-web .ins-similar-blank { aspect-ratio: 16 / 10; border-radius: 16px; }
 @keyframes insSimilarBlank { to { opacity: 0.5; } }
 @media (max-width: 640px) {
   .ins-similar-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px 10px; }
@@ -22236,6 +22254,10 @@ body:has(aside.ins-guide) .ins-assist-switch {
   border-radius: 12px;
   border: 1px solid var(--ins-border);
   background: #fff;
+  /* A white page on the white sheet needs an edge (the border above is reset by the base styles): a faint ring
+     drawn just inside, so the scrolling frame can't clip it and it follows the corners. */
+  outline: 1px solid rgba(11, 12, 14, 0.1);
+  outline-offset: -1px;
 }
 /* Details: the page's sections, each a small picture and its name; a click shows it in the page. */
 /* One card per section, the panel's own card style (.ins-details-group); its name is the card's title. */
@@ -22311,6 +22333,9 @@ body:has(aside.ins-guide) .ins-assist-switch {
   max-height: 94%;
   object-fit: contain;
   border-radius: 8px;
+  /* A white section on the white sheet needs an edge: the same faint inside ring as the whole page's. */
+  outline: 1px solid rgba(11, 12, 14, 0.1);
+  outline-offset: -1px;
   /* The site turns transitions off on every image (theme switching); this one is the screen's own smooth lift. */
   transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
@@ -22404,6 +22429,9 @@ body:has(aside.ins-guide) .ins-assist-switch {
 /* A website page saved in parts (taller than WebP holds): the parts stacked into one picture, no seam between them. */
 .ins-page-parts { display: flex; flex-direction: column; overflow: hidden; }
 .ins-page-parts > img { display: block; width: 100%; flex: none; object-fit: fill; }
+/* Each part's height lands on a half pixel, which leaves a hairline seam between parts: each part tucks 1px under
+   the one above. */
+.ins-page-parts > img + img { margin-top: -1px; }
 
 /* Admin → Apps: tick apps for an AI review of several at once. */
 .ins-admin-pick { flex: none; width: 16px; height: 16px; margin: 0 2px 0 0; accent-color: #111; cursor: pointer; }
