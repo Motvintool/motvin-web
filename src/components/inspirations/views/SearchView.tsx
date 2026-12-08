@@ -21,11 +21,12 @@ import { SearchEmpty } from '../SearchEmpty';
 import { CloseIcon, SearchIcon } from '../Icons';
 import { PageHeading } from '../PageHeading';
 import { ScreenGrid } from '../ScreenGrid';
+import { intentParams, openingKind, platformOfScreenId } from '@/lib/inspirations/searchResults';
+import { LIST_AHEAD, LIST_STEP, showingLine } from '@/lib/inspirations/listing';
 import { ScreenGridSkeleton } from '../Skeletons';
 import { useApps } from '../useApps';
 import { useAsync } from '../useAsync';
 import { useMeta } from '../useMeta';
-import { useScreensByIds } from '../useScreensByIds';
 import { CheckboxFilterPill } from './AppDetailView';
 
 type ResultKind = 'apps' | 'screens' | 'ui-elements' | 'patterns' | 'flows';
@@ -46,6 +47,11 @@ const SCREEN_KINDS: ResultKind[] = ['screens', 'ui-elements', 'patterns'];
  * result type (with counts), the screen filters, and the app picker and screenshot-text search on the right.
  * Filters are applied by the server, so paging ("Load more") always brings filtered screens.
  */
+
+/** How many pattern screens show at first, and how many more each "Load more" brings (as the Screens tab). */
+const PATTERNS_STEP = LIST_STEP.screens;
+/** How many flow results show at first, and how many more each time the visitor scrolls near the end. */
+const FLOWS_STEP = LIST_STEP.flows;
 export function SearchView() {
   const params = useSearchParams();
   const router = useRouter();
@@ -85,7 +91,7 @@ export function SearchView() {
   const textQuery = params.get('text')?.trim() ?? '';
   const searchKey = `${query}:${textSearch ? 'text' : 'all'}:${textQuery ? 'wide' : 'page'}:${JSON.stringify(serverFilters)}`;
   const { data: first, loading } = useAsync(
-    () => inspirationsApi.search(query, textSearch ? 'text' : undefined, undefined, textQuery ? { limit: 200 } : undefined, serverFilters),
+    () => inspirationsApi.search(query, textSearch ? 'text' : undefined, undefined, textQuery ? { limit: 200 } : { limit: LIST_STEP.screens }, serverFilters),
     `search:${searchKey}`,
   );
 
@@ -110,7 +116,7 @@ export function SearchView() {
     if (!raw || loadingMore || !hasMoreScreens) return;
     setLoadingMore(true);
     try {
-      const next = await inspirationsApi.search(query, textSearch ? 'text' : undefined, undefined, { offset: raw.screens.length, limit: 50 }, serverFilters);
+      const next = await inspirationsApi.search(query, textSearch ? 'text' : undefined, undefined, { offset: raw.screens.length, limit: LIST_STEP.screens }, serverFilters);
       setPages((cur) => {
         const base = cur.key === searchKey ? cur : { key: searchKey, screens: [], highlights: {} };
         return { key: searchKey, screens: [...base.screens, ...next.screens], highlights: { ...base.highlights, ...next.textHighlights } };
@@ -127,9 +133,18 @@ export function SearchView() {
     () => (textQuery ? inspirationsApi.search(textQuery, 'text', undefined, { limit: 200 }, { platform: filters.platforms.join(',') }) : Promise.resolve(null)),
     `search-text:${textQuery}:${filters.platforms.join(',')}`,
   );
+  // The words as text in this platform's screenshots, counted: an empty search offers them (as the search box does).
+  const { data: inTextCount } = useAsync(
+    () => (query && !textSearch ? inspirationsApi.search(query, 'text', undefined, { limit: 1 }, { platform: filters.platforms.join(',') }).then((r) => r.total).catch(() => 0) : Promise.resolve(0)),
+    `search-in-text:${query}:${filters.platforms.join(',')}`,
+  );
+  const inText = inTextCount ? { count: inTextCount, href: `${INSPIRATIONS_ROUTES.searchFor(query, 'text')}&platform=${filters.platforms.includes('ios') ? 'ios' : 'web'}` } : null;
   // Only once the text matches are in — until then the results stay as they are, rather than dropping to 0.
   const textIds = textQuery && textHits ? new Set(textHits.screens.map((s) => s.id)) : null;
-  const data = raw && textIds ? { ...raw, screens: raw.screens.filter((s) => textIds.has(s.id)), textHighlights: textHits?.textHighlights } : raw;
+  // Until the words' meaning is in the filters (the `literal` step below), the first answer is only a stepping stone:
+  // its numbers are not this page's ("dark" read loosely is 7,519 screens, then 140), so the page waits, as loading.
+  const settled = literal || textSearch;
+  const data = !settled ? null : raw && textIds ? { ...raw, screens: raw.screens.filter((s) => textIds.has(s.id)), textHighlights: textHits?.textHighlights } : raw;
 
   // Every app in the results (before the app filter, so ticked apps stay in the list), for the app picker.
   const { data: appPool } = useAsync(
@@ -149,26 +164,92 @@ export function SearchView() {
   const componentScreens = (data?.screens ?? []).filter((s) => s.elements.length > 0);
 
   // Flow results show as rows of their screens (same as the Flows page), so their screens are fetched in one go.
-  const shownFlows = data?.flows ?? [];
-  const { screens: flowScreens } = useScreensByIds(shownFlows.flatMap((f) => f.screenIds));
+  // Flow results come in a few at a time, as the visitor scrolls (FLOWS_STEP, then FLOWS_STEP more): every result's
+  // screens at once was ~1,500 requests and pictures for "onboarding", and froze a phone for over half a second.
+  // Each step fetches only its own flows' screens; a flow shows once its screens are in.
+  const allFlows = data?.flows ?? [];
+  const [flowsShown, setFlowsShown] = useState({ key: searchKey, count: FLOWS_STEP });
+  if (flowsShown.key !== searchKey) setFlowsShown({ key: searchKey, count: FLOWS_STEP });
+  const revealedFlows = allFlows.slice(0, flowsShown.count);
+  // A screen that couldn't be read is kept as null: tried, so its flow still shows (without it) and the next step comes.
+  const [flowScreens, setFlowScreens] = useState<{ key: string; map: Map<string, Screen | null> }>({ key: searchKey, map: new Map() });
+  const flowScreenMap = flowScreens.key === searchKey ? flowScreens.map : null;
+  const missingFlowIds = revealedFlows.flatMap((f) => f.screenIds).filter((id) => !flowScreenMap?.has(id));
+  const missingKey = missingFlowIds.join(',');
+  useEffect(() => {
+    if (!missingKey) return;
+    let cancelled = false;
+    const ids = missingKey.split(',');
+    inspirationsApi.getScreens(ids).catch(() => [] as Screen[]).then((list) => {
+      if (cancelled) return;
+      const found = new Map<string, Screen | null>(ids.map((id) => [id, null]));
+      for (const sc of list) found.set(sc.id, sc);
+      setFlowScreens((prev) => ({ key: searchKey, map: new Map([...(prev.key === searchKey ? prev.map : []), ...found]) }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [missingKey, searchKey]);
+  const shownFlows = revealedFlows.filter((f) => f.screenIds.every((id) => flowScreenMap?.has(id)));
+  const moreFlows = flowsShown.count < allFlows.length;
+  // Near the end of the flows shown, the next step is wanted (once the shown ones are in, so steps don't pile up).
+  const [flowsEnd, setFlowsEnd] = useState<HTMLDivElement | null>(null);
+  const flowsSettled = shownFlows.length === revealedFlows.length;
+  useEffect(() => {
+    if (!flowsEnd || !moreFlows || !flowsSettled) return;
+    const near = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setFlowsShown((prev) => ({ ...prev, count: prev.count + FLOWS_STEP }));
+    }, { rootMargin: LIST_AHEAD });
+    near.observe(flowsEnd);
+    return () => near.disconnect();
+  }, [flowsEnd, moreFlows, flowsSettled, shownFlows.length]);
 
   // Pattern results show the screens those patterns were found on, narrowed by the pattern-category pill and by
   // the same filters as every other screen result (patterns themselves aren't tied to one app or platform).
   const patternFilter = (params.get('pattern') ?? '').split(',').filter(Boolean);
   const pickedPatterns = (data?.patterns ?? []).filter((p) => !patternFilter.length || patternFilter.includes(p.category));
-  // Every result pattern's screens are fetched, so the pill counts only the screens on the browsed platform: a
-  // category whose screens are all on another platform is not offered.
-  const allPatternScreenIds = Array.from(new Set((data?.patterns ?? []).flatMap((p) => p.screenIds)));
-  const patternScreenIds = Array.from(new Set(pickedPatterns.flatMap((p) => p.screenIds)));
-  const { screens: patternScreenMap, loading: patternScreensLoading } = useScreensByIds(allPatternScreenIds);
+  // The tab is counted by the backend (patternScreenTotal, with the same filters) and its category pill from the
+  // screens' ids (platformOfScreenId), so neither needs the screens themselves. Fetching every result pattern's
+  // screens up front was ~1,300 requests on each "onboarding" search, whichever tab was open; now they come only
+  // when the Patterns tab is shown (or is the only tab with results), or text in a screenshot has to be matched.
+  const onPlatform = (id: string) => { const platform = platformOfScreenId(id); return platform !== null && filters.platforms.includes(platform); };
+  const patternsOnly = Boolean(data) && !data!.apps.length && !screenTotalAll && !(first?.elementScreenTotal ?? 0);
+  const needPatternScreens = pickedKind === 'patterns' || patternsOnly || Boolean(textIds) || patternFilter.length > 0;
+  const patternScreenIds = Array.from(new Set(pickedPatterns.flatMap((p) => p.screenIds))).filter(onPlatform);
+  // Shown as the Screens tab is: PATTERNS_STEP at a time, "Load more" for the next (every pattern screen at once was
+  // 522 pictures for "onboarding"). Screens are fetched a step ahead of what's shown, so the next batch is ready —
+  // except with a category picked or text matched, where the count itself needs every one of them.
+  const patternKey = `${searchKey}:${patternFilter.join(',')}`;
+  const [patternsShown, setPatternsShown] = useState({ key: patternKey, count: PATTERNS_STEP });
+  if (patternsShown.key !== patternKey) setPatternsShown({ key: patternKey, count: PATTERNS_STEP });
+  const [patternFetch, setPatternFetch] = useState({ key: patternKey, limit: PATTERNS_STEP * 2 });
+  if (patternFetch.key !== patternKey) setPatternFetch({ key: patternKey, limit: PATTERNS_STEP * 2 });
+  const needsAllPatterns = Boolean(textIds) || patternFilter.length > 0;
+  const [patternStore, setPatternStore] = useState<{ key: string; map: Map<string, Screen | null> }>({ key: patternKey, map: new Map() });
+  const patternScreenMap = patternStore.key === patternKey ? patternStore.map : new Map<string, Screen | null>();
+  const wantedPatternIds = needPatternScreens ? (needsAllPatterns ? patternScreenIds : patternScreenIds.slice(0, patternFetch.limit)) : [];
+  const missingPatternKey = wantedPatternIds.filter((id) => !patternScreenMap.has(id)).join(',');
+  useEffect(() => {
+    if (!missingPatternKey) return;
+    let cancelled = false;
+    const ids = missingPatternKey.split(',');
+    inspirationsApi.getScreens(ids).catch(() => [] as Screen[]).then((list) => {
+      if (cancelled) return;
+      // A screen that couldn't be read is kept as null: tried, so the list moves on without it.
+      const found = new Map<string, Screen | null>(ids.map((id) => [id, null]));
+      for (const sc of list) found.set(sc.id, sc);
+      setPatternStore((prev) => ({ key: patternKey, map: new Map([...(prev.key === patternKey ? prev.map : []), ...found]) }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [missingPatternKey, patternKey]);
+  const patternScreensLoading = needPatternScreens && patternScreenIds.length > 0 && patternScreenMap.size === 0;
   const patternCategoryCounts = (() => {
     const counts = new Map<string, Set<string>>();
     for (const p of data?.patterns ?? []) {
       const ids = counts.get(p.category) ?? new Set<string>();
-      for (const id of p.screenIds) {
-        const screen = patternScreenMap.get(id);
-        if (screen && filters.platforms.includes(screen.platform)) ids.add(id);
-      }
+      for (const id of p.screenIds) if (onPlatform(id)) ids.add(id);
       counts.set(p.category, ids);
     }
     return Array.from(counts.entries())
@@ -176,6 +257,7 @@ export function SearchView() {
       .map(([category, ids]) => ({ value: category, label: category, count: ids.size }))
       .sort((a, b) => b.count - a.count);
   })();
+  // Shown (and, with a screen filter on, counted) from the fetched screens; else counted from the ids.
   const patternScreens = patternScreenIds
     .map((id) => patternScreenMap.get(id))
     .filter((s): s is Screen => Boolean(s))
@@ -183,6 +265,12 @@ export function SearchView() {
     .filter((s) => !elementFilter.length || s.elements.some((k) => elementFilter.includes(k)))
     .filter((s) => !appFilter.length || appFilter.includes(s.appId))
     .filter((s) => !textIds || textIds.has(s.id));
+  // The batch on show, and whether more come: filters can drop fetched screens, so when the batch falls short and
+  // more ids are left, the fetch reaches further on its own.
+  const shownPatternScreens = patternScreens.slice(0, patternsShown.count);
+  if (!missingPatternKey && !needsAllPatterns && needPatternScreens && patternScreens.length < patternsShown.count && patternFetch.limit < patternScreenIds.length) {
+    setPatternFetch((prev) => ({ ...prev, limit: prev.limit + PATTERNS_STEP * 2 }));
+  }
 
   // Each pill lists the values the results actually hold, with how many screens picking one would show (the
   // server counts each dimension with the other filters applied), most first. A new screen type appears here as
@@ -211,21 +299,18 @@ export function SearchView() {
     if (!data) return undefined;
     if (k === 'apps') return data.apps.length;
     if (k === 'screens') return textIds ? data.screens.length : screenTotalAll;
-    if (k === 'ui-elements') return componentScreens.length;
+    // Every result screen with elements (the backend counts them), not only those on the pages loaded so far.
+    if (k === 'ui-elements') return textIds ? componentScreens.length : (first?.elementScreenTotal ?? componentScreens.length);
     if (k === 'flows') return data.flows.length;
-    return patternScreens.length;
+    // A category picked, or text matched in the pictures: only the fetched screens can say; else the backend's count.
+    return textIds || patternFilter.length ? patternScreens.length : (first?.patternScreenTotal ?? patternScreens.length);
   };
 
   // With no type in the URL, open on the first type (in menu order) that has results.
   // A search that names a kind of screen (a type, state or style) is after screens, so it opens there.
   const asksForScreens = filters.screenTypes.length + filters.states.length + filters.styles.length > 0;
-  const kind: ResultKind =
-    pickedKind ??
-    (data
-      ? asksForScreens && countFor('screens')
-        ? 'screens'
-        : (KINDS.find(({ id }) => countFor(id))?.id ?? 'screens')
-      : 'screens');
+  // The opening tab's rule is shared with the search box's "Search" row (searchResults.ts), which shows its number.
+  const kind: ResultKind = pickedKind ?? (data ? openingKind(countFor, asksForScreens) : 'screens');
 
   // ── URL writes ───────────────────────────────────────────────────────────
   // Changing a filter keeps the type on view, even when it was only the default, so the page doesn't jump to
@@ -253,21 +338,8 @@ export function SearchView() {
 
   useEffect(() => {
     if (literal || textSearch || !first?.intent) return;
-    const { screenTypes, industries, styles, platforms } = first.intent;
-    const states = first.intent.states ?? [];
-    const sp = new URLSearchParams(params.toString());
-    const take = (key: string, values: string[]) => {
-      if (!values.length || sp.get(key)) return;
-      sp.set(key, values.join(','));
-    };
-    take('type', screenTypes);
-    take('industry', industries.filter((v) => (meta.taxonomy.industries as string[]).includes(v)));
-    take('style', styles);
-    // A word that is a screen type and a state too ("modal") is the type:
-    // asking for both at once would leave only the few screens that are both.
-    take('state', states.filter((state) => !screenTypes.includes(state as never)));
-    if (platforms.length === 1 && !sp.get('platform') && platforms[0] !== 'ios') sp.set('platform', platforms[0]);
-    sp.set('literal', '1');
+    // The words' meaning into the filters (searchResults.ts: the search box counts its rows with the same step).
+    const sp = intentParams(first.intent, meta.taxonomy.industries as string[], new URLSearchParams(params.toString()));
     router.replace(`${pathname}?${sp.toString()}`, { scroll: false });
   }, [first, literal, textSearch, params, pathname, router, meta.taxonomy.industries]);
 
@@ -380,7 +452,8 @@ export function SearchView() {
           </>
         }
       >
-        <KindPill kind={kind} counts={KINDS.map((k) => ({ ...k, count: countFor(k.id) }))} onPick={setKind} />
+        {/* A kind with no results is left out (the one on view stays): a choice that opens an empty page is never offered. */}
+        <KindPill kind={kind} counts={KINDS.map((k) => ({ ...k, count: countFor(k.id) })).filter((k) => k.count !== 0 || k.id === kind)} onPick={setKind} />
         {filterSections.length > 0 && <FiltersPill sections={filterSections} onClearAll={clearDimensionFilters} total={shownTotal} unit={unit} openSignal={openFilters} />}
         <AppliedFilterPills sections={filterSections} max={APPLIED_PILLS_MAX} onMore={() => setOpenFilters((n) => n + 1)} />
         {kind === 'patterns' && patternCategoryCounts.length > 0 && (
@@ -417,7 +490,7 @@ export function SearchView() {
         </div>
       ) : (first?.total ?? 0) === 0 && !anyFilter ? (
         // Nothing here: where the same words do find something (Web Apps, Sites…), so it is never a dead end.
-        <SearchEmpty query={query} platform={filters.platforms[0] ?? 'ios'}>
+        <SearchEmpty query={query} platform={filters.platforms[0] ?? 'ios'} inText={inText}>
           <OtherPlatforms query={query} on={filters.platforms.includes('ios') ? 'ios' : 'webapp'} text={textSearch} />
         </SearchEmpty>
       ) : (
@@ -431,8 +504,18 @@ export function SearchView() {
 
           {kind === 'screens' && data.screens.length > 0 && (
             <section className="ins-result-section ins-shot-panel">
-              <ScreenGrid screens={data.screens} webGrid={webGrid} showMeta={false} selectable textHighlights={textSearch || textQuery ? data.textHighlights : undefined} />
-              {hasMoreScreens && <LoadMore loading={loadingMore} shown={raw?.screens.length ?? 0} total={screenTotalAll} onMore={loadMoreScreens} />}
+              {/* Each batch from the server, as every list loads (ScreenGrid, listing.ts). */}
+              <ScreenGrid
+                screens={data.screens}
+                webGrid={webGrid}
+                showMeta={false}
+                selectable
+                textHighlights={textSearch || textQuery ? data.textHighlights : undefined}
+                hasMore={hasMoreScreens}
+                loading={loadingMore}
+                onLoadMore={loadMoreScreens}
+                total={textIds ? data.screens.length : screenTotalAll}
+              />
             </section>
           )}
 
@@ -445,8 +528,12 @@ export function SearchView() {
                 selectable
                 saveItem={(s) => ({ type: 'component', id: screenItemId(s.id, s.elements.find((e) => elementFilter.includes(e)) ?? s.elements[0] ?? '') })}
                 textHighlights={textSearch || textQuery ? data.textHighlights : undefined}
+                hasMore={hasMoreScreens}
+                loading={loadingMore}
+                onLoadMore={loadMoreScreens}
+                // Counted in UI-element screens, as the tab is: "Showing 12 of 412".
+                total={countFor('ui-elements') ?? componentScreens.length}
               />
-              {hasMoreScreens && <LoadMore loading={loadingMore} shown={raw?.screens.length ?? 0} total={screenTotalAll} onMore={loadMoreScreens} />}
             </section>
           )}
 
@@ -455,10 +542,12 @@ export function SearchView() {
               <FlowList
                 entries={shownFlows.map((flow) => ({
                   flow,
-                  screens: flow.screenIds.map((id) => flowScreens.get(id)).filter((s): s is Screen => Boolean(s)),
+                  screens: flow.screenIds.map((id) => flowScreenMap?.get(id)).filter((s): s is Screen => Boolean(s)),
                 }))}
                 apps={apps}
               />
+              {moreFlows && <div ref={setFlowsEnd} className="ins-flows-more" aria-hidden />}
+              {moreFlows && <p className="ins-list-showing">{showingLine(shownFlows.length, allFlows.length, 'flow')}</p>}
             </section>
           )}
 
@@ -468,13 +557,20 @@ export function SearchView() {
                 <ScreenGridSkeleton count={Math.min(patternScreenIds.length, 10) || 5} meta={false} web={webGrid} />
               ) : (
                 <ScreenGrid
-                  screens={patternScreens}
+                  screens={shownPatternScreens}
                   webGrid={webGrid}
                   showMeta={false}
                   selectable
                   saveItem={(s) => ({ type: 'pattern', id: screenItemId(s.id, pickedPatterns.find((p) => p.screenIds.includes(s.id))?.category ?? '') })}
                   textHighlights={textQuery ? data.textHighlights : undefined}
                   empty={anyFilter ? filteredEmpty : <EmptyState play title="No pattern screens matched" />}
+                  hasMore={patternsShown.count < (countFor('patterns') ?? 0)}
+                  loading={Boolean(missingPatternKey) || shownPatternScreens.length < Math.min(patternsShown.count, countFor('patterns') ?? 0)}
+                  onLoadMore={() => {
+                    setPatternsShown((prev) => ({ ...prev, count: prev.count + PATTERNS_STEP }));
+                    setPatternFetch((prev) => ({ ...prev, limit: Math.max(prev.limit, patternsShown.count + PATTERNS_STEP * 2) }));
+                  }}
+                  total={countFor('patterns') ?? 0}
                 />
               )}
             </section>
@@ -554,31 +650,3 @@ function KindPill({
   );
 }
 
-/**
- * "Load more" under a screen grid: loads the next page on click, and on its own when it scrolls into view so
- * the grid keeps going as you scroll.
- */
-function LoadMore({ loading, shown, total, onMore }: { loading: boolean; shown: number; total: number; onMore: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const onMoreRef = useRef(onMore);
-  useEffect(() => {
-    onMoreRef.current = onMore;
-  });
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && onMoreRef.current(), { rootMargin: '600px 0px' });
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-  return (
-    <div ref={ref} className="ins-loadmore">
-      <span className="ins-loadmore-count">
-        Showing {shown.toLocaleString()} of {total.toLocaleString()} screens
-      </span>
-      <button type="button" className="ins-loadmore-btn" onClick={onMore} disabled={loading}>
-        {loading ? 'Loading…' : 'Load more'}
-      </button>
-    </div>
-  );
-}

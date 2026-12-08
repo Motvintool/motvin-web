@@ -1,5 +1,6 @@
 'use client';
 
+import { countOf } from '@/lib/inspirations/listing';
 import { useEffect, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { inspirationsApi } from '@/lib/inspirations/api';
@@ -8,6 +9,7 @@ import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { INDUSTRY_LABEL } from '@/lib/inspirations/taxonomy';
 import { searchWords, siteMatches } from '@/lib/inspirations/siteMatch';
 import type { Screen } from '@/lib/inspirations/types';
+import { ScreenGridSkeleton } from '../Skeletons';
 import { EmptyState } from '../EmptyState';
 import { NavPill, SortPill, ToolbarRow, type SortOption } from '../FilterToolbar';
 import { APPLIED_PILLS_MAX, AppliedFilterPills, FiltersPill, type FilterSection } from '../FiltersPanel';
@@ -39,8 +41,8 @@ export function SitesView() {
   const params = useSearchParams();
   const meta = useMeta();
   const apps = useApps();
-  const { data: pages } = useAsync(() => inspirationsApi.listSiteScreens('page', '', 1000), 'sites:page');
-  const { data: sections } = useAsync(() => inspirationsApi.listSiteScreens('section', '', 1000), 'sites:section');
+  const { data: pages } = useAsync(() => inspirationsApi.listAllSiteScreens('page'), 'sites:page');
+  const { data: sections } = useAsync(() => inspirationsApi.listAllSiteScreens('section'), 'sites:section');
   const [openFilters, setOpenFilters] = useState(0);
   // The colour chip, as on Screens: the websites whose brand colour (their logo's) is one of those picked.
   const colour = usePaletteApps(['site']);
@@ -79,6 +81,11 @@ export function SitesView() {
     `sites-text:${textQuery}`,
   );
   const textSections = textHits ? new Set(textHits.screens.map((sc) => sc.id)) : null;
+  // The same words as text in the pictures, counted: an empty words search offers them (as the search box does).
+  const { data: inText } = useAsync(
+    () => (query && !textQuery ? inspirationsApi.search(query, 'text', undefined, { limit: 1 }, { platform: 'site' }).then((r) => r.total).catch(() => 0) : Promise.resolve(0)),
+    `sites-in-text:${query}`,
+  );
   const textPages = textHits ? new Set(textHits.screens.map((sc) => sc.site?.parentId).filter(Boolean) as string[]) : null;
   const showsText = (sc: Screen) => !textQuery || (textSections !== null && (sc.site?.kind === 'section' ? textSections.has(sc.id) : textPages!.has(sc.id)));
   const rawSort = params.get('sort');
@@ -96,8 +103,21 @@ export function SitesView() {
 
   const typeOf = (s: Screen) => (tab === 'sections' ? s.site?.sectionType : s.site?.pageType) ?? '';
   const content = siteTabContent([...(pages ?? []), ...(sections ?? [])], tab);
+  // Each filter counted with the words searched and every other choice applied, so an option's number is what
+  // picking it shows ("SaaS 9" when 9 SaaS pages say "pricing"). An option nothing would show is left out.
+  const byType = (s: Screen) => !types.length || types.includes(typeOf(s));
+  const byIndustry = (s: Screen) => !industries.length || industries.includes(industryOf(s));
+  const byColour = (s: Screen) => !colour.appIds || colour.appIds.has(s.appId);
   const categoryCounts = new Map<string, number>();
-  content.list.forEach((sc) => { const i = industryOf(sc); if (i) categoryCounts.set(i, (categoryCounts.get(i) ?? 0) + 1); });
+  content.list
+    .filter((sc) => byType(sc) && byColour(sc) && matches(sc) && showsText(sc))
+    .forEach((sc) => { const i = industryOf(sc); if (i) categoryCounts.set(i, (categoryCounts.get(i) ?? 0) + 1); });
+  industries.forEach((i) => { if (!categoryCounts.has(i)) categoryCounts.set(i, 0); });
+  const colourCounts = colour.countsFor(new Set(content.list.filter((sc) => byType(sc) && byIndustry(sc) && matches(sc) && showsText(sc)).map((sc) => sc.appId)));
+  const typeCounts = new Map<string, number>();
+  content.list
+    .filter((sc) => byIndustry(sc) && byColour(sc) && matches(sc) && showsText(sc))
+    .forEach((sc) => typeCounts.set(typeOf(sc), (typeCounts.get(typeOf(sc)) ?? 0) + 1));
   const filterSections: FilterSection[] = [
     {
       key: 'industry',
@@ -110,7 +130,9 @@ export function SitesView() {
     {
       key: 'type',
       label: tab === 'sections' ? 'Section type' : 'Page type',
-      options: content.types.map((t) => ({ value: t.type, label: t.label, count: t.count })),
+      options: content.types
+        .filter((t) => typeCounts.get(t.type) || types.includes(t.type))
+        .map((t) => ({ value: t.type, label: t.label, count: typeCounts.get(t.type) ?? 0 })),
       selected: types,
       onToggle: (v: string) => toggle(SITE_TYPE_PARAM, types, v),
       onClear: () => setParam(SITE_TYPE_PARAM, null),
@@ -119,7 +141,7 @@ export function SitesView() {
 
   const captured = (s: Screen) => s.capturedAt ?? s.version ?? '';
   const shown = content.list
-    .filter((s) => (!types.length || types.includes(typeOf(s))) && (!industries.length || industries.includes(industryOf(s))) && (!colour.appIds || colour.appIds.has(s.appId)) && matches(s) && showsText(s))
+    .filter((s) => byType(s) && byIndustry(s) && byColour(s) && matches(s) && showsText(s))
     .sort((a, b) =>
       sort === 'newest'
         ? captured(b).localeCompare(captured(a))
@@ -131,6 +153,17 @@ export function SitesView() {
     );
   const loading = !pages || !sections || !colour.ready || Boolean(textQuery && !textHits);
   const unit = tab === 'sections' ? 'section' : 'page';
+  // While words are searched, the pill's Full Pages and Sections keep them, each with how many match.
+  const searchMatches = (t: SiteTab) => (loading ? null : siteTabContent([...(pages ?? []), ...(sections ?? [])], t).list.filter((s) => matches(s) && showsText(s)).length);
+  const searchCounts = textQuery || query
+    ? { param: textQuery ? ('text' as const) : ('q' as const), words: textQuery || query, pages: searchMatches('full-page'), sections: searchMatches('sections') }
+    : undefined;
+  // An empty grid says why: the words searched (nothing to remove then), or the filters picked.
+  const filtered = Boolean(params.get(SITE_TYPE_PARAM) || params.get('industry') || params.get(PALETTE_PARAM));
+  const searched = textQuery || query;
+  // Worded as the search page's own empty result on iOS and Web Apps ("Nothing matched “…”"), so every platform says it alike.
+  const emptyTitle = searched ? `Nothing matched “${searched}”` : tab === 'sections' ? 'No site sections match' : 'No site pages match';
+  const emptyHint = searched && !filtered ? 'Try a broader phrase, or check the spelling.' : 'Try removing a filter.';
 
   return (
     <>
@@ -145,8 +178,9 @@ export function SitesView() {
         ) : tab === 'sections' ? 'Sections' : 'Full Pages'}
       />
       <ToolbarRow total={null} right={<SortPill value={sort} options={SITE_SORTS} onChange={(next) => setParam('sort', next === 'curated' ? null : next)} />}>
-        <NavPill counts={meta.counts} activeCount={loading ? null : shown.length} />
-        <PaletteFilter selected={colour.palette} onChange={colour.setPalette} counts={colour.counts} align="start" />
+        <NavPill counts={meta.counts} activeCount={loading ? null : shown.length} siteSearch={searchCounts} />
+        {/* Each colour counted among the sites the words searched and the other filters leave, so its number is what picking it shows. */}
+        <PaletteFilter selected={colour.palette} onChange={colour.setPalette} counts={colourCounts} align="start" />
         <FiltersPill
           sections={filterSections}
           onClearAll={() => {
@@ -165,13 +199,24 @@ export function SitesView() {
         <AppliedFilterPills sections={filterSections} max={APPLIED_PILLS_MAX} onMore={() => setOpenFilters((n) => n + 1)} />
       </ToolbarRow>
       <section className="ins-tabpanel ins-shot-panel ins-site-panel">
-        {loading ? null : (
+        {/* While the lists (and a text search) load, the grid's placeholders, never a blank page. */}
+        {loading ? (
+          <ScreenGridSkeleton count={8} web meta={false} />
+        ) : (
           <SiteGrid
             screens={shown}
             apps={apps}
             tab={tab}
             textHighlights={textQuery ? textHits?.textHighlights : undefined}
-            empty={<EmptyState play title={tab === 'sections' ? 'No site sections match' : 'No site pages match'} description="Try removing a filter." />}
+            empty={
+              <EmptyState
+                play
+                title={emptyTitle}
+                description={emptyHint}
+                // Nothing by name, but the words are in the pictures: one click to those sections, with how many.
+                action={query && !textQuery && inText ? { label: `Text in Screenshot · ${countOf(inText, 'section', 'sections')}`, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&tab=sections&text=${encodeURIComponent(query)}` } : undefined}
+              />
+            }
           />
         )}
       </section>

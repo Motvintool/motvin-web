@@ -1,9 +1,11 @@
 'use client';
 
+import { countOf } from '@/lib/inspirations/listing';
 import Link from 'next/link';
 import { inspirationsApi } from '@/lib/inspirations/api';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
-import { siteSearchSummary } from '@/lib/inspirations/siteMatch';
+import { searchResultsOn } from '@/lib/inspirations/searchResults';
+import { siteSearchSummary, siteTypeHint } from '@/lib/inspirations/siteMatch';
 import { AppleIcon, WebAppIcon, WebIcon } from './Icons';
 import { useApps } from './useApps';
 import { useAsync } from './useAsync';
@@ -28,20 +30,26 @@ export function OtherPlatforms({ query, on, text = false }: { query: string; on:
         if (kind === 'site') {
           if (text) {
             const found = await inspirationsApi.search(q, 'text', undefined, { limit: 1 }, { platform: 'site' }).catch(() => null);
-            return found?.total ? { kind, hint: `${found.total} ${found.total === 1 ? 'section shows' : 'sections show'} it`, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&tab=sections&text=${encodeURIComponent(q)}` } : null;
+            return found?.total ? { kind, hint: `${countOf(found.total, 'section shows', 'sections show')} it`, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&tab=sections&text=${encodeURIComponent(q)}` } : null;
           }
-          const [pages, sections] = await Promise.all([inspirationsApi.listSiteScreens('page', '', 1000), inspirationsApi.listSiteScreens('section', '', 1000)]);
+          const [pages, sections] = await Promise.all([inspirationsApi.listAllSiteScreens('page'), inspirationsApi.listAllSiteScreens('section')]);
           const found = siteSearchSummary(q, pages, sections, [...apps.values()]);
           const one = found.sites.length === 1 ? found.sites[0] : null;
-          if (one) return { kind, hint: `${one.app.name}’s site · ${one.pages} ${one.pages === 1 ? 'page' : 'pages'}`, href: INSPIRATIONS_ROUTES.app(one.app, 'site') };
+          if (one) return { kind, hint: `${one.app.name}’s site · ${countOf(one.pages, 'page', 'pages')}`, href: INSPIRATIONS_ROUTES.app(one.app, 'site') };
           if (found.sites.length > 1) return { kind, hint: `${found.sites.length} sites`, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&q=${encodeURIComponent(q)}` };
+          if (found.typed) return { kind, ...siteTypeHint(found.typed, INSPIRATIONS_ROUTES.sites) };
           if (!found.pages && !found.sections) return null;
-          const hint = `${[found.pages && `${found.pages} ${found.pages === 1 ? 'page' : 'pages'}`, found.sections && `${found.sections} ${found.sections === 1 ? 'section' : 'sections'}`].filter(Boolean).join(', ')} mention it`;
+          const hint = `${[found.pages && `${countOf(found.pages, 'page', 'pages')}`, found.sections && `${countOf(found.sections, 'section', 'sections')}`].filter(Boolean).join(', ')} mention it`;
           return { kind, hint, href: `${INSPIRATIONS_ROUTES.sites}?platform=web${found.pages ? '' : '&tab=sections'}&q=${encodeURIComponent(q)}` };
         }
-        const found = await inspirationsApi.search(q, text ? 'text' : undefined, undefined, { limit: 1 }, { platform: kind }).catch(() => null);
-        if (!found?.total) return null;
-        return { kind, hint: kind === 'ios' ? 'iOS screens' : 'Web App screens', href: `${INSPIRATIONS_ROUTES.searchFor(q, text ? 'text' : undefined)}&platform=${kind === 'ios' ? 'ios' : 'web'}` };
+        const unit = (n: number) => `${n} ${kind === 'ios' ? 'iOS' : 'Web App'} ${n === 1 ? 'screen' : 'screens'}`;
+        if (text) {
+          const found = await inspirationsApi.search(q, 'text', undefined, { limit: 1 }, { platform: kind }).catch(() => null);
+          return found?.total ? { kind, hint: unit(found.total), href: `${INSPIRATIONS_ROUTES.searchFor(q, 'text')}&platform=${kind === 'ios' ? 'ios' : 'web'}` } : null;
+        }
+        // Where the search lands there, and the number that page shows (searchResults.ts, as the search box counts).
+        const there = await searchResultsOn(q, kind).catch(() => null);
+        return there?.screens ? { kind, hint: unit(there.screens), href: there.href } : null;
       }),
     );
     return rows.filter((row): row is NonNullable<typeof row> => Boolean(row));

@@ -13,6 +13,7 @@ import { Screenshot } from './Screenshot';
 import { useScreenContextMenu } from './useScreenContextMenu';
 import { CloseIcon } from './Icons';
 import { screenTitle } from '@/lib/inspirations/screenNaming';
+import { useAppName } from './AppNames';
 
 /** A plain left-click with no modifier opens the preview modal in place;
  * anything else (middle-click, cmd/ctrl-click, shift-click) is the visitor
@@ -111,6 +112,8 @@ function ScreenCardImpl({
   /** This card plays the app as a prototype: a badge, and a click opens the flow player at `href` (ScreenGrid). */
   prototype?: { href: string; label: string; screens?: Screen[] };
 }) {
+  // What a screen reader says for the select circle: the app and the screen ("Uxcel Splash"), not the screen alone.
+  const ringName = [useAppName(screen.appId) ?? app?.name, screenTitle(screen)].filter(Boolean).join(' ');
   const shownScreen = screen;
   const cardRef = useRef<HTMLElement>(null);
   const handCutId = `ins-hand-cut-${useId().replace(/:/g, '')}`;
@@ -184,7 +187,7 @@ function ScreenCardImpl({
           <button
             type="button"
             className={`ins-card-select-ring ${selected ? 'is-selected' : ''}`}
-            aria-label={selected ? `Deselect ${screenTitle(screen)}` : `Select ${screenTitle(screen)}`}
+            aria-label={selected ? `Deselect ${ringName}` : `Select ${ringName}`}
             aria-pressed={selected}
             onClick={(event) => {
               event.preventDefault();
@@ -283,7 +286,7 @@ function ScreenCardImpl({
             </div>
           )}
           <div className="ins-card-hover-actions">
-            <button type="button" className="ins-btn-save" onClick={handleSave}>{selected ? 'Saved' : 'Save'}</button>
+            <button type="button" className="ins-btn-save" onClick={handleSave}>{selected ? 'Selected' : 'Save'}</button>
             <button type="button" className="ins-btn-copy" onClick={(e) => void shotMenu.copyPng(e)}>Copy</button>
           </div>
         </div>

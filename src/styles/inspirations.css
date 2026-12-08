@@ -865,6 +865,25 @@ body {
 .ins-search-modal-item strong { font-size: 16px; font-weight: 400; }
 .ins-search-modal-item small { color: #626262; font-size: 14px; }
 .ins-search-modal-empty { padding: 16px 20px; color: #777; font-size: 16px; }
+/* "+ N more": the suggestion rows cut for room, opened in place — a small grey chip lined up with the rows' names,
+   apart from the rows themselves; darker on hover or the arrow keys. Scoped as .ins-search-modal's own button reset is
+   (".ins-search-modal button { background: none }"), which would otherwise wipe its fill. */
+.ins-search-modal .ins-search-show-all { display: block; width: fit-content; margin: 4px 0 10px 66px; padding: 5px 12px; border-radius: 8px; background: #e8e8e8; color: #444; font: inherit; font-size: 14px; font-weight: 500; line-height: 1.2; text-align: left; }
+.ins-search-modal .ins-search-show-all:hover, .ins-search-modal .ins-search-show-all:focus-visible, .ins-search-modal .ins-search-show-all.is-active { background: #dcdcdc; color: #121212; outline: none; }
+/* A row's number while counted: a quiet bar holding its place; and none found, greyed. */
+.ins-search-search-action-count.is-waiting { display: block; width: 64px; height: 12px; border-radius: 6px; background: #e4e4e4; animation: ins-count-wait 1.2s ease-in-out infinite; }
+@keyframes ins-count-wait { 50% { opacity: 0.5; } }
+@media (prefers-reduced-motion: reduce) { .ins-search-search-action-count.is-waiting { animation: none; } }
+.ins-search-search-action-count.is-none { color: #aaa; }
+.ins-search-search-action.is-empty { color: #aaa; cursor: default; }
+.ins-search-search-action.is-empty:hover { background: none; }
+.ins-search-search-action.is-empty > span { opacity: 0.5; }
+/* The typed letters in a row's name: bold, in indigo (the text itself, no background). */
+.ins-search-hit { background: none; color: #4f46e5; font-weight: 600; }
+/* A UI element's count beside its name, quiet. */
+.ins-search-element-count { margin-left: 6px; color: #777; font-size: 14px; }
+/* Text in Screenshot's count, at the row's end, as quiet as the other rows' hints. */
+.ins-search-search-action-count { margin-left: auto; color: #777; font-size: 14px; white-space: nowrap; }
 .ins-search-suggestion-elements { padding-top: 16px; }
 .ins-search-suggestion-footer { margin: 0; padding: 20px 8px 0; color: rgba(18, 18, 18, 0.5); font-size: 16px; }
 .ins-search-suggestion-footer a { padding: 0; color: inherit; font: inherit; text-decoration: underline; }
@@ -22561,7 +22580,9 @@ body:has(aside.ins-guide) .ins-assist-switch {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: none; }
 }
-.ins-switch-in { animation: ins-switch-in 320ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+/* Backwards, not both: a transform kept after the end (even "none") makes this box the frame of anything
+   position: fixed inside it, and the cards' save bar then sat down the page instead of at the window's bottom. */
+.ins-switch-in { animation: ins-switch-in 320ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards; }
 .ins-switch-in--late { animation-delay: 70ms; }
 @media (prefers-reduced-motion: reduce) {
   .ins-switch-in { animation: none; }
@@ -22594,8 +22615,13 @@ body:has(aside.ins-guide) .ins-assist-switch {
 .ins-other-platforms-item small { color: var(--ins-muted); font-size: 14px; }
 
 /* A recent app chip's platform, when the app is on several: "Duolingo (iOS)". */
-.ins-search-chip-where { margin-left: 4px; color: var(--ins-muted); }
+/* Where a recent search was made ("· iOS"): quieter than its words, close to them — the chip's own gap is enough.
+   A plain grey, as the search box sits outside the page's colour scope. */
+.ins-search-chip-where { margin-left: -2px; color: #8a8a8a; font-size: 0.9em; }
 
 /* Search: the words name an app on another platform — where it is, under the title. */
 .ins-search-elsewhere { margin: -12px 0 24px; color: var(--ins-muted); font-size: 16px; line-height: 1.4; }
 .ins-search-elsewhere a { color: var(--ins-text); text-decoration: underline; text-underline-offset: 3px; }
+
+/* Under every list not all shown yet: "Showing 12 of 1,912 screens" (listing.ts), quiet and centred. */
+.ins-list-showing { margin: 18px 0 8px; color: var(--ins-muted, #8a8a8a); font-size: 14px; text-align: center; }

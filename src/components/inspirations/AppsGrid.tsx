@@ -1,5 +1,6 @@
 'use client';
 
+import { LIST_AHEAD, LIST_STEP, showingLine } from '@/lib/inspirations/listing';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { inspirationsApi } from '@/lib/inspirations/api';
@@ -17,7 +18,7 @@ import { ScreenGridSkeleton } from './Skeletons';
 import { useSeed } from './SeedProvider';
 
 /** How many cards come in at a time, as the visitor scrolls. */
-const PAGE = 8;
+const PAGE = LIST_STEP.cards;
 const EMPTY_CARDS = new Map<string, Screen[]>();
 
 /**
@@ -41,6 +42,7 @@ export function AppsGrid({
   webLayout = false,
   platforms,
   lead,
+  unit,
 }: {
   apps: App[];
   loading?: boolean;
@@ -54,8 +56,17 @@ export function AppsGrid({
   platforms?: readonly Platform[];
   /** A card of its own before the apps (Explore on Webs: the door to the other library). */
   lead?: ReactNode;
+  /** What the cards are, for the "Showing 8 of 28 sites" line, when the list says it (the Sites list in Webs). */
+  unit?: 'app' | 'web app' | 'site';
 }) {
   const { selected, toggle, clear } = useAppSelection();
+  // One lasting toggle per app, so a card's props stay the same and it skips the redraw when the grid grows (WebCard, AppCard are memoized).
+  const [toggles] = useState(() => new Map<string, () => void>());
+  const toggleFor = (id: string) => {
+    let fn = toggles.get(id);
+    if (!fn) toggles.set(id, (fn = () => toggle(id)));
+    return fn;
+  };
 
   // The cards come in pages as the visitor scrolls: each page asks only for
   // its apps' card screens (inspirationsApi.appCards), so the first cards show
@@ -108,7 +119,7 @@ export function AppsGrid({
     if (!el || !canGrow) return;
     const near = new IntersectionObserver(([entry]) => {
       if (entry.isIntersecting) setWant((w) => w + PAGE);
-    }, { rootMargin: '800px 0px' });
+    }, { rootMargin: LIST_AHEAD });
     near.observe(el);
     return () => near.disconnect();
   }, [endEl, canGrow, shownApps.length]);
@@ -151,14 +162,14 @@ export function AppsGrid({
             previewScreens={cards.get(app.id)}
             selected={selected.has(app.id)}
             selectable
-            onToggleSelect={() => toggle(app.id)}
+            onToggleSelect={toggleFor(app.id)}
           /> : <AppCard
             key={app.id}
             app={app}
             previewScreens={cards.get(app.id)}
             selected={selected.has(app.id)}
             selectable
-            onToggleSelect={() => toggle(app.id)}
+            onToggleSelect={toggleFor(app.id)}
           />
         ))}
       </div>
@@ -167,6 +178,7 @@ export function AppsGrid({
           {missing.length > 0 && <ScreenGridSkeleton count={Math.min(apps.length - shownApps.length, PAGE)} apps web={webLayout} />}
         </div>
       )}
+      {more && <p className="ins-list-showing">{showingLine(shownApps.length, apps.length, unit ?? (platforms?.length === 1 && platforms[0] === 'site' ? 'site' : webLayout ? 'web app' : 'app'))}</p>}
       {selectedApps.length > 0 && (
         <FloatCollectionBar
           apps={selectedApps}

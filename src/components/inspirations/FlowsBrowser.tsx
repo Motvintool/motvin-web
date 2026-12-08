@@ -1,6 +1,8 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { LIST_AHEAD, LIST_STEP, showingLine } from '@/lib/inspirations/listing';
+import { isJourney } from '@/lib/inspirations/journeys';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { FLOW_PARAM } from './FlowPreview';
@@ -92,8 +94,33 @@ export function FlowsBrowser({ entries, apps }: { entries: Entry[]; apps: Map<st
 
   // The stream reads in tree order — a section, then the journeys that branch
   // from it — so the rail and the strips agree about what comes next.
-  // A section with one screen of its own (Home, Images…) is a heading in the rail, not a "1 screen" strip.
-  const ordered = useMemo(() => flatten(visible).filter((node) => !(node.children.length > 0 && node.entry.screens.length <= 1)), [visible]);
+  // A section with one screen of its own (Home, Images…) is a heading in the rail, not a "1 screen" strip — and
+  // not a flow in any count (journeys.ts).
+  const ordered = useMemo(() => flatten(visible).filter((node) => isJourney(node.entry.flow)), [visible]);
+
+  // The strips come a batch at a time, as every list of flows (listing.ts); the rail on the left lists them all.
+  const orderedKey = `${query}:${ordered.map((node) => node.entry.flow.id).join(',')}`;
+  const [shown, setShown] = useState<{ key: string; count: number }>({ key: orderedKey, count: LIST_STEP.flows });
+  if (shown.key !== orderedKey) setShown({ key: orderedKey, count: LIST_STEP.flows });
+  const shownRows = ordered.slice(0, shown.count);
+  const moreRows = shownRows.length < ordered.length;
+  const [rowsEnd, setRowsEnd] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!rowsEnd || !moreRows) return;
+    const near = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setShown((prev) => ({ ...prev, count: prev.count + LIST_STEP.flows }));
+    }, { rootMargin: LIST_AHEAD });
+    near.observe(rowsEnd);
+    return () => near.disconnect();
+  }, [rowsEnd, moreRows, shownRows.length]);
+  // A journey picked in the rail that isn't shown yet: the strips are brought down to it first, then it's scrolled to.
+  const pendingJump = useRef<string | null>(null);
+  useEffect(() => {
+    const id = pendingJump.current;
+    if (!id) return;
+    pendingJump.current = null;
+    rowRefs.current.get(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [shown.count]);
 
   const toggle = (flowId: string) => {
     setCollapsed((current) => {
@@ -108,7 +135,12 @@ export function FlowsBrowser({ entries, apps }: { entries: Entry[]; apps: Map<st
     setSelected(flowId);
     // A heading-only section has no strip: its first journey stands in for it.
     const target = ordered.find((node) => node.entry.flow.id === flowId) ?? ordered.find((node) => node.entry.flow.parentId === flowId);
-    if (target) rowRefs.current.get(target.entry.flow.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!target) return;
+    const at = ordered.indexOf(target);
+    if (at >= shown.count) {
+      setShown((prev) => ({ ...prev, count: at + LIST_STEP.flows }));
+      pendingJump.current = target.entry.flow.id;
+    } else rowRefs.current.get(target.entry.flow.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   /**
@@ -186,7 +218,7 @@ export function FlowsBrowser({ entries, apps }: { entries: Entry[]; apps: Map<st
         {visible.length === 0 && (
           <EmptyState play="inline" title="No flows found" />
         )}
-        {ordered.map((node) => (
+        {shownRows.map((node) => (
           <FlowRow
             key={node.entry.flow.id}
             entry={node.entry}
@@ -201,6 +233,8 @@ export function FlowsBrowser({ entries, apps }: { entries: Entry[]; apps: Map<st
             }}
           />
         ))}
+        {moreRows && <div ref={setRowsEnd} aria-hidden />}
+        {moreRows && <p className="ins-list-showing">{showingLine(shownRows.length, ordered.length, 'flow')}</p>}
       </div>
       {picking.bar}
     </div>

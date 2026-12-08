@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { getImageProps } from 'next/image';
 import { useEffect, useState } from 'react';
 
 import { inspirationsApi } from '@/lib/inspirations/api';
@@ -127,8 +128,7 @@ export function LibraryDoorCard({ to, onOpen }: { to: 'sites' | 'webapps'; onOpe
           {(n === 1 ? slots.filter((x) => x.d === 0) : slots).map(({ k, d, entry }) => (
             <div key={k} className={`ins-door-card-frame ${SLOT_CLASS[d]}`}>
               {entry.picture ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={entry.picture} alt="" />
+                <DoorPicture src={entry.picture} />
               ) : null}
             </div>
           ))}
@@ -156,5 +156,28 @@ export function LibraryDoorCard({ to, onOpen }: { to: 'sites' | 'webapps'; onOpe
         </div>
       </div>
     </article>
+  );
+}
+
+/** How wide a door card's picture is shown (two-thirds of its card), so it loads at that size and stays sharp. */
+const DOOR_SIZES = '(min-width: 1100px) 31vw, (min-width: 641px) 45vw, 80vw';
+
+/**
+ * One of the door card's pictures, through Next's image optimizer at about the size it's shown: the files are
+ * 2880px wide and the card shows them a few hundred pixels across. If the resized copy fails, the original file.
+ */
+function DoorPicture({ src }: { src: string }) {
+  const [direct, setDirect] = useState(false);
+  const { props } = getImageProps({ src, alt: '', width: 2880, height: 1800, sizes: DOOR_SIZES, quality: 75 });
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={direct ? src : props.src}
+      srcSet={direct ? undefined : props.srcSet}
+      sizes={direct ? undefined : DOOR_SIZES}
+      alt=""
+      decoding="async"
+      onError={() => setDirect(true)}
+    />
   );
 }

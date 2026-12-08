@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { countOf } from '@/lib/inspirations/listing';
 import { PALETTE_HUES, hueOf, type PaletteHue } from '@/lib/inspirations/hues';
 import { MenuLayer } from './FilterToolbar';
 
@@ -49,6 +50,10 @@ export function PaletteFilter({
   }, [open]);
 
   const picked = PALETTE_HUES.filter((h) => selected.includes(h.id));
+  // Once the logos are read, only the colours some listed app has (or one already picked): a colour that would
+  // open an empty page is never offered.
+  const counted = counts && Object.values(counts).some((n) => (n ?? 0) > 0);
+  const offered = counted ? PALETTE_HUES.filter((h) => (counts?.[h.id] ?? 0) > 0 || selected.includes(h.id)) : PALETTE_HUES;
   // The pill's one dot: a rainbow with nothing picked, the colour when one is, those colours split round it when several.
   const mark =
     picked.length === 0
@@ -125,7 +130,7 @@ export function PaletteFilter({
               )}
             </div>
             <div className="ins-colorf-grid">
-              {PALETTE_HUES.map((h) => {
+              {offered.map((h) => {
                 const on = selected.includes(h.id);
                 const count = counts?.[h.id];
                 return (
@@ -135,7 +140,7 @@ export function PaletteFilter({
                     className={`ins-colorf-dot ${on ? 'is-picked' : ''} ${h.id === 'yellow' ? 'is-light' : ''}`}
                     style={{ '--hue': h.id === 'mono' ? undefined : h.swatch } as CSSProperties}
                     aria-pressed={on}
-                    aria-label={`${h.label}${count !== undefined ? `, ${count} apps` : ''}`}
+                    aria-label={`${h.label}${count !== undefined ? `, ${countOf(count, 'app')}` : ''}`}
                     title={`${h.label}${count !== undefined ? ` · ${count} app${count === 1 ? '' : 's'}` : ''}`}
                     onClick={() => {
                       setTyped('');

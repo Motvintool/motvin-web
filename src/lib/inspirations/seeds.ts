@@ -1,4 +1,5 @@
 import { inspirationsApi } from './api';
+import { isJourney } from './journeys';
 import { DEFAULT_FRESHNESS, freshFirst, newThisWeek } from './appFreshness';
 import { utcDateString } from './dates';
 import { browsedPlatforms, parseFilters, withDefaultPlatform } from './filters';
@@ -54,8 +55,8 @@ const PATTERN_SCREENS_SHOWN = 60;
 
 async function flowSeeds(platforms: Platform[]): Promise<Record<string, unknown>> {
   const flows = await inspirationsApi.listFlows();
-  // FlowsView's list with no filter: this section's flows of more than one screen, in the API's order.
-  const shown = flows.filter((f) => platforms.includes(f.platform) && f.screenIds.length > 1).slice(0, FLOWS_SHOWN);
+  // FlowsView's list with no filter: this section's flows (not section titles), in the API's order.
+  const shown = flows.filter((f) => platforms.includes(f.platform) && isJourney(f)).slice(0, FLOWS_SHOWN);
   const full = await Promise.all(shown.map((f) => inspirationsApi.getFlow(f.id).catch(() => null)));
   return {
     'flows:all': shown,
@@ -128,8 +129,8 @@ export async function sectionSeeds(section: SeededSection, searchParams: SearchP
       // section, under ExploreView's own keys, so they show with the page as the Web Apps lists do.
       // Sites is what Webs opens on (no `show`); Web Apps is `?show=webapps`.
       if (show !== 'webapps' && platforms.every((p) => p === 'site' || p === 'webapp')) {
-        loads['explore:site-pages:true'] = () => inspirationsApi.listSiteScreens('page', '', 1000);
-        loads['explore:site-sections:true'] = () => inspirationsApi.listSiteScreens('section', '', 1000);
+        loads['explore:site-pages:true'] = () => inspirationsApi.listAllSiteScreens('page');
+        loads['explore:site-sections:true'] = () => inspirationsApi.listAllSiteScreens('section');
         // Its Categories column reads each site's category from the app list (useApps).
         loads['apps:all'] = () => inspirationsApi.listApps();
       }
@@ -146,8 +147,8 @@ export async function sectionSeeds(section: SeededSection, searchParams: SearchP
       loads['apps:all'] = () => inspirationsApi.listApps();
       break;
     case 'sites':
-      loads['sites:page'] = () => inspirationsApi.listSiteScreens('page', '', 1000);
-      loads['sites:section'] = () => inspirationsApi.listSiteScreens('section', '', 1000);
+      loads['sites:page'] = () => inspirationsApi.listAllSiteScreens('page');
+      loads['sites:section'] = () => inspirationsApi.listAllSiteScreens('section');
       break;
     case 'flows':
       bundles.push(() => remember(`flows:${sectionKey}`, () => flowSeeds(platforms)));

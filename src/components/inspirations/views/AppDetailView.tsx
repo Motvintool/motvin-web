@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { isJourney } from '@/lib/inspirations/journeys';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -446,7 +447,7 @@ export function AppDetailView({ app, screens, flows, patterns }: { app: App; scr
     versions: versions.map((v) => ({ ...v, isLatest: v.id === newest?.id })),
     currentVersion: newest?.id ?? null,
     screenCount: onPlatform.length,
-    flowCount: platformFlows.length,
+    flowCount: platformFlows.filter(isJourney).length,
     cardScreens: (app.cardScreens ?? []).filter((id) => onPlatformIds.has(id)),
   };
   // Switching keeps the tab, nothing else: a screen or flow open on one platform is not on the other.
@@ -626,6 +627,8 @@ function AppDetailBody({
   const sitePages = siteMode ? siteTabContent(versionScreens, 'full-page').list.length : 0;
   const siteSections = siteMode ? siteTabContent(versionScreens, 'sections').list.length : 0;
   const versionFlows = version ? flows.filter((f) => !f.version || f.version === version) : flows;
+  // The flows counted (tab, palette, header): journeys only, as the strips below show them (journeys.ts).
+  const journeyCount = versionFlows.filter(isJourney).length;
   // The prototype on the Screens grid's first card (its "Prototype" badge):
   // every screen of the app, played in the flow player from the first.
   const prototypeHref = (() => {
@@ -642,10 +645,11 @@ function AppDetailBody({
 
   const elementCounts = new Map<ElementKind, number>();
   versionScreens.forEach((s) => s.elements.forEach((e) => elementCounts.set(e, (elementCounts.get(e) ?? 0) + 1)));
-  // The tab defaults to every screen; picking a category from the menu just
-  // narrows this same set rather than swapping in a separate grouped view.
+  // The tab defaults to every screen with an element recorded (as the UI Elements page lists them); picking a
+  // category from the menu just narrows this same set rather than swapping in a separate grouped view.
+  const elementScreens = versionScreens.filter((s) => s.elements.length > 0);
   const uiElementScreens =
-    elementFilter.length > 0 ? versionScreens.filter((s) => s.elements.some((e) => elementFilter.includes(e))) : versionScreens;
+    elementFilter.length > 0 ? versionScreens.filter((s) => s.elements.some((e) => elementFilter.includes(e))) : elementScreens;
   // While textActive, an in-flight OCR pass (textMatchedIds still null) shows
   // nothing rather than the unfiltered set — matching a screen that hasn't
   // been checked yet would be worse than a moment of empty grid.
@@ -694,6 +698,9 @@ function AppDetailBody({
     id: screenItemId(s.id, s.elements.find((e) => elementFilter.includes(e)) ?? s.elements[0] ?? ''),
   });
   const versionPatternCount = patterns.filter((p) => p.screenIds.some((id) => versionScreenIds.has(id))).length;
+  // Each tab counts what it lists, screens: those with elements, and those any pattern was found on.
+  const allPatternScreenIds = new Set(patterns.flatMap((p) => p.screenIds));
+  const patternScreenCount = versionScreens.filter((s) => allPatternScreenIds.has(s.id)).length;
 
   // The app's colours (from the shown version's screens), behind the
   // Palette button next to Save.
@@ -772,11 +779,11 @@ function AppDetailBody({
             t.id === 'screens'
               ? versionScreens.length
               : t.id === 'flows'
-                ? versionFlows.length
+                ? journeyCount
                 : t.id === 'patterns'
-                  ? versionPatternCount
+                  ? patternScreenCount
                   : t.id === 'ui-elements'
-                    ? elementCounts.size
+                    ? elementScreens.length
                     : undefined;
           return (
             <button
@@ -847,7 +854,9 @@ function AppDetailBody({
           <span className="ins-ftoolbar-divider" aria-hidden="true" />
           <CheckboxFilterPill
             label="Patterns"
+            // Only categories with screens here (or one picked): an option that shows nothing is never offered.
             options={Array.from(patternCounts.entries())
+              .filter(([category, count]) => count > 0 || patternFilter.includes(category))
               .sort((a, b) => b[1] - a[1])
               .map(([category, count]) => ({ value: category, label: category, count }))}
             selected={patternFilter}
@@ -1019,7 +1028,7 @@ function AppDetailBody({
             app={app}
             colors={palette}
             screens={versionScreens}
-            flowCount={versionFlows.length}
+            flowCount={journeyCount}
             patternCount={versionPatternCount}
           />
           <AppMenu
@@ -1107,7 +1116,7 @@ function AppDetailBody({
 
       {!siteMode && tab === 'flows' && (
         <section className="ins-tabpanel">
-          {versionFlows.length === 0 ? (
+          {journeyCount === 0 ? (
             <EmptyState title="No flows stored for this app yet" />
           ) : (
             // Inside one product the categories are what you navigate by, so

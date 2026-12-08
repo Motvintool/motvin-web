@@ -77,6 +77,8 @@ export function useSiblingCycle(screen: Screen | null, options: SiblingCycleOpti
   const [fetched, setFetched] = useState<Screen[] | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const hoverTimer = useRef<number | null>(null);
+  // Hovered at least once: only then are the deck's back pages (the stack) drawn, so a card scrolled past loads one picture, not three.
+  const [hovered, setHovered] = useState(false);
 
   const previewScreens = preset ?? fetched;
   // The card, to know when it's on screen (its screens are fetched then, ready to swipe).
@@ -102,6 +104,7 @@ export function useSiblingCycle(screen: Screen | null, options: SiblingCycleOpti
     });
 
   const startHover = () => {
+    if (!hovered) setHovered(true);
     if (!screen || previewScreens || hoverTimer.current !== null) return;
     hoverTimer.current = window.setTimeout(() => {
       hoverTimer.current = null;
@@ -209,5 +212,7 @@ export function useSiblingCycle(screen: Screen | null, options: SiblingCycleOpti
     setActiveIndex((i) => (i + delta + dotCount) % dotCount);
   };
 
-  return { activeScreen, previewScreens, dotCount, activeIndex, startHover, endHover, step, cardRef, swipe, trackRef, swipeProps };
+  // A touch screen has no hover: its stack shows while swiping, so it's drawn from the start there.
+  const stackReady = hovered || swipe;
+  return { activeScreen, previewScreens, dotCount, activeIndex, startHover, endHover, step, cardRef, swipe, trackRef, swipeProps, stackReady };
 }

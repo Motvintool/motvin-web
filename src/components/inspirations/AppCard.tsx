@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, useEffect, useRef, type CSSProperties } from 'react';
+import { memo, useState, useEffect, useRef, type CSSProperties } from 'react';
 import JSZip from 'jszip';
 import { createPortal } from 'react-dom';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
@@ -43,8 +43,10 @@ const APP_SHOT_SIZES = '(min-width: 1600px) 15vw, (min-width: 1100px) 20vw, (min
  * Checking it is how you build up the set of apps the float-collection bar
  * (see FloatCollectionBar) saves into a new collection — this replaced the
  * per-card Save/Add-to-collection buttons that used to live here.
+ *
+ * Memoized: when the grid grows by a page, the cards already shown don't redraw.
  */
-export function AppCard({
+export const AppCard = memo(function AppCard({
   app,
   preview,
   previewScreens: presetScreens,
@@ -70,7 +72,7 @@ export function AppCard({
   // On the platform the card shows (its preview's): Claude's card in Web Apps opens Claude as a web app.
   const cardPlatform = (preview ?? presetScreens?.[0])?.platform;
   const href = INSPIRATIONS_ROUTES.app(app, cardPlatform);
-  const { activeScreen, previewScreens, dotCount, activeIndex, startHover, endHover, step, cardRef, swipe, trackRef, swipeProps } = useSiblingCycle(
+  const { activeScreen, previewScreens, dotCount, activeIndex, startHover, endHover, step, cardRef, swipe, trackRef, swipeProps, stackReady } = useSiblingCycle(
     preview ?? presetScreens?.[0] ?? null,
     { preset: presetScreens, preferredIds: app.cardScreens },
   );
@@ -324,7 +326,7 @@ export function AppCard({
           </button>
         )}
         {/* The deck: the app's next screens peeking out above this one, stacked behind it, smaller as they go. */}
-        {previewScreens && dotCount > 1 && (
+        {stackReady && previewScreens && dotCount > 1 && (
           <div className="ins-card-stack" aria-hidden>
             {[2, 1].filter((step) => step < dotCount).map((step) => (
               <div key={`${activeIndex}-${step}`} className={`ins-card-stack-layer is-${step} ${deck.dir ? `deal-${deck.dir}` : ''}`}>
@@ -446,4 +448,4 @@ export function AppCard({
     )}
     </article>
   );
-}
+});

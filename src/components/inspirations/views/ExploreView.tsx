@@ -136,7 +136,7 @@ async function fetchPreview(category: { id: string; title: string }, platforms: 
     screens.slice(0, PREVIEW_LIMIT).map((s) => ({ type: 'screen', id: s.id, name: s.name, url: s.site?.kind === 'page' ? `${s.url}${s.url.includes('?') ? '&' : '?'}cover=1` : s.url, app: null }));
   // A Site category previews as an In-app one does: the logos of the websites in it.
   if (category.title === SITE_GROUP.sites) {
-    const withPages = new Set((await inspirationsApi.listSiteScreens('page', '', 1000)).map((s) => s.appId));
+    const withPages = new Set((await inspirationsApi.listAllSiteScreens('page')).map((s) => s.appId));
     const apps = (await inspirationsApi.listApps(category.id)).filter((a) => withPages.has(a.id));
     return apps.slice(0, PREVIEW_LIMIT).map((a) => ({ type: 'app', id: a.id, name: a.name, url: null, app: a }));
   }
@@ -303,8 +303,8 @@ export function ExploreView() {
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   };
   const showSites = inWebs && browse === 'sites';
-  const { data: sitePages } = useAsync(() => (inWebs ? inspirationsApi.listSiteScreens('page', '', 1000) : Promise.resolve([] as Screen[])), `explore:site-pages:${inWebs}`);
-  const { data: siteSections } = useAsync(() => (inWebs ? inspirationsApi.listSiteScreens('section', '', 1000) : Promise.resolve([] as Screen[])), `explore:site-sections:${inWebs}`);
+  const { data: sitePages } = useAsync(() => (inWebs ? inspirationsApi.listAllSiteScreens('page') : Promise.resolve([] as Screen[])), `explore:site-pages:${inWebs}`);
+  const { data: siteSections } = useAsync(() => (inWebs ? inspirationsApi.listAllSiteScreens('section') : Promise.resolve([] as Screen[])), `explore:site-sections:${inWebs}`);
   const apps = useApps();
 
   const [hoveredCategory, setHoveredCategory] = useState<{ id: string, title: string } | null>(null);

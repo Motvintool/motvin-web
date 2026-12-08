@@ -1,5 +1,7 @@
 'use client';
 
+import { LIST_AHEAD, LIST_STEP, showingLine } from '@/lib/inspirations/listing';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { FLOW_PARAM } from './FlowPreview';
@@ -27,16 +29,36 @@ export function FlowList({
   entries,
   apps,
   onRemove,
+  stepped = false,
 }: {
   entries: Entry[];
   apps: Map<string, App>;
   /** In a collection: each row gets a × to take it out, in place of the select circle. */
   onRemove?: (flow: Flow) => void;
+  /**
+   * A list that has every flow already (a collection): shown a batch at a time, as every list (listing.ts), with
+   * "Showing 4 of N flows". Pages that bring flows in batches themselves (Flows, search) leave it off.
+   */
+  stepped?: boolean;
 }) {
   const selection = useFlowSelection(entries.map((e) => e.flow), apps);
+  const listKey = entries.map((e) => e.flow.id).join(',');
+  const [shown, setShown] = useState<{ key: string; count: number }>({ key: listKey, count: LIST_STEP.flows });
+  if (shown.key !== listKey) setShown({ key: listKey, count: Math.max(LIST_STEP.flows, shown.count) });
+  const visible = stepped ? entries.slice(0, shown.count) : entries;
+  const more = stepped && visible.length < entries.length;
+  const [end, setEnd] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!end || !more) return;
+    const near = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setShown((prev) => ({ ...prev, count: prev.count + LIST_STEP.flows }));
+    }, { rootMargin: LIST_AHEAD });
+    near.observe(end);
+    return () => near.disconnect();
+  }, [end, more, visible.length]);
   return (
     <div className="ins-flowlist">
-      {entries.map((entry) => (
+      {visible.map((entry) => (
         <FlowBlock
           key={entry.flow.id}
           entry={entry}
@@ -46,6 +68,8 @@ export function FlowList({
           onRemove={onRemove ? () => onRemove(entry.flow) : undefined}
         />
       ))}
+      {more && <div ref={setEnd} aria-hidden />}
+      {more && <p className="ins-list-showing">{showingLine(visible.length, entries.length, 'flow')}</p>}
       {!onRemove && selection.bar}
     </div>
   );

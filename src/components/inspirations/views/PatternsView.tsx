@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useState } from 'react';
+
 import { inspirationsApi } from '@/lib/inspirations/api';
 import { browsedPlatforms } from '@/lib/inspirations/filters';
 import { screenItemId } from '@/lib/inspirations/savedItems';
@@ -19,8 +19,6 @@ import { useMeta } from '../useMeta';
 import { usePaletteApps } from '../usePaletteApps';
 import { CheckboxFilterPill } from './AppDetailView';
 
-/** Screens shown at first; scrolling to the end shows the next batch. */
-const PAGE = 60;
 
 /**
  * /inspirations/patterns — the pattern library, shown the way search shows pattern results: the screens the
@@ -40,7 +38,6 @@ export function PatternsView() {
   const webGrid = platforms.every(isDesktopPlatform);
   const picked = (params.get('category') ?? '').split(',').filter(Boolean);
   const pickedPatterns = (params.get('pattern') ?? '').split(',').filter(Boolean);
-  const [shown, setShown] = useState(PAGE);
   // The colour filter: only screens of apps whose brand colour (their logo's) is one of the picked ones.
   const colour = usePaletteApps(platforms);
 
@@ -117,7 +114,6 @@ export function PatternsView() {
   const textIds = textQuery && textHits ? new Set(textHits.screens.map((s) => s.id)) : null;
   const gridScreens = screens.filter((s) => (!textIds || textIds.has(s.id)) && (!colour.appIds || colour.appIds.has(s.appId)));
   const setText = (text: string | undefined) => {
-    setShown(PAGE);
     const sp = new URLSearchParams(params.toString());
     if (text) sp.set('text', text);
     else sp.delete('text');
@@ -126,7 +122,6 @@ export function PatternsView() {
   };
 
   const setList = (key: 'category' | 'pattern', next: string[]) => {
-    setShown(PAGE);
     const sp = new URLSearchParams(params.toString());
     if (next.length) sp.set(key, next.join(','));
     else sp.delete(key);
@@ -148,7 +143,6 @@ export function PatternsView() {
         <PaletteFilter
           selected={colour.palette}
           onChange={(next) => {
-            setShown(PAGE);
             colour.setPalette(next);
           }}
           counts={colour.counts}
@@ -179,14 +173,13 @@ export function PatternsView() {
           <ScreenGridSkeleton count={10} meta={false} web={webGrid} />
         ) : (
           <ScreenGrid
-            screens={gridScreens.slice(0, shown)}
+            // A batch at a time, as every list (ScreenGrid, listing.ts).
+            screens={gridScreens}
             webGrid={webGrid}
             showMeta={false}
             selectable
             saveItem={(s) => ({ type: 'pattern', id: screenItemId(s.id, categoryOf.get(s.id) ?? '') })}
             textHighlights={textIds ? textHits?.textHighlights : undefined}
-            hasMore={shown < gridScreens.length}
-            onLoadMore={() => setShown((n) => n + PAGE)}
             empty={
               <EmptyState
                 play={Boolean(textQuery || picked.length || pickedPatterns.length || colour.palette.length)}

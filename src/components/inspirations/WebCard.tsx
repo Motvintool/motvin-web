@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import type { App, Screen } from '@/lib/inspirations/types';
-import { useState, type CSSProperties } from 'react';
+import { memo, useState, type CSSProperties } from 'react';
 import { appFreshness } from '@/lib/inspirations/appFreshness';
 import { useLibrarySettings } from './useMeta';
 import { useToday } from './useToday';
@@ -19,8 +19,11 @@ import { useLogoTint } from './useLogoTint';
 /** How wide a card's screens are shown (about four-fifths of its card), so they load at that size. */
 const WEB_SHOT_SIZES = '(min-width: 1600px) 26vw, (min-width: 641px) 40vw, 80vw';
 
-/** Desktop-web app card matching Figma's Web Screen Preview component. */
-export function WebCard({
+/**
+ * Desktop-web app card matching Figma's Web Screen Preview component.
+ * Memoized: when the grid grows by a page, the cards already shown don't redraw (and recompute every screenshot's sources).
+ */
+export const WebCard = memo(function WebCard({
   app,
   preview,
   previewScreens: presetScreens,
@@ -41,7 +44,7 @@ export function WebCard({
   // On the platform the card shows (its preview's): an app on iOS and the web opens as the web one here.
   const cardPlatform = (preview ?? presetScreens?.[0])?.platform;
   const href = INSPIRATIONS_ROUTES.app(app, cardPlatform);
-  const { activeScreen, previewScreens, dotCount, activeIndex, startHover, endHover, step, cardRef, swipe, trackRef, swipeProps } = useSiblingCycle(
+  const { activeScreen, previewScreens, dotCount, activeIndex, startHover, endHover, step, cardRef, swipe, trackRef, swipeProps, stackReady } = useSiblingCycle(
     preview ?? presetScreens?.[0] ?? null,
     { preset: presetScreens, preferredIds: app.cardScreens },
   );
@@ -99,7 +102,7 @@ export function WebCard({
           </button>
         )}
         {/* The deck, on hover: the site's next pages peeking out above this one, stacked behind it. */}
-        {previewScreens && dotCount > 1 && (
+        {stackReady && previewScreens && dotCount > 1 && (
           <div className="ins-card-stack ins-web-card-stack" aria-hidden>
             {[2, 1].filter((n) => n < dotCount).map((n) => (
               <div key={`${activeIndex}-${n}`} className={`ins-card-stack-layer is-${n} ${deck.dir ? `deal-${deck.dir}` : ''}`}>
@@ -150,4 +153,4 @@ export function WebCard({
       </div>
     </article>
   );
-}
+});

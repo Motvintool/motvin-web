@@ -1,5 +1,6 @@
 'use client';
 
+import { LIST_AHEAD, LIST_STEP, showingLine } from '@/lib/inspirations/listing';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -132,16 +133,44 @@ export function SiteGrid({ screens, app, apps, tab, empty, onRemoveItem, textHig
       return next;
     });
   const selected = screens.filter((s) => selectedIds.has(s.id));
+  // A batch at a time, as every list of screens (listing.ts): the next as the visitor scrolls near the end.
+  const listKey = `${screens.length}:${screens[0]?.id ?? ''}:${screens[screens.length - 1]?.id ?? ''}`;
+  const [shown, setShown] = useState<{ key: string; count: number }>({ key: listKey, count: LIST_STEP.screens });
+  if (shown.key !== listKey) setShown({ key: listKey, count: LIST_STEP.screens });
+  const visible = screens.slice(0, shown.count);
+  const more = visible.length < screens.length;
+  const [end, setEnd] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!end || !more) return;
+    const near = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      // The first batch stays the first batch until the visitor scrolls: while the cards' pictures are still
+      // loading the page is short, and the end of the list would pull in a second batch at once.
+      if (window.scrollY === 0) return;
+      setShown((prev) => ({ ...prev, count: prev.count + LIST_STEP.screens }));
+    }, { rootMargin: LIST_AHEAD });
+    near.observe(end);
+    // A first scroll re-checks it (the observer only speaks when the end crosses the edge).
+    const onScroll = () => { near.unobserve(end); near.observe(end); };
+    window.addEventListener('scroll', onScroll, { once: true, passive: true });
+    return () => {
+      near.disconnect();
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, [end, more, visible.length]);
   if (!screens.length) return <>{empty}</>;
+  const unit = tab === 'sections' ? 'section' : tab === 'full-page' ? 'page' : 'screen';
   return (
     <>
       <div className="ins-grid ins-site-grid" role="list">
-        {screens.map((screen) => {
+        {visible.map((screen) => {
           const of = appOf(screen);
           const cardTab = tab ?? (isSiteSection(screen) ? 'sections' : 'full-page');
           return of ? <SiteCard key={screen.id} screen={screen} app={of} tab={cardTab} href={hrefFor(screen)} selected={selectedIds.has(screen.id)} onToggleSelect={() => toggle(screen.id)} namesSite={!app} onRemove={onRemoveItem ? () => onRemoveItem(screen.id) : undefined} highlights={cardTab === 'sections' ? textHighlights?.[screen.id] : undefined} /> : null;
         })}
       </div>
+      {more && <div ref={setEnd} className="ins-grid-sentinel" aria-hidden />}
+      {more && <p className="ins-list-showing">{showingLine(visible.length, screens.length, unit)}</p>}
       {selected.length > 0 && (
         <FloatCollectionBar
           screens={selected}
@@ -194,7 +223,8 @@ function SiteCard({ screen, app, tab, href, selected, onToggleSelect, namesSite 
           <button
             type="button"
             className={`ins-card-select-ring ${selected ? 'is-selected' : ''}`}
-            aria-label={selected ? `Deselect ${title}` : `Select ${title}`}
+            // A screen reader hears the site with it ("Select Ramp Home"): every site has a Home, a Hero.
+            aria-label={selected ? `Deselect ${app.name} ${title}` : `Select ${app.name} ${title}`}
             aria-pressed={selected}
             onClick={(event) => {
               event.preventDefault();
@@ -245,7 +275,7 @@ function SiteCard({ screen, app, tab, href, selected, onToggleSelect, namesSite 
                   if (!selected) onToggleSelect();
                 }}
               >
-                {selected ? 'Saved' : 'Save'}
+                {selected ? 'Selected' : 'Save'}
               </button>
               <button type="button" className="ins-btn-copy" onClick={(e) => void shot.copyPng(e)}>Copy</button>
             </div>

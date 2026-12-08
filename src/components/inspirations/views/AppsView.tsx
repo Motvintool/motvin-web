@@ -164,6 +164,7 @@ export function AppsView({ week = false }: { week?: boolean }) {
         loading={loading}
         webLayout={platforms.every(isDesktopPlatform)}
         platforms={platforms}
+        unit={showOnly === 'site' ? 'site' : showOnly === 'webapp' ? 'web app' : undefined}
         emptyTitle={
           narrowed || (params.get('platform') && !week) ? 'No apps match these filters' : week ? 'No new apps this week' : 'No apps here yet'
         }

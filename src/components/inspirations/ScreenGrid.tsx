@@ -10,6 +10,7 @@ import { WebScreenCard } from './WebScreenCard';
 
 import { useApps } from './useApps';
 import { ScreenGridSkeleton } from './Skeletons';
+import { LIST_AHEAD, LIST_STEP, showingLine } from '@/lib/inspirations/listing';
 
 /**
  * Fixed-size gallery: every card is the same 380x590 footprint (see
@@ -17,9 +18,11 @@ import { ScreenGridSkeleton } from './Skeletons';
  * longer vary in height there is nothing to bin-pack — plain CSS Grid handles
  * placement.
  *
- * Infinite loading: a sentinel below the grid calls `onLoadMore` when it
- * scrolls into view. Cards use `content-visibility: auto` (CSS) so off-screen
- * rows cost nothing to keep mounted.
+ * Loading, the same for every list of screens (listing.ts): LIST_STEP.screens at a time, the next batch as the
+ * visitor scrolls near the end, and "Showing 12 of 1,912 screens" under the grid while more are left. With
+ * `onLoadMore` the caller brings each batch (from the server) and the grid shows what it's given; without it the
+ * grid has them all and shows them a batch at a time itself. Cards use `content-visibility: auto` (CSS) so
+ * off-screen rows cost nothing to keep mounted.
  */
 
 export function ScreenGrid({
@@ -39,8 +42,14 @@ export function ScreenGrid({
   saveItem,
   prototype,
   storeShots,
+  total,
+  unit = 'screen',
 }: {
   screens: Screen[];
+  /** How many there are in all, for "Showing 12 of N" (by default, the screens given). */
+  total?: number;
+  /** What the line counts ("screen", "section", "page"). */
+  unit?: string;
   /** Overrides the shared app lookup; omit and the grid fetches it itself. */
   apps?: Map<string, App>;
   loading?: boolean;
@@ -70,6 +79,14 @@ export function ScreenGrid({
   /** The app's store screenshots on the platform shown: a "Screenshots" card after the prototype (StoreShotsCard). */
   storeShots?: { set: StoreShotSet; app: App; platform: Platform; downloadable?: boolean };
 }) {
+  // Without onLoadMore, the grid shows the screens it has a batch at a time (a new list starts over).
+  const listKey = `${screens.length}:${screens[0]?.id ?? ''}:${screens[screens.length - 1]?.id ?? ''}`;
+  const [shownState, setShownState] = useState<{ key: string; count: number }>({ key: listKey, count: LIST_STEP.screens });
+  if (!onLoadMore && shownState.key !== listKey && !screens.slice(0, shownState.count).every((s, i) => s.id === screens[i]?.id)) {
+    setShownState({ key: listKey, count: LIST_STEP.screens });
+  }
+  const shownScreens = onLoadMore ? screens : screens.slice(0, shownState.count);
+  const moreHere = !onLoadMore && shownScreens.length < screens.length;
   const fetchedApps = useApps();
   const apps = appsOverride ?? fetchedApps;
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -98,18 +115,22 @@ export function ScreenGrid({
   }, [saveItem, screens]);
 
   useEffect(() => {
-    if (!hasMore || !onLoadMore || loading) return;
+    const more = onLoadMore ? hasMore && !loading : moreHere;
+    if (!more) return;
     const el = sentinelRef.current;
     if (!el) return;
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) onLoadMore();
+        if (!entries.some((e) => e.isIntersecting)) return;
+        if (onLoadMore) onLoadMore();
+        else setShownState((prev) => ({ key: listKey, count: prev.count + LIST_STEP.screens }));
       },
-      { rootMargin: '900px 0px' },
+      { rootMargin: LIST_AHEAD },
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [hasMore, onLoadMore, loading, screens.length]);
+  }, [hasMore, onLoadMore, loading, moreHere, listKey, shownScreens.length]);
+  const allCount = total ?? (onLoadMore ? undefined : screens.length);
 
   // The first page is on its way: placeholders in the same layout the screens will land in.
   if (loading && screens.length === 0) {
@@ -136,7 +157,7 @@ export function ScreenGrid({
           />
         )}
         {storeShots && <StoreShotsCard set={storeShots.set} app={storeShots.app} platform={storeShots.platform} downloadable={storeShots.downloadable} />}
-        {screens.map((screen, index) => (
+        {shownScreens.map((screen, index) => (
           webLayout ? <WebScreenCard
             key={screen.id}
             screen={screen}
@@ -161,11 +182,12 @@ export function ScreenGrid({
           />
         ))}
       </div>
-      {(hasMore || loading) && (
+      {(hasMore || loading || moreHere) && (
         <div ref={sentinelRef} className="ins-grid-sentinel" aria-hidden>
           {loading && <span className="ins-spinner" />}
         </div>
       )}
+      {allCount !== undefined && shownScreens.length < allCount && <p className="ins-list-showing">{showingLine(shownScreens.length, allCount, unit)}</p>}
       {selectedScreens.length > 0 && (
         <FloatCollectionBar
           screens={selectedScreens}

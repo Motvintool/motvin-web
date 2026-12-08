@@ -197,7 +197,8 @@ export function FilteredGallery({
       ? Promise.resolve<Page<Screen>>({ items: [], total: 0, limit: 0, offset: 0, nextOffset: null })
       : inspirationsApi.listScreens(withDefaultPlatform(parseFilters(new URLSearchParams(query))), 0, (keySort as ScreenSort) || 'curated', {
           app: appId ?? (keyApps || undefined),
-          element: keyElement || undefined,
+          // The UI Elements page lists the screens that have elements (`any`), as its count says.
+          element: keyElement || (active === 'ui-elements' ? 'any' : undefined),
         }))
       .then((page: Page<Screen>) => {
         if (cancelled) return;
@@ -220,7 +221,7 @@ export function FilteredGallery({
     inspirationsApi
       .listScreens(withDefaultPlatform(parseFilters(new URLSearchParams(query))), pages.next, (keySort as ScreenSort) || 'curated', {
         app: appId ?? (keyApps || undefined),
-        element: keyElement || undefined,
+        element: keyElement || (active === 'ui-elements' ? 'any' : undefined),
       })
       .then((page) => {
         setPages((prev) =>
@@ -401,6 +402,7 @@ export function FilteredGallery({
               loading={textOn ? textLoading || !textHits : (!ready && shownItems.length === 0) || loadingMore}
               hasMore={!textOn && ready && pages.next !== null}
               onLoadMore={loadMore}
+              total={textOn ? undefined : pages.total}
               textHighlights={textOn ? textHits?.textHighlights : undefined}
               // On UI Elements, a selection saves as UI elements: the one
               // being browsed, else the screen's first.

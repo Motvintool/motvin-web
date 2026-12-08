@@ -1,5 +1,7 @@
 'use client';
 
+import { LIST_AHEAD, LIST_STEP, showingLine } from '@/lib/inspirations/listing';
+import { isJourney } from '@/lib/inspirations/journeys';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { inspirationsApi } from '@/lib/inspirations/api';
@@ -20,7 +22,7 @@ import { useMeta } from '../useMeta';
 import { usePaletteApps } from '../usePaletteApps';
 
 /** Flows shown at first; scrolling to the end of the list shows the next batch. */
-const PAGE = 24;
+const PAGE = LIST_STEP.flows;
 
 /**
  * /inspirations/flows — stored multi-screen journeys.
@@ -57,7 +59,7 @@ export function FlowsView() {
   // The pills offer only what this platform has: every flow (all categories), then the categories and kinds of
   // the real journeys on the browsed platform — a choice that lists nothing never shows.
   const { data: allFlows } = useAsync(() => inspirationsApi.listFlows(), 'flows:all');
-  const onPlatform = (allFlows ?? []).filter((f) => platforms.includes(f.platform) && f.screenIds.length > 1);
+  const onPlatform = (allFlows ?? []).filter((f) => platforms.includes(f.platform) && isJourney(f));
   const hasCategory = new Set<string>(onPlatform.map((f) => f.category));
   const hasKind = new Set<string>(onPlatform.flatMap((f) => (f.kind ? [f.kind] : [])));
   const categoryOptions = meta.taxonomy.flowCategories
@@ -65,9 +67,9 @@ export function FlowsView() {
     .map((c) => ({ value: c, label: flowCategoryLabel(c) }));
   const kindOptions = FLOW_KINDS.filter((k) => !allFlows || hasKind.has(k) || k === kind).map((k) => ({ value: k, label: k }));
 
-  // Real journeys only, as Mobbin lists them: a section heading with one screen of its own is not a flow.
+  // Every flow, but not a section title (a heading with flows under it) — journeys.ts.
   const visible = (flows ?? []).filter(
-    (f) => platforms.includes(f.platform) && f.screenIds.length > 1 && (!kind || f.kind === kind) && (!colour.appIds || colour.appIds.has(f.appId)),
+    (f) => platforms.includes(f.platform) && isJourney(f) && (!kind || f.kind === kind) && (!colour.appIds || colour.appIds.has(f.appId)),
   );
   const loading = flowsLoading || !colour.ready;
   const narrowed = Boolean(category || kind || colour.palette.length || params.get('platform'));
@@ -104,7 +106,7 @@ export function FlowsView() {
       ([entry]) => {
         if (entry.isIntersecting) setShown((prev) => ({ ...prev, count: prev.count + PAGE }));
       },
-      { rootMargin: '800px 0px' },
+      { rootMargin: LIST_AHEAD },
     );
     seen.observe(end);
     return () => seen.disconnect();
@@ -130,8 +132,9 @@ export function FlowsView() {
       {/* Same toolbar shape as the Screens page: one pill per dimension.
           Category is single-select because the flows API takes one category;
           Platform only appears once the library actually spans more than one. */}
-      <ToolbarRow total={loading ? null : visible.length} unit="flow">
-        <NavPill counts={meta.counts} />
+      {/* The count in the page pill ("Flows 623"), where every list page has it. */}
+      <ToolbarRow total={null} unit="flow">
+        <NavPill counts={meta.counts} activeCount={loading ? null : visible.length} />
         {/* The colour filter just after the page switch, where Screens has it. */}
         <PaletteFilter selected={colour.palette} onChange={colour.setPalette} counts={colour.counts} align="start" />
         <FilterPill
@@ -180,6 +183,7 @@ export function FlowsView() {
         <>
           <FlowList entries={entries ?? []} apps={apps} />
           {hasMore && <div ref={endRef} aria-hidden />}
+          {hasMore && entries && <p className="ins-list-showing">{showingLine(entries.length, visible.length, 'flow')}</p>}
         </>
       )}
     </>

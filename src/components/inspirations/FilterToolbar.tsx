@@ -308,9 +308,15 @@ export function NavPill({
   counts,
   activeCount = null,
   websSwitch,
+  siteSearch,
 }: {
   counts: LibraryCounts | null;
   activeCount?: number | null;
+  /**
+   * A search on the Sites page (?q= or ?text=): its Full Pages and Sections keep the words and count what matches,
+   * so switching between them never drops the search (the search box's "15 pages, 27 sections" are both in reach).
+   */
+  siteSearch?: { param: 'q' | 'text'; words: string; pages: number | null; sections: number | null };
   /** Explore on Webs: a Web Apps / Sites chip inside the pill, which flips the gallery between the two libraries. */
   websSwitch?: { value: 'webapps' | 'sites'; onChange: (next: 'webapps' | 'sites') => void };
 }) {
@@ -323,10 +329,13 @@ export function NavPill({
   useAutoFocusMenu(open, ref);
   const webs = isWebsPlatforms(browsedPlatforms(searchParams));
   // A website's pages and sections, counted for the Webs submenu (asked for only in Webs).
-  const { data: sitePages } = useAsync(() => (webs ? inspirationsApi.listSiteScreens('page', '', 1000) : Promise.resolve([])), `navpill-site-pages:${webs}`);
-  const { data: siteSections } = useAsync(() => (webs ? inspirationsApi.listSiteScreens('section', '', 1000) : Promise.resolve([])), `navpill-site-sections:${webs}`);
+  const { data: sitePages } = useAsync(() => (webs ? inspirationsApi.listAllSiteScreens('page') : Promise.resolve([])), `navpill-site-pages:${webs}`);
+  const { data: siteSections } = useAsync(() => (webs ? inspirationsApi.listAllSiteScreens('section') : Promise.resolve([])), `navpill-site-sections:${webs}`);
 
-  const kinds = CONTENT_KINDS.filter((k) => k.kind !== 'apps').map((k): NavEntry => ({ key: k.kind, label: k.label, href: k.href, count: counts?.[k.kind] }));
+  const searchQuery = siteSearch?.words ? new URLSearchParams({ [siteSearch.param]: siteSearch.words }).toString() : '';
+
+  // Each counted as its page lists it: Patterns lists screens (those the patterns were found on).
+  const kinds = CONTENT_KINDS.filter((k) => k.kind !== 'apps').map((k): NavEntry => ({ key: k.kind, label: k.label, href: k.href, count: k.kind === 'patterns' ? counts?.['pattern-screens'] ?? counts?.patterns : counts?.[k.kind] }));
   // Each platform's own list of apps leads its submenu, so it is in reach without knowing the row is a link too
   // (and on a phone, where a tap on the row only opens its list).
   const allApps = [...useApps().values()];
@@ -352,8 +361,8 @@ export function NavPill({
           href: websitesList,
           sub: [
             { key: 'sites-list', label: 'All sites', href: websitesList, count: websitesCount },
-            { key: 'full-pages', label: 'Full Pages', href: INSPIRATIONS_ROUTES.sites, count: sitePages?.length },
-            { key: 'sections', label: 'Sections', href: `${INSPIRATIONS_ROUTES.sites}?tab=sections`, count: siteSections?.length },
+            { key: 'full-pages', label: 'Full Pages', href: `${INSPIRATIONS_ROUTES.sites}${searchQuery ? `?${searchQuery}` : ''}`, count: siteSearch ? siteSearch.pages ?? undefined : sitePages?.length },
+            { key: 'sections', label: 'Sections', href: `${INSPIRATIONS_ROUTES.sites}?tab=sections${searchQuery ? `&${searchQuery}` : ''}`, count: siteSearch ? siteSearch.sections ?? undefined : siteSections?.length },
           ],
         },
         'divider',
@@ -363,7 +372,8 @@ export function NavPill({
     : [
         // Apps (iOS), laid out as Webs is: Apps › (its list, then its kinds), and New this week set apart.
         { key: 'explore', label: 'Explore', href: INSPIRATIONS_ROUTES.explore },
-        { key: 'apps', label: 'Apps', href: INSPIRATIONS_ROUTES.apps, sub: [{ key: 'apps-list', label: 'All apps', href: INSPIRATIONS_ROUTES.apps, count: counts?.apps }, ...kinds, shotsEntry('ios')] },
+        // Screenshots only once an app has a set, as in Web Apps: an entry that opens an empty page is never offered.
+        { key: 'apps', label: 'Apps', href: INSPIRATIONS_ROUTES.apps, sub: [{ key: 'apps-list', label: 'All apps', href: INSPIRATIONS_ROUTES.apps, count: counts?.apps }, ...kinds, ...(shotsOn('ios') ? [shotsEntry('ios')] : [])] },
         'divider',
         { key: 'new', label: 'New this week', href: INSPIRATIONS_ROUTES.newThisWeek },
       ];

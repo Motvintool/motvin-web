@@ -1,3 +1,4 @@
+import { LIST_STEP } from './listing';
 import { appCardScreens } from './cover';
 import type { ScreenFilters } from './filters';
 import type {
@@ -145,6 +146,10 @@ export type SearchResults = {
   patterns: Pattern[];
   total: number;
   screenTotal: number;
+  /** Result screens with recorded UI elements, all of them (the UI Elements tab's count). */
+  elementScreenTotal?: number;
+  /** The result patterns' screens after the filters, all of them (the Patterns tab's count). */
+  patternScreenTotal?: number;
   textHighlights?: Record<string, Array<{ left: number; top: number; width: number; height: number }>>;
   /**
    * Screens per filter value among the matches, each dimension counted with every other filter applied — so a
@@ -163,13 +168,17 @@ const EMPTY_SEARCH: SearchResults = {
   screenTotal: 0,
 };
 
-export const PAGE_SIZE = 30;
+/** A list's batch of screens from the server: every list's own (listing.ts). */
+export const PAGE_SIZE = LIST_STEP.screens;
 
 /** How many apps one /app-cards request asks about (the backend's MAX_APP_CARDS). */
 const APP_CARDS_PER_REQUEST = 100;
 
 /** What one app holds on the platforms asked about (inspirationsApi.appFacets). */
 export type AppFacets = Record<'screens' | 'ui' | 'flows' | 'looks', string[]>;
+
+/** The backend's ceiling for one site-screens request (SITE_SCREENS_MAX there): far above the library's size. */
+const ALL_SITE_SCREENS = 50000;
 
 export const inspirationsApi = {
   /**
@@ -206,6 +215,14 @@ export const inspirationsApi = {
   },
 
   /** Every website's pages (or sections) of one type — a website's Z grid. Websites only, never web apps or iOS. */
+  /**
+   * Every site page (or section) in the library, never a capped share of them. Use this, not a big number
+   * passed to listSiteScreens: a fixed "1000" once dropped 218 of 1218 sections from every grid and count.
+   */
+  listAllSiteScreens(kind: 'page' | 'section'): Promise<Screen[]> {
+    return this.listSiteScreens(kind, '', ALL_SITE_SCREENS);
+  },
+
   listSiteScreens(kind: 'page' | 'section', type = '', limit = 80): Promise<Screen[]> {
     const params = new URLSearchParams({ kind, limit: String(limit) });
     if (type) params.set('type', type);

@@ -1,11 +1,15 @@
 'use client';
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { isJourney } from '@/lib/inspirations/journeys';
 import { isOverlayMove } from './useFitResults';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { EMPTY_FILTERS, browsedPlatforms, isWebsPlatforms } from '@/lib/inspirations/filters';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
+import { searchResultsOn, type ResultKind } from '@/lib/inspirations/searchResults';
+import { findByName, squash } from '@/lib/inspirations/fuzzy';
+import { countOf, formatCount } from '@/lib/inspirations/listing';
 import { inspirationsApi, invalidateInspirationsCache, libraryVersion } from '@/lib/inspirations/api';
 import { OPEN_SEARCH_EVENT, type SearchSection } from '@/lib/inspirations/openSearch';
 import { suggestQueries, type SearchSuggestion } from '@/lib/inspirations/search';
@@ -16,7 +20,7 @@ import { isDesktopPlatform } from '@/lib/inspirations/types';
 import { IMAGE_SIZE, optimizedImage } from '@/lib/inspirations/optimizedImage';
 import { AppLogo } from './AppLogo';
 import { siteTabContent } from './SitePages';
-import { searchWords, siteMatches, siteSearchSummary } from '@/lib/inspirations/siteMatch';
+import { searchWords, siteMatches, siteSearchSummary, siteTypeHint } from '@/lib/inspirations/siteMatch';
 import { RequestAppModal } from './RequestAppModal';
 import { FLOW_PARAM } from './FlowPreview';
 import { AppleIcon, ChevronDownIcon, CloseIcon, SearchIcon, WebAppIcon, WebIcon } from './Icons';
@@ -98,10 +102,6 @@ const TYPE_FLOW_WORDS: Partial<Record<ScreenType, string[]>> = {
   cart: ['cart', 'bag', 'basket'],
 };
 
-/** A count as people read it at a glance: 1.6K rather than 1,642. */
-function formatCount(n: number): string {
-  return new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
-}
 
 /** The two clearest screens of a type among the library's curated ones. The type tags and flow names are both
  *  loose (an event menu filed under "creating an account", a loading skeleton under "home"), so what the
@@ -205,6 +205,10 @@ function loadRecentSearches(): RecentSearch[] {
  * Global search — the heart of the product. Debounced suggestions, keyboard
  * navigation, ⌘K / Ctrl K to focus from anywhere, Enter to run the query.
  */
+
+/** How many of this platform's suggestion rows show before "Show all N"; and how many are fetched (all). */
+const SUGGESTIONS_SHOWN = 7;
+const SUGGESTIONS_ALL = 200;
 export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?: boolean; className?: string }) {
   // A phone's search field is too narrow for the whole line: the short one there.
   const placeholder = useMediaQuery(SHEET_QUERY) ? 'Search apps…' : 'Search apps, sites, flows & screens';
@@ -224,8 +228,11 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
   const [value, setValue] = useState(params.get('q') ?? (pathname.startsWith(INSPIRATIONS_ROUTES.sites) ? params.get('text') : null) ?? '');
   const [open, setOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
+  // Every matching row is fetched; the first few show, and "Show all N" opens the rest (reset as the words change).
+  const [allRowsShown, setAllRowsShown] = useState(false);
   const [active, setActive] = useState(-1);
-  const [activeSearchAction, setActiveSearchAction] = useState<'search' | 'screenshot' | null>('search');
+  // 'showall': the "Show all N" row, reached by the arrow keys between this platform's rows and the others'.
+  const [activeSearchAction, setActiveSearchAction] = useState<'search' | 'screenshot' | 'showall' | null>('search');
   const [section, setSection] = useState<SearchSection>('top');
   // Phones swap the section tab list for a dropdown pill (see .ins-search-nav-dropdown).
   const [navMenuOpen, setNavMenuOpen] = useState(false);
@@ -265,7 +272,11 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
   const [flows, setFlows] = useState<Flow[]>([]);
   // Whether iOS and Web Apps have anything for the words typed, asked quietly a moment after typing stops: a row to
   // another platform shows only when it leads somewhere ("Footer on iOS" with nothing there would open an empty page).
-  const [otherHas, setOtherHas] = useState<{ q: string; ios: boolean; webapp: boolean } | null>(null);
+  // For the words typed: each other platform's search page (where it lands, how many screens it shows), and how many
+  // screens (or site sections) show the words as text — the numbers the rows show, the same the pages then show.
+  type Landing = { href: string; screens: number } | null;
+  // `here`: where the Search row (Enter) lands on this platform — its opening tab and that tab's number.
+  const [otherHas, setOtherHas] = useState<{ q: string; scope: ModalScope; ios: Landing; webapp: Landing; text: number; here: { kind: ResultKind; count: number } | null } | null>(null);
   // Every site page and section, for the Sites tab (asked for once it's opened on Webs).
   const [siteShots, setSiteShots] = useState<{ pages: Screen[]; sections: Screen[] } | null>(null);
   /** Goes up when the library changed since the box last opened (an app, web app or site added): everything reloads. */
@@ -313,10 +324,16 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     if (show === 'sites' || show === 'webs' || pathname.startsWith(INSPIRATIONS_ROUTES.sites)) return 'site';
     return /^\/inspirations\/?$/.test(pathname) ? 'site' : 'webapp';
   })();
+  // A Sites search is its words too: the Sites list's own ?q, or its Text in Screenshot (?text) — so the box shows
+  // what was searched, as it does after any other search.
+  const urlQuery = params.get('q') ?? (pathname.startsWith(INSPIRATIONS_ROUTES.sites) ? params.get('text') : null) ?? '';
   const [seenOpen, setSeenOpen] = useState(open);
   if (open !== seenOpen) {
     setSeenOpen(open);
     if (open) setModalScope(browsedScope);
+    // Closed without searching (Esc, a click outside): the header box goes back to what the page searched for,
+    // not words that were typed and dropped. A search that was run changes the page's words, and the box follows.
+    else setValue(urlQuery);
   }
 
   // Another part of the page (the Explore columns' titles) asks for the modal on a given
@@ -335,9 +352,6 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
 
   // Keep the field in sync when the URL query changes (Back/Forward). Adjusts
   // state during render — React's documented pattern for deriving from props.
-  // A Sites search is its words too: the Sites list's own ?q, or its Text in Screenshot (?text) — so the box shows
-  // what was searched, as it does after any other search.
-  const urlQuery = params.get('q') ?? (pathname.startsWith(INSPIRATIONS_ROUTES.sites) ? params.get('text') : null) ?? '';
   const [seenUrlQuery, setSeenUrlQuery] = useState(urlQuery);
   if (urlQuery !== seenUrlQuery) {
     setSeenUrlQuery(urlQuery);
@@ -349,6 +363,8 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
   // happens to be plain-text focused — the per-input Escape handler this
   // replaced only fired while focus was still sitting in the search field
   // itself, so tabbing into the results list and pressing Escape did nothing.
+  // Set when the arrow keys move the highlight, so only then does the list scroll to it.
+  const keyMovedRef = useRef(false);
   const handleKeyDownRef = useRef<((e: globalThis.KeyboardEvent | React.KeyboardEvent) => void) | null>(null);
 
   useEffect(() => {
@@ -416,9 +432,10 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     if (!open) return;
     let cancelled = false;
     const t = window.setTimeout(() => {
-      suggestQueries(value, undefined, modalScope ? platformsOf(modalScope) : undefined).then((s: SearchSuggestion[]) => {
+      suggestQueries(value, SUGGESTIONS_ALL, modalScope ? platformsOf(modalScope) : undefined).then((s: SearchSuggestion[]) => {
         if (!cancelled) {
           setSuggestions(s);
+          setAllRowsShown(false);
           setActive(-1);
           setActiveSearchAction('search');
         }
@@ -524,7 +541,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
   useEffect(() => {
     if (!open || !modalScope || siteShots) return;
     let cancelled = false;
-    Promise.all([inspirationsApi.listSiteScreens('page', '', 1000), inspirationsApi.listSiteScreens('section', '', 1000)]).then(([pages, sections]) => {
+    Promise.all([inspirationsApi.listAllSiteScreens('page'), inspirationsApi.listAllSiteScreens('section')]).then(([pages, sections]) => {
       if (!cancelled) setSiteShots({ pages, sections });
     }).catch(() => undefined);
     return () => {
@@ -537,10 +554,13 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     if (!open || !q || !modalScope) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      const has = (platform: 'ios' | 'webapp') =>
-        modalScope === platform ? Promise.resolve(false) : inspirationsApi.search(q, undefined, undefined, { limit: 1 }, { platform }).then((r) => r.total > 0).catch(() => false);
-      Promise.all([has('ios'), has('webapp')]).then(([ios, webapp]) => {
-        if (!cancelled) setOtherHas({ q, ios, webapp });
+      const landing = (platform: 'ios' | 'webapp'): Promise<Landing> =>
+        modalScope === platform ? Promise.resolve(null) : searchResultsOn(q, platform).then((r) => (r.screens ? r : null)).catch(() => null);
+      // Text in Screenshot counts what its page shows: this platform's screens, or on Sites its sections.
+      const text = inspirationsApi.search(q, 'text', undefined, { limit: 1 }, { platform: modalScope }).then((r) => r.total).catch(() => 0);
+      const here = modalScope === 'site' ? Promise.resolve(null) : searchResultsOn(q, modalScope).then((r) => r.opens).catch(() => null);
+      Promise.all([landing('ios'), landing('webapp'), text, here]).then(([ios, webapp, textTotal, hereOpens]) => {
+        if (!cancelled) setOtherHas({ q, scope: modalScope, ios, webapp, text: textTotal, here: hereOpens });
       });
     }, 300);
     return () => {
@@ -587,15 +607,16 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
       // An app picked from the suggestions opens that app again, as the suggestion did, rather than a search.
       ...(suggestion && recentSearchIconFor(trimmedQuery, suggestion) === 'app' ? { href: suggestion.href } : {}),
     };
-    // A word searched as text in screenshots and as a plain search are two searches: each keeps its own chip.
+    // A word searched as text in screenshots and as a plain search are two searches, and so is one word on two
+    // platforms ("pricing (Sites)", "pricing (iOS)"): each keeps its own chip.
     setRecentSearches((searches) => [
       search,
-      ...searches.filter(({ query: existingQuery, mode: existingMode }) => existingQuery.toLocaleLowerCase() !== trimmedQuery.toLocaleLowerCase() || existingMode !== mode),
+      ...searches.filter(({ query: existingQuery, mode: existingMode, scope: existingScope }) => existingQuery.toLocaleLowerCase() !== trimmedQuery.toLocaleLowerCase() || existingMode !== mode || (existingScope ?? null) !== (scope ?? null)),
     ].slice(0, 6));
   }, []);
 
-  const removeRecentSearch = useCallback((query: string, mode?: 'text') => {
-    setRecentSearches((searches) => searches.filter((search) => search.query !== query || search.mode !== mode));
+  const removeRecentSearch = useCallback((query: string, mode?: 'text', scope?: ModalScope | null) => {
+    setRecentSearches((searches) => searches.filter((search) => search.query !== query || search.mode !== mode || (search.scope ?? null) !== (scope ?? null)));
   }, []);
 
   useEffect(() => {
@@ -671,11 +692,13 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     if (!q || !modalScope) return [];
     const named = `${q.charAt(0).toUpperCase()}${q.slice(1)}`;
     const rows: (SearchSuggestion & { platform: ModalScope })[] = [];
-    const checked = otherHas?.q === q ? otherHas : null;
+    const checked = otherHas?.q === q && otherHas.scope === modalScope ? otherHas : null;
     const lower = q.toLocaleLowerCase();
     // The words name an app ("canva"): only the platforms it is on, each opening it there — never another
     // platform's screens that merely mention the name ("Canva on iOS" when Canva has no iOS app).
-    const namedApp = allApps.find((app) => app.name.toLocaleLowerCase() === lower);
+    // The app the words name: as written, or the only one they find (half a name, "chat gpt", a small typo).
+    const found = findByName(allApps, lower, (app) => app.name);
+    const namedApp = allApps.find((app) => squash(app.name) === squash(lower)) ?? (found.length === 1 ? found[0] : undefined);
     // The words name a category ("education"): that category's list on the other platform, as on this one.
     const industry = industries.find((key) => key === lower || (INDUSTRY_LABEL[key as Industry] ?? key).toLocaleLowerCase() === lower);
     // Written as its own name is ("SaaS", "Canva"), not as typed.
@@ -690,14 +713,14 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     const appRow = (platform: 'ios' | 'webapp') => {
       if (!namedApp?.platforms.includes(platform)) return null;
       const count = namedApp.platformCounts?.[platform]?.screens ?? 0;
-      return { hint: `${namedApp.name}’s ${platform === 'ios' ? 'iOS app' : 'web app'}${count ? ` · ${count} screens` : ''}`, href: INSPIRATIONS_ROUTES.app(namedApp, platform), iconSrc: inspirationsApi.mediaUrl(namedApp.logo) ?? undefined };
+      return { hint: `${namedApp.name}’s ${platform === 'ios' ? 'iOS app' : 'web app'}${count ? ` · ${countOf(count, 'screen')}` : ''}`, href: INSPIRATIONS_ROUTES.app(namedApp, platform), iconSrc: inspirationsApi.mediaUrl(namedApp.logo) ?? undefined };
     };
     const rowFor = (platform: 'ios' | 'webapp') => {
       if (namedApp) return appRow(platform);
       if (industry) return categoryRow(platform);
-      return (platform === 'ios' ? checked?.ios : checked?.webapp)
-        ? { hint: platform === 'ios' ? 'iOS screens' : 'Web App screens', href: `${INSPIRATIONS_ROUTES.searchFor(q)}&platform=${platform === 'ios' ? 'ios' : 'web'}` }
-        : null;
+      // The page these words land on there, and the number it shows.
+      const there = platform === 'ios' ? checked?.ios : checked?.webapp;
+      return there ? { hint: countOf(there.screens, `${platform === 'ios' ? 'iOS' : 'Web App'} screen`), href: there.href } : null;
     };
     const iosRow = modalScope !== 'ios' ? rowFor('ios') : null;
     if (iosRow) rows.push({ platform: 'ios', label: `${shown} on iOS`, ...iosRow });
@@ -710,11 +733,14 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
       const one = found.sites.length === 1 ? found.sites[0] : null;
       // A site named ("apple"): that site itself. Several: the Sites list. Else the pages and sections whose own
       // words have it ("mention it": every one the words are in, not only those of that type).
-      const mention = [found.pages && `${found.pages} ${found.pages === 1 ? 'page' : 'pages'}`, found.sections && `${found.sections} ${found.sections === 1 ? 'section' : 'sections'}`].filter(Boolean).join(', ');
+      const mention = [found.pages && `${countOf(found.pages, 'page', 'pages')}`, found.sections && `${countOf(found.sections, 'section', 'sections')}`].filter(Boolean).join(', ');
       const site = one
-        ? { hint: `${one.app.name}’s site · ${one.pages} ${one.pages === 1 ? 'page' : 'pages'}`, href: INSPIRATIONS_ROUTES.app(one.app, 'site'), iconSrc: inspirationsApi.mediaUrl(one.app.logo) ?? undefined }
+        ? { hint: `${one.app.name}’s site · ${countOf(one.pages, 'page', 'pages')}`, href: INSPIRATIONS_ROUTES.app(one.app, 'site'), iconSrc: inspirationsApi.mediaUrl(one.app.logo) ?? undefined }
         : found.sites.length > 1
           ? { hint: `${found.sites.length} sites`, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&q=${encodeURIComponent(q)}` }
+          : found.typed
+            // The words name a type ("pricing"): that type's own counts and list, as the Sites row of the box says.
+            ? siteTypeHint(found.typed, INSPIRATIONS_ROUTES.sites)
           : mention
             ? { hint: `${mention} mention it`, href: `${INSPIRATIONS_ROUTES.sites}?platform=web${found.pages ? '' : '&tab=sections'}&q=${encodeURIComponent(q)}` }
             : null;
@@ -722,21 +748,66 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     }
     return rows;
   })();
-  const modalSuggestions: (SearchSuggestion & { platform?: ModalScope })[] = [...suggestions.slice(0, 12 - otherPlatforms.length), ...otherPlatforms];
+  // Text in Screenshot's count for the words typed, once known (null while it's being counted).
+  const textFound = otherHas?.q === value.trim() && otherHas.scope === modalScope ? otherHas.text : null;
+  // The Search row's number: what Enter opens (runSearch), counted as that page counts it.
+  const searchFound = ((): string | null => {
+    const q = value.trim();
+    if (!q || !modalScope) return null;
+    const plural = countOf;
+    // An app's exact name on this platform opens that app: its own screens (a site: its pages).
+    const named = allApps.find((app) => app.name.toLocaleLowerCase() === q.toLocaleLowerCase());
+    if (named?.platforms.includes(modalScope)) {
+      if (modalScope === 'site') return siteShots ? plural(siteShots.pages.filter((sc) => sc.appId === named.id).length, 'page') : null;
+      const n = named.platformCounts?.[modalScope]?.screens;
+      return n === undefined ? null : plural(n, 'screen');
+    }
+    // Sites: the Sites list with those words — its pages (and sections), as SitesView matches them.
+    if (modalScope === 'site') {
+      if (!siteShots) return null;
+      const words = searchWords(q);
+      const hits = (list: Screen[]) => list.filter((sc) => siteMatches(sc, words, allApps.find((a) => a.id === sc.appId)?.name)).length;
+      const pages = hits(siteShots.pages);
+      const sections = hits(siteShots.sections);
+      return pages ? `${plural(pages, 'page')}${sections ? `, ${plural(sections, 'section')}` : ''}` : plural(sections, 'section');
+    }
+    const here = otherHas?.q === q && otherHas.scope === modalScope ? otherHas.here : null;
+    if (!here) return null;
+    const unit = { apps: ['app', 'apps'], screens: ['screen', 'screens'], 'ui-elements': ['UI element', 'UI elements'], patterns: ['pattern screen', 'pattern screens'], flows: ['flow', 'flows'] }[here.kind];
+    return plural(here.count, unit[0], unit[1]);
+  })();
+  // Enter's row is the one that finds something: when Search finds nothing but the words are in the pictures,
+  // Text in Screenshot is highlighted instead (once per search; the arrow keys still move freely after).
+  const searchNone = searchFound !== null && /^0\s/.test(searchFound);
+  const [preferredFor, setPreferredFor] = useState('');
+  const preferKey = `${value.trim()}:${modalScope}`;
+  if (searchNone && textFound && activeSearchAction === 'search' && active === -1 && preferredFor !== preferKey) {
+    setPreferredFor(preferKey);
+    setActiveSearchAction('screenshot');
+  }
+  // This platform's rows: the first SUGGESTIONS_SHOWN, or all of them once "Show all" is picked — never cut silently.
+  const rowsShown = allRowsShown ? suggestions.length : Math.min(SUGGESTIONS_SHOWN, 12 - otherPlatforms.length);
+  const rowsHidden = Math.max(0, suggestions.length - rowsShown);
+  const modalSuggestions: (SearchSuggestion & { platform?: ModalScope })[] = [...suggestions.slice(0, rowsShown), ...otherPlatforms];
   // The panel keeps its height while typing, so the suggestions scroll: the one the arrow keys land on is
   // brought into view (only as far as needed; one already showing, as under the pointer, doesn't move).
+  // Only when the arrow keys moved it (keyMovedRef): pointing at a row half under the panel's fade must not scroll
+  // anything. And only the list scrolls (revealInList) — scrollIntoView also moved the page behind, so the whole
+  // panel jumped up when the bottom chip ("Card") was hovered.
   useEffect(() => {
-    if (active < 0) return;
-    document.querySelector<HTMLElement>('.ins-search-modal .ins-search-modal-item.is-active')?.scrollIntoView({ block: 'nearest' });
-  }, [active]);
+    if (active < 0 || !keyMovedRef.current) return;
+    keyMovedRef.current = false;
+    revealInList(document.querySelector<HTMLElement>('.ins-search-modal .ins-search-modal-item.is-active, .ins-search-modal .ins-search-show-all.is-active'));
+  }, [active, activeSearchAction]);
   // A new section or query starts at the top, so its top edge starts sharp again.
   useEffect(() => {
     document.querySelector('.ins-search-modal .ins-search-modal-results')?.classList.remove('is-scrolled');
   }, [section, value]);
   // The same while browsing a section (nothing typed): the arrow keys walk the list, and the list follows.
   useEffect(() => {
-    if (browseActive < 0) return;
-    document.querySelector<HTMLElement>('.ins-search-modal .ins-search-modal-results .is-active')?.scrollIntoView({ block: 'nearest' });
+    if (browseActive < 0 || !keyMovedRef.current) return;
+    keyMovedRef.current = false;
+    revealInList(document.querySelector<HTMLElement>('.ins-search-modal .ins-search-modal-results .is-active'));
   }, [browseActive, section]);
   // Matched against the full fetched list, not a 7-item preview slice — a
   // kind that exists but didn't happen to make the Top Rated row's cutoff
@@ -806,9 +877,9 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
   // The Flows tab, as Mobbin has it: the standard kinds of flow (flowKinds.ts — Logging In, Browsing Home…)
   // under their headings, each with how many flows on this platform are that kind, so "Logging in with email"
   // and "Sign in" count once as Logging In. Only kinds this platform has; headings in the list's own order.
-  // Real journeys only (more than one screen), as the Flows page counts them.
+  // Flows only, not section titles (journeys.ts), as the Flows page counts them.
   const flowKindCounts = visibleFlows.reduce<Record<string, number>>((counts, flow) => {
-    if (flow.screenIds.length > 1 && flow.kind) counts[flow.kind] = (counts[flow.kind] ?? 0) + 1;
+    if (isJourney(flow) && flow.kind) counts[flow.kind] = (counts[flow.kind] ?? 0) + 1;
     return counts;
   }, {});
   const flowGroups = FLOW_KIND_GROUPS.map((group) => ({
@@ -870,6 +941,8 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
             : [];
 
   const handleKeyDown = (e: globalThis.KeyboardEvent | React.KeyboardEvent) => {
+    // The arrow keys move the highlight, and the list follows it (the pointer never scrolls it).
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') keyMovedRef.current = true;
     if (!value.trim()) {
       // Browsing a section (no query typed) — up/down walks whichever
       // single-column list is showing, Enter opens what's highlighted. A
@@ -890,10 +963,19 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
       }
       return;
     }
+    // This platform's rows end at hereCount; "Show all N" (when rows are cut) sits right after them.
+    const hereCount = Math.min(rowsShown, suggestions.length);
+    const toShowAll = () => { setActive(-1); setActiveSearchAction('showall'); };
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setOpen(true);
-      if (activeSearchAction === 'search') {
+      if (activeSearchAction === 'showall') {
+        setActiveSearchAction(null);
+        if (hereCount < modalSuggestions.length) setActive(hereCount);
+        else { setActive(-1); setActiveSearchAction('search'); }
+      } else if (rowsHidden > 0 && active === hereCount - 1 && activeSearchAction === null) {
+        toShowAll();
+      } else if (activeSearchAction === 'search') {
         setActiveSearchAction('screenshot');
       } else if (activeSearchAction === 'screenshot') {
         if (modalSuggestions.length > 0) {
@@ -910,7 +992,14 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
       }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (activeSearchAction === 'search' || (activeSearchAction === null && active === -1)) {
+      if (activeSearchAction === 'showall') {
+        setActiveSearchAction(null);
+        setActive(hereCount - 1);
+      } else if (rowsHidden > 0 && activeSearchAction === null && active === hereCount && hereCount > 0) {
+        toShowAll();
+      } else if ((activeSearchAction === 'search' || (activeSearchAction === null && active === -1)) && rowsHidden > 0 && hereCount === modalSuggestions.length) {
+        toShowAll();
+      } else if (activeSearchAction === 'search' || (activeSearchAction === null && active === -1)) {
         if (modalSuggestions.length > 0) {
           setActiveSearchAction(null);
           setActive(modalSuggestions.length - 1);
@@ -926,6 +1015,12 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
         setActive(-1);
         setActiveSearchAction('screenshot');
       }
+    } else if (e.key === 'Enter' && activeSearchAction === 'showall') {
+      // Opens the rest in place, and moves to the first of them.
+      e.preventDefault();
+      setAllRowsShown(true);
+      setActiveSearchAction(null);
+      setActive(hereCount);
     } else if (e.key === 'Enter' && active >= 0 && modalSuggestions[active]) {
       e.preventDefault();
       // A row to another platform is remembered as the words typed ("pricing"), not its label ("Pricing on iOS").
@@ -1061,7 +1156,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
               {recentSearches.length > 0 && (
               <div className="ins-search-chips" aria-label="Recent searches">
                 {recentSearches.map(({ query, icon, iconSrc, scope: searchedOn, mode: searchedAs, href: opens, kind }) => (
-                  <div key={`${query}-${searchedAs ?? ''}`} className="ins-search-chip">
+                  <div key={`${query}-${searchedAs ?? ''}-${searchedOn ?? ''}`} className="ins-search-chip">
                     <button
                       type="button"
                       className="ins-search-chip-query"
@@ -1099,16 +1194,20 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                       {query}
                       {/* An app on several platforms says which one the chip opens: "Duolingo (iOS)". */}
                       {(() => {
-                        if (icon !== 'app' || searchedAs) return null;
+                        // Any other search says where it was made: "pricing (Sites)".
+                        if (icon !== 'app' || searchedAs) {
+                          const where = searchedOn ? MODAL_SCOPES.find((x) => x.value === searchedOn)?.label : null;
+                          return where ? <span className="ins-search-chip-where">· {where}</span> : null;
+                        }
                         const app = allApps.find((a) => a.name.toLocaleLowerCase() === query.toLocaleLowerCase());
                         if (!app || app.platforms.length < 2) return null;
                         const fromLink = opens ? new URLSearchParams(opens.split('?')[1] ?? '').get('platform') : null;
                         const on = (fromLink && app.platforms.includes(fromLink as Platform) ? fromLink : null) ?? ([searchedOn, modalScope].find((p) => p && app.platforms.includes(p)) ?? app.platforms[0]);
                         const label = MODAL_SCOPES.find((x) => x.value === on)?.label;
-                        return label ? <span className="ins-search-chip-where">({label})</span> : null;
+                        return label ? <span className="ins-search-chip-where">· {label}</span> : null;
                       })()}
                     </button>
-                    <button type="button" className="ins-search-chip-remove" aria-label={`Remove ${query} from recent searches`} onClick={() => removeRecentSearch(query, searchedAs)}><CloseIcon size={14} /></button>
+                    <button type="button" className="ins-search-chip-remove" aria-label={`Remove ${query} from recent searches`} onClick={() => removeRecentSearch(query, searchedAs, searchedOn)}><CloseIcon size={14} /></button>
                   </div>
                 ))}
               </div>
@@ -1517,16 +1616,22 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                     >
                       <span><img src={FIGMA_MODAL_ICONS.search} alt="" width={20} height={20} /></span>
                       Search
+                      {/* What Enter opens, and how many: the same number its page shows. */}
+                      <RowCount text={searchFound} waiting={Boolean(value.trim() && modalScope)} />
                     </button>
                     <button
                       type="button"
-                      className={`ins-search-search-action ${activeSearchAction === 'screenshot' ? 'is-active' : ''}`}
+                      className={`ins-search-search-action ${activeSearchAction === 'screenshot' ? 'is-active' : ''} ${textFound === 0 ? 'is-empty' : ''}`}
+                      // Nothing in any picture: shown, greyed, but not a way to an empty page.
+                      disabled={textFound === 0}
                       onMouseEnter={() => { setActive(-1); setActiveSearchAction('screenshot'); }}
                       onFocus={() => { setActive(-1); setActiveSearchAction('screenshot'); }}
                       onClick={() => runSearch(value, 'text')}
                     >
                       <span><img src={TEXT_IN_SCREENSHOT_ICON} alt="" width={20} height={20} /></span>
                       Text in Screenshot
+                      {/* How many its page shows: the screens (on Sites, sections) whose picture has the words. */}
+                      <RowCount text={textFound === null ? null : countOf(textFound, modalScope === 'site' ? 'section' : 'screen')} waiting={Boolean(value.trim() && modalScope)} />
                     </button>
                   </section>
                   {/* This platform's rows, then the other platforms' under their own heading, so a row that leaves this
@@ -1534,7 +1639,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                   {([
                     { key: 'here', heading: 'Suggestions', rows: modalSuggestions.map((s, i) => ({ s, i })).filter(({ s }) => !s.platform) },
                     { key: 'other', heading: 'Other platforms', rows: modalSuggestions.map((s, i) => ({ s, i })).filter(({ s }) => s.platform) },
-                  ] as const).map((group) => (group.rows.length === 0 && (group.key === 'other' || modalSuggestions.length > 0) ? null : (
+                  ] as const).map((group) => (group.rows.length === 0 && (group.key === 'other' || modalSuggestions.length > 0 || matchingElements.length > 0 || Boolean(textFound)) ? null : (
                   <section key={group.key} className="ins-search-suggestion-section">
                     <div className="ins-search-suggestion-heading">{group.heading}</div>
                     <div className="ins-search-modal-list">
@@ -1569,10 +1674,23 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                             </span>
                           );
                         })()}
-                        <span><strong>{s.label}</strong><small>{s.hint}</small></span>
+                        <span><strong><Highlight text={s.label} query={value} /></strong><small>{s.hint}</small></span>
                       </button>
                       ))}
-                      {modalSuggestions.length === 0 && (
+                      {/* Rows cut for room: said, with how many, and one click shows them all. */}
+                      {group.key === 'here' && rowsHidden > 0 && (
+                        <button
+                          type="button"
+                          className={`ins-search-show-all ${activeSearchAction === 'showall' ? 'is-active' : ''}`}
+                          onMouseEnter={() => { setActive(-1); setActiveSearchAction('showall'); }}
+                          onClick={() => setAllRowsShown(true)}
+                        >
+                          {/* A small chip under the rows' names: how many more, opened here. */}
+                          + {rowsHidden} more
+                        </button>
+                      )}
+                      {/* Only when nothing at all is found: a UI element the words name (listed below) is a result too. */}
+                      {modalSuggestions.length === 0 && matchingElements.length === 0 && (
                         <div className="ins-search-modal-empty">No results found</div>
                       )}
                     </div>
@@ -1582,7 +1700,8 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                     <section className="ins-search-suggestion-section ins-search-suggestion-elements">
                       <div className="ins-search-suggestion-heading">UI Elements</div>
                       <div className="ins-search-top-elements">
-                        {matchingElements.map((element) => <button key={element.kind} type="button" onClick={() => { close(); pushTo(elementHref(element.kind)); }}><span><img src="/ASSET/search-modal/top-rated/element.svg" alt="" width={20} height={20} /></span>{elementLabel(element.kind)}</button>)}
+                        {/* Each with how many screens show it on this platform: the number its UI Elements page shows. */}
+                        {matchingElements.map((element) => <button key={element.kind} type="button" onClick={() => { close(); pushTo(elementHref(element.kind)); }}><span><img src="/ASSET/search-modal/top-rated/element.svg" alt="" width={20} height={20} /></span>{elementLabel(element.kind)}<small className="ins-search-element-count">{element.count}</small></button>)}
                       </div>
                     </section>
                   )}
@@ -1615,4 +1734,53 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
       , document.body)}
     </div>
   );
+}
+
+/**
+ * A row's number at its end: a quiet grey bar while it is being counted (so the row doesn't jump when it lands), the
+ * number once known, and "No matches", greyed, when it is 0.
+ */
+function RowCount({ text, waiting }: { text: string | null; waiting: boolean }) {
+  if (text === null) return waiting ? <span className="ins-search-search-action-count is-waiting" aria-hidden /> : null;
+  const none = /^0\s/.test(text);
+  return <small className={`ins-search-search-action-count ${none ? 'is-none' : ''}`}>{none ? 'No matches' : text}</small>;
+}
+
+/** A row's name with the typed letters in bold ("Co" in "Cosmos"), so it reads at a glance why it matched. */
+function Highlight({ text, query }: { text: string; query: string }) {
+  const q = query.trim().toLowerCase();
+  if (!q) return <>{text}</>;
+  const lower = text.toLowerCase();
+  // The words as typed; else each typed word found on its own ("sign up" in "Sign Up flows").
+  const spans: [number, number][] = [];
+  const at = lower.indexOf(q);
+  if (at >= 0) spans.push([at, at + q.length]);
+  else for (const word of q.split(/\s+/).filter((w) => w.length >= 2)) { const i = lower.indexOf(word); if (i >= 0) spans.push([i, i + word.length]); }
+  if (!spans.length) return <>{text}</>;
+  spans.sort((a, b) => a[0] - b[0]);
+  const out: React.ReactNode[] = [];
+  let from = 0;
+  spans.forEach(([start, end], i) => {
+    if (start < from) return;
+    if (start > from) out.push(text.slice(from, start));
+    out.push(<mark key={i} className="ins-search-hit">{text.slice(start, end)}</mark>);
+    from = end;
+  });
+  if (from < text.length) out.push(text.slice(from));
+  return <>{out}</>;
+}
+
+/**
+ * Brings a highlighted row into view by scrolling only its own list (the nearest scrolling box around it), as far as
+ * needed and no further — never the page or the panel around it, which scrollIntoView would move too.
+ */
+function revealInList(el: HTMLElement | null) {
+  if (!el) return;
+  let box = el.parentElement;
+  while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+  if (!box || !box.closest('.ins-search-modal')) return;
+  const item = el.getBoundingClientRect();
+  const view = box.getBoundingClientRect();
+  if (item.top < view.top) box.scrollTop -= view.top - item.top + 8;
+  else if (item.bottom > view.bottom) box.scrollTop += item.bottom - view.bottom + 8;
 }

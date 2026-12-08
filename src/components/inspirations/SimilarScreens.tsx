@@ -1,5 +1,6 @@
 'use client';
 
+import { screenTitle } from '@/lib/inspirations/screenNaming';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { inspirationsApi } from '@/lib/inspirations/api';
 import { EMPTY_FILTERS } from '@/lib/inspirations/filters';
@@ -322,7 +323,7 @@ function SimilarCell({
           <button
             type="button"
             className={`ins-card-select-ring ${selected ? 'is-selected' : ''}`}
-            aria-label={selected ? `Remove ${app?.name ?? 'this'} screen from selection` : `Select ${app?.name ?? 'this'} screen`}
+            aria-label={selected ? `Deselect ${[app?.name, screenTitle(screen)].filter(Boolean).join(' ')}` : `Select ${[app?.name, screenTitle(screen)].filter(Boolean).join(' ')}`}
             aria-pressed={selected}
             onClick={onToggleSelect}
           >
@@ -345,7 +346,7 @@ function SimilarCell({
             )}
             <span className="ins-card-hover-actions">
               <button type="button" className="ins-btn-save" onClick={() => !selected && onToggleSelect()}>
-                {selected ? 'Saved' : 'Save'}
+                {selected ? 'Selected' : 'Save'}
               </button>
               <button type="button" className="ins-btn-copy" onClick={(e) => void shotMenu.copyPng(e)}>
                 Copy

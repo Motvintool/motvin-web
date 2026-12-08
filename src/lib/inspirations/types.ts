@@ -294,6 +294,8 @@ export type Flow = {
    * this.
    */
   parentId?: string | null;
+  /** A section title (one screen, other flows under it): a heading in the app's flow map, never a flow (journeys.ts). */
+  heading?: boolean;
   /**
    * The recorded move that led to each step from the one before — what was
    * tapped or typed, a tab switch, a scroll, a back, a dismissed sheet, a
@@ -385,7 +387,8 @@ export type SavedItem = CollectionItem & { viewedAt?: string };
 
 export type ContentKind = 'apps' | 'screens' | 'ui-elements' | 'flows' | 'patterns';
 
-export type LibraryCounts = Record<ContentKind, number>;
+/** `pattern-screens`: the screens the patterns were found on, each once — what the Patterns page lists. */
+export type LibraryCounts = Record<ContentKind, number> & { 'pattern-screens'?: number };
 
 /** Counts plus the taxonomy actually present in the store. */
 export type LibraryMeta = {

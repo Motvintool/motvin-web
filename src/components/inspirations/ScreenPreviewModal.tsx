@@ -262,10 +262,11 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
     `screen-preview-patterns:${viewId}`,
   );
   const shownScreen = screens[activeIndex];
-  // A website: the address follows the page (or section) on show — stepping with ← / → or picking one from the title
-  // — so a copied link, a reload or Back opens that one, not the page the preview was first opened on.
+  // The address follows the screen on show — stepping with ← / → or picking one from the title — on every platform
+  // (iOS, Web Apps, Sites), so a copied link, a reload or Back opens that one, not the screen the preview was first
+  // opened on. A preview opened on a flow (?flow=&step=) keeps its own address.
   useEffect(() => {
-    if (!shownScreen?.site || !activeId || activeId === screenId || shownScreen.id !== activeId) return;
+    if (!screenId || !activeId || activeId === screenId || shownScreen?.id !== activeId) return;
     const url = new URL(window.location.href);
     url.searchParams.set(SCREEN_PARAM, activeId);
     url.searchParams.delete(SITE_AT_PARAM);

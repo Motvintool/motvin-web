@@ -25,12 +25,15 @@ export function usePaletteApps(platforms: Platform[]) {
   const ready = apps.length > 0 && apps.every((app) => tints.get(app.id) !== undefined);
 
   const appIds = palette.length ? new Set(apps.filter((app) => palette.includes(hueOf(tints.get(app.id)))).map((app) => app.id)) : null;
-  const counts = apps.reduce<Partial<Record<PaletteHue, number>>>((all, app) => {
-    if (tints.get(app.id) === undefined) return all;
-    const hue = hueOf(tints.get(app.id));
-    all[hue] = (all[hue] ?? 0) + 1;
-    return all;
-  }, {});
+  // How many of these apps have each colour; `within`: only those apps (a page's search or other filters).
+  const countsFor = (within?: ReadonlySet<string>) =>
+    apps.reduce<Partial<Record<PaletteHue, number>>>((all, app) => {
+      if (tints.get(app.id) === undefined || (within && !within.has(app.id))) return all;
+      const hue = hueOf(tints.get(app.id));
+      all[hue] = (all[hue] ?? 0) + 1;
+      return all;
+    }, {});
+  const counts = countsFor();
 
   const setPalette = (next: PaletteHue[]) => {
     const sp = new URLSearchParams(params.toString());
@@ -40,5 +43,5 @@ export function usePaletteApps(platforms: Platform[]) {
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   };
 
-  return { palette, setPalette, counts, appIds, ready: !palette.length || ready };
+  return { palette, setPalette, counts, countsFor, appIds, ready: !palette.length || ready };
 }
