@@ -7,7 +7,10 @@ import { pageTypeLabel, screenTypeLabel, sectionTypeLabel } from '@/lib/inspirat
 import { isDesktopPlatform, type App, type Flow, type Screen } from '@/lib/inspirations/types';
 import { AppLogo } from './AppLogo';
 import { FloatCollectionBar } from './FloatCollectionBar';
-import { Screenshot } from './Screenshot';
+import { Screenshot, withWidth } from './Screenshot';
+
+/** Other sites' pages are whole but narrow in the grid: fetched at this width, not their full 2,880 px. */
+const SITE_WIDTH = 960;
 import { useAppsByIds } from './useAppsByIds';
 import { useScreenContextMenu } from './useScreenContextMenu';
 
@@ -28,7 +31,9 @@ function useNarrow() {
 }
 
 /** How many the grid holds: a 3 × 3 grid of wide web pages, 5 × 3 of phones, this screen in the middle. */
-const cellsOf = (screen: Screen) => (isDesktopPlatform(screen.platform) ? 9 : 15);
+// Other sites (a website's page or section): this one and 3 other sites, in one row. App screens: a 3 × 3 grid
+// of web screens, 5 × 3 of phones.
+const cellsOf = (screen: Screen) => (screen.site ? 4 : isDesktopPlatform(screen.platform) ? 9 : 15);
 
 // The grid's screens, ranked by the server (journey step, then shared UI elements, one per app first) — one small
 // answer per screen, never every flow or a whole type. Kept once in, so a grid whose answer is here draws at once
@@ -72,7 +77,8 @@ export function warmSimilar(screen: Screen): void {
   void loadSimilar(screen, null)
     .then((list) => {
       for (const s of list) {
-        const src = inspirationsApi.mediaUrl(s.url);
+        // The picture the grid shows: a website page's top part at 960 px (as the grid asks for it), never the full one.
+        const src = withWidth(inspirationsApi.mediaUrl(s.parts && s.parts.length > 1 ? s.parts[0].url : s.url), s, SITE_WIDTH);
         if (!src) continue;
         const img = new Image();
         img.src = src;
@@ -169,12 +175,12 @@ export function SimilarScreens({
     onSummary?.({ title });
   }, [onSummary, title]);
   // Web pages differ wildly in height: laid out Pinterest-style, each in the shortest column so far, so a short
-  // page leaves no hole beside a long one. 3 columns, 2 on a phone (as the grid's own CSS).
+  // page leaves no hole beside a long one. 3 columns (Other sites: 4, one row), 2 on a phone (as the grid's own CSS).
   const narrow = useNarrow();
   const masonry = web && !waiting;
   const columns: Array<Array<{ screen: Screen; isCurrent: boolean; i: number }>> = [];
   if (masonry) {
-    const count = narrow ? 2 : 3;
+    const count = narrow ? 2 : current.site ? 4 : 3;
     const heights = Array.from({ length: count }, () => 0);
     for (let c = 0; c < count; c++) columns.push([]);
     grid.forEach((cell, i) => {
@@ -197,7 +203,7 @@ export function SimilarScreens({
     />
   );
   return (
-    <div className={`ins-similar ${web ? 'is-web' : ''}`} role="region" aria-label={title}>
+    <div className={`ins-similar ${web ? 'is-web' : ''} ${current.site ? 'is-site' : ''}`} role="region" aria-label={title}>
       {masonry ? (
         <div className="ins-similar-grid is-masonry" role="list">
           {columns.map((col, c) => (
@@ -288,7 +294,8 @@ function SimilarCell({
           </button>
         )}
         <button type="button" className="ins-similar-open" aria-label={label} onClick={onOpen}>
-          <Screenshot screen={screen} priority={step < 4} />
+          {/* Other sites' pages are whole but narrow here: fetched at 960 px, not their full 2,880 (that made it lag). */}
+          <Screenshot screen={screen} priority={step < 4} atWidth={SITE_WIDTH} />
         </button>
         {!isCurrent && (
           <span className="ins-card-hover-footer">

@@ -24,7 +24,7 @@ export function GuestDownloadNotice() {
   useEffect(() => {
     const onBlocked = (event: Event) => {
       const detail = (event as CustomEvent<Partial<GatedDetail>>).detail;
-      setBlocked({ action: detail?.action === 'copy' ? 'copy' : 'download', subject: detail?.subject === 'logos' ? 'logos' : 'screens' });
+      setBlocked({ action: detail?.action === 'copy' || detail?.action === 'figma' ? detail.action : 'download', subject: detail?.subject === 'logos' ? 'logos' : 'screens' });
       setVisible(true);
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(() => setVisible(false), SHOW_MS);
@@ -47,7 +47,7 @@ export function GuestDownloadNotice() {
             <path d="M5.25 7V5.25a2.75 2.75 0 0 1 5.5 0V7" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" />
           </svg>
         </span>
-        {`Sign in to ${blocked.action} ${blocked.subject}`}
+        {blocked.action === 'figma' ? 'Sign in to copy to Figma' : `Sign in to ${blocked.action} ${blocked.subject}`}
         <button
           type="button"
           className="ins-guest-download-signin"

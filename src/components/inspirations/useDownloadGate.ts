@@ -6,8 +6,8 @@ import { useAuth } from '@/components/shared/AuthProvider';
 /** Fired when a guest tries to download or copy an image; GuestDownloadNotice shows the sign-in pill. */
 export const GUEST_DOWNLOAD_EVENT = 'motvin:guest-download';
 
-/** What the guest tried, so the notice can say "download" or "copy". */
-export type GatedAction = 'download' | 'copy';
+/** What the guest tried, so the notice can say "download", "copy" or "copy to Figma". */
+export type GatedAction = 'download' | 'copy' | 'figma';
 /** What they tried it on, so the notice can say "screens" or "logos". */
 export type GatedSubject = 'screens' | 'logos';
 export type GatedDetail = { action: GatedAction; subject: GatedSubject };

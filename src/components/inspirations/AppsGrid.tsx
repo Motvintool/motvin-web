@@ -194,6 +194,7 @@ export function AppsGrid({
       {more && <p className="ins-list-showing">{showingLine(shownApps.length, total ?? apps.length, unit ?? (platforms?.length === 1 && platforms[0] === 'site' ? 'site' : webLayout ? 'web app' : 'app'))}</p>}
       {selectedApps.length > 0 && (
         <FloatCollectionBar
+          actions
           apps={selectedApps}
           // An app on several platforms is saved as the one this grid shows.
           items={selectedApps.map((app) => ({ type: 'app' as const, id: savedAppId(app.id, app.platforms.find((p) => platforms?.includes(p)), app.platforms.length > 1 && Boolean(platforms?.length)) }))}

@@ -7248,8 +7248,11 @@ select.ins-input {
    something to press rather than part of the message. */
 .ins-toast-card .ins-toast-action {
   flex: none;
-  margin-right: -14px;
-  padding: 9px 16px;
+  /* The same pill as the guest notice's Sign in: 38px tall, 20px from the pill's edge. */
+  height: 38px;
+  margin-left: 6px;
+  margin-right: -10px;
+  padding: 0 18px;
   border: 0;
   border-radius: 100px;
   background: #0b0c0e;
@@ -7284,6 +7287,15 @@ select.ins-input {
   gap: 16px;
   font-family: var(--font-outfit), var(--font-inter), -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   animation: insFloatCollectionIn 220ms var(--ins-ease);
+  transition: opacity 180ms var(--ins-ease), visibility 180ms;
+}
+
+/* A message ("2 screens copied!", "Sign in to download screens") takes the bar's place while it shows: the
+   selection bar fades out under it and comes back, still selected, when the message goes. */
+body:has(.ins-toast-card:not(.is-leaving), .ins-guest-download-host) .ins-float-collection:not(.ins-toast-host) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* Over a preview (a screen's, or a set of store screenshots), the collection picker takes the footer's place:
@@ -7306,6 +7318,10 @@ select.ins-input {
   .ins-screen-preview-foot-primary:has(.ins-float-collection-bar) > :not(.ins-float-collection) { opacity: 0; pointer-events: none; }
 }
 
+/* Over the zoomed-out screen view (Similar screens / Other sites), the bar rises clear of the window's bottom edge,
+   which would otherwise cut its lower part off. */
+.ins-screen-preview-modal.is-zoomed-out .ins-float-collection:not(.ins-toast-deck) { bottom: 60px; }
+
 @keyframes insFloatCollectionIn {
   from { opacity: 0; transform: translateY(24px); }
   to { opacity: 1; transform: translateY(0); }
@@ -7323,6 +7339,13 @@ select.ins-input {
   box-shadow: 0 12px 80px rgba(0, 0, 0, 0.12);
   width: 525px;
   transition: all 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* With Back and the chip beside it (picked screens, pages or flows), 80px more so the Collections picker has room
+   (never past the window, beside ✕). */
+.ins-float-collection-bar:has(.ins-float-back) {
+  width: 605px;
+  max-width: calc(100vw - 132px);
 }
 
 .ins-float-collection-bar.is-expanded {
@@ -7639,7 +7662,8 @@ select.ins-input {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 17px 20px;
+  gap: 4px;
+  padding: 17px 12px 17px 18px;
   border-radius: 100px;
   background: #f0f0f0;
   color: #0b0c0e;
@@ -7718,6 +7742,99 @@ select.ins-input {
   transition: background var(--ins-fast) var(--ins-ease), transform var(--ins-fast) var(--ins-ease);
 }
 .ins-float-collection-figma:hover { background: #e6e6ea; transform: translateY(-1px); }
+
+/* Screens picked (a screen grid, Similar screens, a site's pages): their action bar — how many, Download, Copy to
+   Figma, Save — before the collection bar (Save opens it). It hugs what it holds; the round × beside it clears. */
+.ins-float-collection-bar.ins-float-actions {
+  width: auto;
+  max-width: calc(100vw - 132px);
+}
+.ins-float-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  height: 50px;
+  /* 5px round the logo on every side: 50px chip, 40px logo (its 3px ring included). */
+  padding: 0 18px 0 5px;
+  border-radius: 9999px;
+  background: #e9e9ec;
+  color: #0b0c0e;
+  font: 600 16px/1 var(--font-outfit), var(--font-inter), sans-serif;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ins-float-chip-logos { display: inline-flex; }
+.ins-float-chip-logo {
+  display: inline-flex;
+  flex: none;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  overflow: hidden;
+  /* The gap where two logos meet: the chip's own grey, so the front one reads cut out of the back one. */
+  border: 3px solid #e9e9ec;
+}
+.ins-float-chip-logo + .ins-float-chip-logo { margin-left: -12px; }
+.ins-float-chip-logo .ins-app-logo { width: 100% !important; height: 100% !important; border-radius: 0; }
+/* Copy to Figma and its divider, grouped only so a phone can hide them; no box of its own. */
+.ins-float-figma { display: contents; }
+/* Save is its word alone; the bookmark shows only on a phone, where it stands in for the word. */
+.ins-float-actions-save .ins-float-save-icon { display: none; }
+.ins-float-pick-short { display: none; }
+
+.ins-float-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 50px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: #e9e9ec;
+}
+.ins-float-capsule-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #0b0c0e;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: background var(--ins-fast) var(--ins-ease);
+}
+.ins-float-capsule-btn:hover:not(:disabled) { background: #dcdce1; }
+.ins-float-capsule-btn:disabled { opacity: 0.5; cursor: var(--ins-cursor-progress, progress); }
+.ins-float-capsule-divider { width: 1px; height: 20px; background: #c9c9cf; }
+.ins-float-back {
+  justify-content: center;
+  width: 50px;
+  padding: 0;
+  border: none;
+  color: #0b0c0e;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: background var(--ins-fast) var(--ins-ease), transform var(--ins-fast) var(--ins-ease);
+}
+.ins-float-back:hover { background: #dcdce1; transform: translateY(-1px); }
+/* Moving between the screens' action bar and the collection bar: the bar's width slides (FloatCollectionBar) while
+   its new row fades in — the bar itself never jumps or bounces. */
+@keyframes insFloatRowIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.ins-float-swapped .ins-float-collection-main { animation: insFloatRowIn 260ms ease 80ms both; }
+@media (prefers-reduced-motion: reduce) { .ins-float-swapped .ins-float-collection-main { animation: none; } }
+/* Our save.svg is drawn black; on the black Save it shows white. */
+.ins-float-save-icon { filter: invert(1); }
+.ins-float-actions-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 
 .ins-float-collection-close {
   display: flex;
@@ -7876,6 +7993,24 @@ select.ins-input {
     gap: 4px;
     padding: 17px 12px 17px 16px;
   }
+
+  /* The screens' action bar on a phone: the number alone and icon buttons, so all of it fits on one line. */
+  /* Its own width (no white run after Save), centred with ✕. */
+  .ins-float-collection-bar.ins-float-actions { max-width: none; flex: 0 1 auto; }
+  .ins-float-collection:has(> .ins-float-actions) { justify-content: center; }
+  .ins-float-chip-word { display: none; }
+  .ins-float-chip { padding: 0 14px 0 5px; gap: 8px; }
+  /* The collection bar on a phone keeps its room for the picker: no chip (as its logos before). */
+  .ins-float-collection-bar:not(.ins-float-actions) .ins-float-chip { display: none; }
+  /* Still too wide for a phone with all of it, so: one logo, Save as its round bookmark, and no Copy to Figma
+     (the Figma plugin runs only on a computer). */
+  .ins-float-chip-logo + .ins-float-chip-logo { display: none; }
+  .ins-float-figma { display: none; }
+  .ins-float-save-word { display: none; }
+  .ins-float-actions-save .ins-float-save-icon { display: block; }
+  .ins-float-pick-long { display: none; }
+  .ins-float-pick-short { display: inline; }
+  .ins-float-actions-save { width: 50px; height: 50px; padding: 0; justify-content: center; flex: none; }
 }
 
 /* =========================================================
@@ -20505,6 +20640,10 @@ div.ins-version { cursor: default; flex-wrap: wrap; }
 .ins-similar.is-web .ins-similar-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+/* Other sites: this page and 3 other sites, in one row. */
+.ins-similar.is-site .ins-similar-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .ins-similar-cell {
   display: flex;
   flex-direction: column;
@@ -20651,6 +20790,14 @@ div.ins-version { cursor: default; flex-wrap: wrap; }
   cursor: var(--ins-cursor-hand, pointer);
   animation: insSimilarPillIn 0.3s cubic-bezier(0.22, 1, 0.36, 1) 0.15s backwards;
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
+}
+/* While the Save bar is open in the footer (where the pill sits), the pill slides down out of its way and fades;
+   it comes back as the bar closes. */
+.ins-similar-pill { transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, opacity 0.2s ease, translate 0.25s cubic-bezier(0.22, 1, 0.36, 1); }
+.ins-screen-preview-modal:has(.ins-screen-preview-foot .ins-float-collection-bar) .ins-similar-pill {
+  opacity: 0;
+  translate: -50% 12px;
+  pointer-events: none;
 }
 .ins-similar-pill:hover { transform: translateY(-2px); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.06); }
 .ins-similar-pill svg { width: 13px; height: 13px; }

@@ -1105,6 +1105,7 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
                   id={saveItemFor(view).id}
                   variant="button"
                   app={app ?? undefined}
+                  screen={view}
                   className="ins-screen-preview-foot-btn ins-screen-preview-foot-btn--save"
                 />
                 {/* Copy to Figma: the screen goes to the Figma plugin as a code pasted there with ⌘V. The store

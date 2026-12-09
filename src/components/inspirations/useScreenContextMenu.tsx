@@ -218,7 +218,7 @@ export function useScreenContextMenu(screen: Screen | null, app: App | null | un
     [allow, screen, show, watermarked],
   );
 
-  // Only the id goes on the clipboard: the Figma plugin fetches the screen (and asks for sign-in) itself.
+  // Only the id goes on the clipboard (the Figma plugin fetches the screen); guests get the sign-in notice (useCopyToFigma).
   const copyToFigma = useCallback(
     async (e?: MouseEvent) => {
       e?.preventDefault();

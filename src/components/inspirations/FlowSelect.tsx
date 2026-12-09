@@ -53,6 +53,8 @@ export function useFlowSelection(flows: Flow[], apps: Map<string, App>) {
     picked.length > 0 ? (
       <FloatCollectionBar
         items={picked.map((f) => ({ type: 'flow' as const, id: f.id }))}
+        flows={picked}
+        actions
         apps={pickedApps}
         onClose={clear}
         onSaved={clear}

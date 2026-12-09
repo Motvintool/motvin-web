@@ -1,20 +1,18 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { COPY_TO_FIGMA_ICON, useCopyToFigma } from '@/components/figma/useCopyToFigma';
+import { readSavedAppId } from '@/lib/inspirations/savedApps';
 import { DEFAULT_COLLECTION_NAME } from '@/lib/inspirations/store';
-import type { App, Screen, SavedItemType } from '@/lib/inspirations/types';
+import type { App, Flow, Screen, SavedItemType } from '@/lib/inspirations/types';
+import { inspirationsApi } from '@/lib/inspirations/api';
 import { AppLogo } from './AppLogo';
 import { askConfirm } from './ConfirmDialog';
 import { useToast } from './Toast';
 import { useDeleteCollection } from './useDeleteCollection';
 import { useLibrary } from './useLibrary';
-import { SHEET_QUERY, useMediaQuery } from './useSheet';
-import { ChevronDownIcon } from './Icons';
-
-/** The stack only has room to show a few faces before they'd be unreadable. */
-const MAX_LOGOS = 3;
+import { useDownloadScreens } from './useDownloadAllScreens';
 
 /**
  * Floating bar for saving a selection — apps or screens — into a collection.
@@ -31,11 +29,16 @@ const MAX_LOGOS = 3;
  * Set's insertion order) so the logo stack's frontmost face is whichever app
  * was just checked, not whichever happened to render first in the grid.
  */
+/** Our solid chevron (it points right): turned left for Back, down / up for the collection picker. */
+const CHEVRON = '/ASSET/Icons/Motvin/chevron-dark.svg';
+
 export function FloatCollectionBar({
   apps,
   screens,
   screenApp,
   items,
+  flows,
+  actions = false,
   onClose,
   onSaved,
 }: {
@@ -43,6 +46,10 @@ export function FloatCollectionBar({
   screens?: Screen[];
   screenApp?: App;
   items?: { type: SavedItemType; id: string }[];
+  /** The flows picked (a flow grid), for Copy to Figma. */
+  flows?: Flow[];
+  /** A grid's selection (apps, sites or flows): its action bar first. Screens always have one; a single Save does not. */
+  actions?: boolean;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -52,9 +59,79 @@ export function FloatCollectionBar({
   const copyToFigma = useCopyToFigma();
   // The selection as one platform's screens, for Copy to Figma (a grid shows one platform; a stray other one is left out).
   const figmaScreens = (screens ?? []).filter((screen) => screen.platform === screens?.[0]?.platform);
-  // A phone's bar has room for one short word beside Save.
-  const pickLabel = useMediaQuery(SHEET_QUERY) ? 'Collections' : 'Select Collections';
+  // A grid's selection of screens or flows gets an action bar first: how many, Download, Copy to Figma (screens, or
+  // one flow), Save; Save opens this collection bar. Whole apps, web apps and sites, and a single Save (an app's
+  // page, a screen's view), open it directly. The round × beside either clears the selection.
+  const kind: 'screens' | 'flows' | 'apps' = screens?.length ? 'screens' : items?.[0]?.type === 'flow' ? 'flows' : 'apps';
+  // Whole apps, web apps and sites have only Save, so they open the collection bar directly (no action bar first).
+  const screenMode = Boolean(screens?.length) || (actions && Boolean(items?.length) && kind !== 'apps');
+  // Screens start on their actions; Save there moves on to the collection bar (apps, sites and flows start there).
+  const [step, setStep] = useState<'actions' | 'collect'>('actions');
+  const { download, busy: downloading } = useDownloadScreens();
+  const zipName = (() => {
+    const appIds = new Set((screens ?? []).map((s) => s.appId));
+    const slug = appIds.size === 1 ? (screenApp?.slug ?? [...appIds][0]) : 'motvin';
+    return `${slug}-screens.zip`;
+  })();
+  // Copy to Figma takes screens, or one flow at a time.
+  const figmaFlow = kind === 'flows' && flows?.length === 1 ? flows[0] : null;
+  // Download: the screens picked, or the flows' screens (whole apps, web apps and sites have Save only).
+  const downloadSelection = async () => {
+    if (kind === 'screens') return download(screens ?? [], zipName);
+    if (kind === 'flows') {
+      const found = await inspirationsApi.flowsByIds((items ?? []).map((item) => item.id)).catch(() => []);
+      const name = found.length === 1 ? `${found[0].flow.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-flow` : 'motvin-flows';
+      return download(found.flatMap((entry) => entry.screens), `${name}.zip`);
+    }
+    return undefined;
+  };
+  // One short word beside the chip and Save, on every bar ("Select Collections" no longer fits beside the chip).
+  const pickLabel = 'Collections';
   const [uiState, setUiState] = useState<'default' | 'expand' | 'add-new-collection'>('default');
+  // Moving between the two bars is one bar changing shape: its width slides from the old bar's to the new one's
+  // while the new contents fade in (and, for the collection bar, its list slides up). `morphFrom` is the old width.
+  const [swapped, setSwapped] = useState(false);
+  const barRef = useRef<HTMLElement | null>(null);
+  const morphFrom = useRef<number | null>(null);
+  const moveTo = (next: 'actions' | 'collect') => {
+    morphFrom.current = barRef.current?.getBoundingClientRect().width ?? null;
+    setSwapped(true);
+    setUiState('default');
+    setStep(next);
+  };
+  useLayoutEffect(() => {
+    const el = barRef.current;
+    const from = morphFrom.current;
+    morphFrom.current = null;
+    if (!el || from === null) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const open = requestAnimationFrame(() => {
+        if (step === 'collect') setUiState('expand');
+      });
+      return () => cancelAnimationFrame(open);
+    }
+    // Its own width once settled, then start from the old one and slide to it.
+    el.style.transition = 'none';
+    el.style.width = '';
+    const to = el.getBoundingClientRect().width;
+    el.style.width = `${from}px`;
+    el.style.overflow = 'hidden';
+    void el.offsetWidth;
+    el.style.transition = 'width 420ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 420ms ease';
+    el.style.width = `${to}px`;
+    const frame = requestAnimationFrame(() => {
+      if (step === 'collect') setUiState('expand');
+    });
+    const done = window.setTimeout(() => {
+      el.style.transition = '';
+      el.style.width = '';
+      el.style.overflow = '';
+    }, 460);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(done);
+    };
+  }, [step]);
   const [name, setName] = useState(DEFAULT_COLLECTION_NAME);
   // Support multi-select, defaulting to no collections selected
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -171,8 +248,6 @@ export function FloatCollectionBar({
   };
 
   const visualApps = apps ?? (screens && screenApp ? screens.map(() => screenApp) : []);
-  const visible = visualApps.slice(0, MAX_LOGOS).reverse();
-  const logosWidth = 54 + (visible.length - 1) * 22;
 
   const allSelected = collections.length > 0 && collections.every((c) => selectedIds.includes(c.id));
 
@@ -183,9 +258,115 @@ export function FloatCollectionBar({
     selectorText = `${selectedIds.length} Selected`;
   }
 
+
+  // Screens picked: their actions first, in Motvin's own shape — one chip (their apps' logos and how many), one
+  // capsule (Download | Copy to Figma), Save with its bookmark. Save opens the collection bar.
+  // The chip both bars lead with: the selection's app logos and how many there are ("2 screens", "3 apps").
+  const chipLogos = visualApps.slice(0, 2);
+  const picked = screens?.length ? screens.length : (items?.length ?? apps?.length ?? 0);
+  const pickedType = screens?.length ? 'screen' : (items?.[0]?.type ?? (apps?.length ? 'app' : 'item'));
+  // Named as what they are: a website's pages or sections, and web apps or sites — never all "screens" or "apps".
+  const noun = (() => {
+    if (pickedType === 'screen' && screens?.length) {
+      const kinds = new Set((screens ?? []).map((sc) => sc.site?.kind ?? 'screen'));
+      return kinds.size === 1 ? ({ page: 'page', section: 'section', screen: 'screen' } as Record<string, string>)[[...kinds][0]] ?? 'screen' : 'screen';
+    }
+    if (pickedType === 'app') {
+      // Each saved app's platform: the one it was saved on ("ramp@site"), else the only one it has.
+      const on = new Set(
+        (items ?? apps?.map((a) => ({ type: 'app', id: a.id })) ?? []).map((item, i) => {
+          const { appId, platform } = readSavedAppId(item.id);
+          const app = apps?.find((a) => a.id === appId) ?? apps?.[i];
+          return platform ?? (app && app.platforms.length === 1 ? app.platforms[0] : 'ios');
+        }),
+      );
+      const only = on.size === 1 ? [...on][0] : null;
+      return only === 'site' ? 'site' : only === 'webapp' ? 'web app' : 'app';
+    }
+    // A screen saved on its own (a preview's Save): a website's page or section reads from its id ("…-site-…-pages-2").
+    if (pickedType === 'screen' && items?.length) {
+      const kinds = new Set(items.map((item) => {
+        const id = item.id.split(':')[0];
+        return !id.includes('-site-') ? 'screen' : id.includes('-sections-') ? 'section' : 'page';
+      }));
+      return kinds.size === 1 ? [...kinds][0] : 'screen';
+    }
+    return ({ flow: 'flow', pattern: 'pattern', component: 'element', storeShots: 'screenshot set' } as Record<string, string>)[pickedType] ?? 'item';
+  })();
+  const chipEl = (
+    <span className="ins-float-chip" aria-live="polite">
+      {chipLogos.length > 0 && (
+        <span className="ins-float-chip-logos" aria-hidden>
+          {chipLogos.map((app, i) => (
+            <span key={`${app.id}-${i}`} className="ins-float-chip-logo">
+              <AppLogo app={app} size={30} />
+            </span>
+          ))}
+        </span>
+      )}
+      <span className="ins-float-chip-count">
+        {picked}
+        <span className="ins-float-chip-word"> {picked === 1 ? noun : `${noun}s`}</span>
+      </span>
+    </span>
+  );
+  const actionsBar = (
+    <div ref={(el) => { barRef.current = el; }} className={`ins-float-collection-bar ins-float-actions ${swapped ? 'ins-float-swapped' : ''}`} role="toolbar" aria-label={`Selected ${noun}s`}>
+      <div className="ins-float-collection-main">
+        {chipEl}
+        {kind !== 'apps' && (
+          <span className="ins-float-capsule">
+            <button
+              type="button"
+              className="ins-float-capsule-btn"
+              title={kind === 'screens' ? `Download ${screens?.length === 1 ? 'this screen' : `these ${screens?.length ?? 0} screens`}` : `Download their screens`}
+              aria-label="Download"
+              aria-busy={downloading}
+              disabled={downloading}
+              onClick={() => void downloadSelection()}
+            >
+              {/* 16px: the arrow fills its box, where the Figma mark and the bookmark fill ~¾ of theirs — so all three read the same size. */}
+              <img src="/ASSET/Icons/Motvin/download-png.svg" alt="" width={16} height={16} />
+            </button>
+            {(figmaScreens.length > 0 || figmaFlow) && (
+              <span className="ins-float-figma">
+                <span className="ins-float-capsule-divider" aria-hidden />
+                <button
+                  type="button"
+                  className="ins-float-capsule-btn"
+                  title={figmaFlow ? 'Copy this flow to Figma' : `Copy ${figmaScreens.length === 1 ? 'this screen' : `these ${figmaScreens.length} screens`} to Figma`}
+                  aria-label="Copy to Figma"
+                  onClick={() =>
+                    void copyToFigma(
+                      figmaFlow
+                        ? { platform: figmaFlow.platform, kind: 'flow', id: figmaFlow.id }
+                        : { platform: figmaScreens[0].platform, kind: 'screens', ids: figmaScreens.map((screen) => screen.id) },
+                    )
+                  }
+                >
+                  <img src={COPY_TO_FIGMA_ICON} alt="" width={20} height={20} />
+                </button>
+              </span>
+            )}
+          </span>
+        )}
+        <button
+          type="button"
+          className="ins-float-collection-save ins-float-actions-save"
+          aria-label="Save"
+          onClick={() => moveTo('collect')}
+        >
+          <img src="/ASSET/Icons/Motvin/save.svg" alt="" width={18} height={18} className="ins-float-save-icon" />
+          <span className="ins-float-save-word">Save</span>
+        </button>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="ins-float-collection" role="region" aria-label="Save selected items to a collection">
-      <form className={`ins-float-collection-bar ${uiState !== 'default' ? 'is-expanded' : ''}`} onSubmit={onSubmit}>
+    <div className="ins-float-collection" role="region" aria-label={screenMode && step === 'actions' ? 'Selected items' : 'Save selected items to a collection'}>
+      {screenMode && step === 'actions' ? actionsBar : (
+      <form ref={(el) => { barRef.current = el; }} className={`ins-float-collection-bar ${uiState !== 'default' ? 'is-expanded' : ''} ${swapped ? 'ins-float-swapped' : ''}`} onSubmit={onSubmit}>
         <div className="ins-float-collection-list-wrapper">
           <div className="ins-float-collection-list-inner">
             <div className="ins-float-collection-list-container">
@@ -278,18 +459,19 @@ export function FloatCollectionBar({
         </div>
 
         <div className="ins-float-collection-main">
-          <div className="ins-float-collection-logos" style={{ width: logosWidth }}>
-            {visible.map((app, i) => (
-              <span
-                // One logo per screen: the same app can stand in more than once.
-                key={`${app.id}-${i}`}
-                className="ins-float-collection-logo"
-                style={{ left: 8 + (visible.length - 1 - i) * 22 }}
-              >
-                <AppLogo app={app} size={38} />
-              </span>
-            ))}
-          </div>
+          {/* Came from the screens' actions: back to them (Download, Copy to Figma) without losing the selection. */}
+          {screenMode && (
+            <button
+              type="button"
+              className="ins-float-capsule ins-float-back"
+              aria-label="Back to actions"
+              title="Back"
+              onClick={() => moveTo('actions')}
+            >
+              <img src={CHEVRON} alt="" width={16} height={16} style={{ transform: 'rotate(180deg)' }} />
+            </button>
+          )}
+          {chipEl}
 
           {uiState === 'add-new-collection' ? (
             <input
@@ -307,32 +489,34 @@ export function FloatCollectionBar({
               className="ins-float-collection-selector"
               onClick={() => setUiState(uiState === 'default' ? 'expand' : 'default')}
             >
-              <span className="truncate flex-1">{selectorText}</span>
-              <ChevronDownIcon size={20} style={{ flex: 'none', transform: uiState === 'expand' ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s ease' }} />
+              <span className="truncate flex-1">
+                {selectorText === pickLabel ? (
+                  // On a phone, beside Back and Save, "Collections" has no room: "Select" there (the list says the rest).
+                  <>
+                    <span className="ins-float-pick-long">{pickLabel}</span>
+                    <span className="ins-float-pick-short">Select</span>
+                  </>
+                ) : (
+                  selectorText
+                )}
+              </span>
+              <img src={CHEVRON} alt="" width={16} height={16} style={{ flex: 'none', transform: uiState === 'expand' ? 'rotate(-90deg)' : 'rotate(90deg)', transition: 'transform 0.2s ease' }} />
             </div>
           )}
 
-          {figmaScreens.length > 0 && (
-            <button
-              type="button"
-              className="ins-float-collection-figma"
-              title={`Copy ${figmaScreens.length === 1 ? 'this screen' : `these ${figmaScreens.length} screens`} to Figma`}
-              aria-label="Copy to Figma"
-              onClick={() => void copyToFigma({ platform: figmaScreens[0].platform, kind: 'screens', ids: figmaScreens.map((screen) => screen.id) })}
-            >
-              <img src={COPY_TO_FIGMA_ICON} alt="" width={18} height={18} />
-            </button>
-          )}
 
           <button 
             type="submit" 
-            className="ins-float-collection-save" 
+            className="ins-float-collection-save ins-float-actions-save"
+            aria-label="Save"
             disabled={(uiState === 'add-new-collection' && !name.trim()) || (uiState !== 'add-new-collection' && selectedIds.length === 0)}
           >
-            Save
+            <img src="/ASSET/Icons/Motvin/save.svg" alt="" width={18} height={18} className="ins-float-save-icon" />
+            <span className="ins-float-save-word">Save</span>
           </button>
         </div>
       </form>
+      )}
       {menu &&
         createPortal(
           <div
@@ -370,7 +554,8 @@ export function FloatCollectionBar({
           </div>,
           document.body,
         )}
-      <button type="button" className="ins-float-collection-close" aria-label="Cancel selection" onClick={onClose}>
+      {/* Clears the selection (screens, apps or flows alike). */}
+      <button type="button" className="ins-float-collection-close" aria-label="Clear selection" title="Clear selection" onClick={onClose}>
         <img src="/ASSET/Icons/Motvin/float-collection-close.svg" alt="" width={20} height={20} />
       </button>
     </div>
