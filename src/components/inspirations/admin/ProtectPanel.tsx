@@ -5,7 +5,7 @@ import { inspirationsApi, invalidateInspirationsCache } from '@/lib/inspirations
 import { authHeaders } from '@/lib/inspirations/admin-chatbot/ingestJobs';
 import { CheckIcon, CloseIcon, PlayIcon, SearchIcon, StopIcon } from '../Icons';
 import { AppLogo } from '../AppLogo';
-import { useApps } from '../useApps';
+import { useAppsByIds } from '../useAppsByIds';
 import { ChoiceCards, Summary, Wizard } from './Wizard';
 
 /**
@@ -89,7 +89,8 @@ export function ProtectPanel() {
   const [settings, setSettings] = useState<Settings>(DEFAULTS);
   const [step, setStep] = useState(0);
   const [apps, setApps] = useState<AppRow[] | null>(null);
-  const library = useApps();
+  // Only the logos of the rows listed, by id — never the whole app list.
+  const library = useAppsByIds((apps ?? []).map((a) => a.appId));
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [search, setSearch] = useState('');
   const [jobs, setJobs] = useState<Job[]>([]);

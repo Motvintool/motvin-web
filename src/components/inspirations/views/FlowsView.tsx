@@ -1,14 +1,13 @@
 'use client';
 
 import { LIST_AHEAD, LIST_STEP, showingLine } from '@/lib/inspirations/listing';
-import { isJourney } from '@/lib/inspirations/journeys';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
-import { inspirationsApi } from '@/lib/inspirations/api';
+import { useEffect, useRef } from 'react';
+import { inspirationsApi, type Counted } from '@/lib/inspirations/api';
 import { browsedPlatforms } from '@/lib/inspirations/filters';
 import { FLOW_KINDS } from '@/lib/inspirations/flowKinds';
 import { flowCategoryLabel } from '@/lib/inspirations/taxonomy';
-import { type App, type Flow, type Screen } from '@/lib/inspirations/types';
+import { type Flow, type Screen } from '@/lib/inspirations/types';
 import { EmptyState } from '../EmptyState';
 import { FilterPill, NavPill, ToolbarRow } from '../FilterToolbar';
 import { FlowList } from '../FlowList';
@@ -16,13 +15,12 @@ import { FlowIcon } from '../Icons';
 import { PageHeading } from '../PageHeading';
 import { PaletteFilter } from '../PaletteFilter';
 import { FlowListSkeleton } from '../Skeletons';
-import { useApps } from '../useApps';
-import { useAsync } from '../useAsync';
+import { useAppsByIds } from '../useAppsByIds';
+import { usePagedList } from '../usePagedList';
+import { flowsList } from '@/lib/inspirations/lists';
 import { useMeta } from '../useMeta';
 import { usePaletteApps } from '../usePaletteApps';
 
-/** Flows shown at first; scrolling to the end of the list shows the next batch. */
-const PAGE = LIST_STEP.flows;
 
 /**
  * /inspirations/flows — stored multi-screen journeys.
@@ -31,12 +29,14 @@ const PAGE = LIST_STEP.flows;
  * they are free text: a library ends up with journeys no preset anticipated.
  * Platform is a second filter, since the same journey differs per platform.
  */
+/** The Category and Flow menus' numbers (the first batch brings them). */
+type FlowNumbers = { categories: Counted[]; kinds: Counted[] };
+
 export function FlowsView() {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const meta = useMeta();
-  const apps = useApps();
 
   const category = params.get('category') ?? undefined;
   // One standard kind of flow across apps (Logging In — flowKinds.ts), from the search's Flows tab or its own
@@ -51,66 +51,41 @@ export function FlowsView() {
   // The colour filter: only flows of apps whose brand colour (their logo's) is one of the picked ones.
   const colour = usePaletteApps(platforms);
 
-  const { data: flows, loading: flowsLoading } = useAsync(
-    () => inspirationsApi.listFlows(category),
-    `flows:${category ?? 'all'}`,
-  );
-
-  // The pills offer only what this platform has: every flow (all categories), then the categories and kinds of
-  // the real journeys on the browsed platform — a choice that lists nothing never shows.
-  const { data: allFlows } = useAsync(() => inspirationsApi.listFlows(), 'flows:all');
-  const onPlatform = (allFlows ?? []).filter((f) => platforms.includes(f.platform) && isJourney(f));
-  const hasCategory = new Set<string>(onPlatform.map((f) => f.category));
-  const hasKind = new Set<string>(onPlatform.flatMap((f) => (f.kind ? [f.kind] : [])));
+  // The list: a batch of flows at a time from the server, each with its screens (usePagedList), every choice asked
+  // there. The first batch also brings the Category and Flow menus' numbers.
+  const list = usePagedList(colour.ready ? flowsList({ platforms, category, kind, colour: colour.colour }) : null);
+  // The pills offer only what this platform has (with how many each, the other choice applied) — a choice that
+  // lists nothing never shows.
+  const numbers = list.extra;
+  const categoryCount = new Map((numbers?.categories ?? []).map((c) => [c.value, c.count]));
+  const kindCount = new Map((numbers?.kinds ?? []).map((k) => [k.value, k.count]));
   const categoryOptions = meta.taxonomy.flowCategories
-    .filter((c) => !allFlows || hasCategory.has(c) || c === category)
-    .map((c) => ({ value: c, label: flowCategoryLabel(c) }));
-  const kindOptions = FLOW_KINDS.filter((k) => !allFlows || hasKind.has(k) || k === kind).map((k) => ({ value: k, label: k }));
+    .filter((c) => !numbers || categoryCount.has(c) || c === category)
+    .map((c) => ({ value: c, label: flowCategoryLabel(c), count: categoryCount.get(c) }));
+  const kindOptions = FLOW_KINDS.filter((k) => !numbers || kindCount.has(k) || k === kind).map((k) => ({ value: k, label: k, count: kindCount.get(k) }));
 
-  // Every flow, but not a section title (a heading with flows under it) — journeys.ts.
-  const visible = (flows ?? []).filter(
-    (f) => platforms.includes(f.platform) && isJourney(f) && (!kind || f.kind === kind) && (!colour.appIds || colour.appIds.has(f.appId)),
-  );
-  const loading = flowsLoading || !colour.ready;
+  const loading = !list.ready;
   const narrowed = Boolean(category || kind || colour.palette.length || params.get('platform'));
-
-  // A batch at a time: asking for every flow's screens at once (well over a thousand requests) kept the list
-  // blank until the last one came back. A new filter starts over at the first batch.
-  const listKey = `${category ?? ''}|${kind ?? ''}|${platform}|${colour.palette.join(',')}`;
-  const [shown, setShown] = useState({ key: listKey, count: PAGE });
-  if (shown.key !== listKey) setShown({ key: listKey, count: PAGE });
-  const page = visible.slice(0, shown.count);
-
-  // Flow cards need their screens; one request per flow, cached by the client, so a bigger batch only asks
-  // for the new ones. A flow that fails to load is left out rather than blanking the whole list.
-  const { data: resolved } = useAsync<{ flow: Flow; screens: Screen[] }[]>(async () => {
-    if (!page.length) return [];
-    const full = await Promise.all(page.map((f) => inspirationsApi.getFlow(f.id).catch(() => null)));
-    return full
-      .filter((entry): entry is { flow: Flow; screens: Screen[]; app: App | null } => Boolean(entry))
-      .map(({ flow, screens }) => ({ flow, screens }));
-  }, `flow-screens:${page.map((f) => f.id).join(',')}`);
-  // While the next batch loads, the flows already listed stay up (same filters only).
-  const [kept, setKept] = useState<{ key: string; entries: { flow: Flow; screens: Screen[] }[] } | null>(null);
-  if (resolved && kept?.entries !== resolved) setKept({ key: listKey, entries: resolved });
-  const entries = resolved ?? (kept?.key === listKey ? kept.entries : null);
-  const hasMore = shown.count < visible.length;
+  const entries = list.items;
+  const apps = useAppsByIds(entries.map((e) => e.flow.appId));
+  const hasMore = list.hasMore;
 
   // The end of the list: once it scrolls into view, the next batch.
   const endRef = useRef<HTMLDivElement>(null);
-  const canLoadMore = hasMore && Boolean(resolved);
+  const canLoadMore = hasMore && !list.loading;
+  const loadMore = list.loadMore;
   useEffect(() => {
     const end = endRef.current;
     if (!end || !canLoadMore) return;
     const seen = new IntersectionObserver(
       ([entry]) => {
-        if (entry.isIntersecting) setShown((prev) => ({ ...prev, count: prev.count + PAGE }));
+        if (entry.isIntersecting) loadMore();
       },
       { rootMargin: LIST_AHEAD },
     );
     seen.observe(end);
     return () => seen.disconnect();
-  }, [canLoadMore, shown.count]);
+  }, [canLoadMore, loadMore, entries.length]);
 
   // One URL write per call: two sequential setParam calls would each start
   // from this render's (stale) params, so the second would resurrect the key
@@ -134,7 +109,7 @@ export function FlowsView() {
           Platform only appears once the library actually spans more than one. */}
       {/* The count in the page pill ("Flows 623"), where every list page has it. */}
       <ToolbarRow total={null} unit="flow">
-        <NavPill counts={meta.counts} activeCount={loading ? null : visible.length} />
+        <NavPill counts={meta.counts} activeCount={list.total} />
         {/* The colour filter just after the page switch, where Screens has it. */}
         <PaletteFilter selected={colour.palette} onChange={colour.setPalette} counts={colour.counts} align="start" />
         <FilterPill
@@ -155,9 +130,9 @@ export function FlowsView() {
         />
       </ToolbarRow>
 
-      {loading || (visible.length > 0 && !entries) ? (
+      {loading ? (
         <FlowListSkeleton />
-      ) : visible.length === 0 ? (
+      ) : entries.length === 0 ? (
         // "Filtered" means the visitor chose something beyond the defaults —
         // a category, or a platform explicitly in the URL. The iOS default
         // isn't a filter they can clear.
@@ -181,9 +156,9 @@ export function FlowsView() {
         />
       ) : (
         <>
-          <FlowList entries={entries ?? []} apps={apps} />
+          <FlowList entries={entries} apps={apps} />
           {hasMore && <div ref={endRef} aria-hidden />}
-          {hasMore && entries && <p className="ins-list-showing">{showingLine(entries.length, visible.length, 'flow')}</p>}
+          {hasMore && <p className="ins-list-showing">{showingLine(entries.length, list.total ?? entries.length, 'flow')}</p>}
         </>
       )}
     </>

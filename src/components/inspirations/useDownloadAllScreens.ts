@@ -12,11 +12,20 @@ import { useDownloadGate } from './useDownloadGate';
  * was asked for. Shared by the masthead's Download button and the "…" menu so
  * both stay in step and cannot run two downloads at once.
  */
-export function useDownloadAllScreens(app: App, screens: Screen[], zipBase = `${app.slug}-screens`) {
+export function useDownloadAllScreens(
+  app: App,
+  /** The screens, or how to fetch them when a download starts (an app's page never holds them all). */
+  screens: Screen[] | (() => Promise<Screen[]>),
+  zipBase = `${app.slug}-screens`,
+  /** How many are downloadable, when the screens are fetched on demand. */
+  knownCount?: number,
+) {
   const { show } = useToast();
   const { allow } = useDownloadGate();
   const [busy, setBusy] = useState(false);
-  const downloadable = screens.filter((s) => s.downloadable);
+  const given = Array.isArray(screens) ? screens.filter((s) => s.downloadable) : null;
+  // The downloadable screens: those given, or fetched now.
+  const downloadableNow = useCallback(async () => (given ?? (await (screens as () => Promise<Screen[]>)()).filter((s) => s.downloadable)), [given, screens]);
 
   // One zip of the given screens; every download here goes through this, so
   // only one can run at a time.
@@ -65,17 +74,17 @@ export function useDownloadAllScreens(app: App, screens: Screen[], zipBase = `${
     [allow, busy, show],
   );
 
-  const downloadAll = useCallback(() => download(downloadable, `${zipBase}.zip`), [zipBase, download, downloadable]);
+  const downloadAll = useCallback(async () => download(await downloadableNow(), `${zipBase}.zip`), [zipBase, download, downloadableNow]);
 
   /** Just one dated capture's screens (the "…" menu's version submenu). */
   const downloadVersion = useCallback(
-    (versionId: string) =>
+    async (versionId: string) =>
       download(
-        downloadable.filter((s) => s.version === versionId),
+        (await downloadableNow()).filter((s) => s.version === versionId),
         `${app.slug}-${versionId}-screens.zip`,
       ),
-    [app.slug, download, downloadable],
+    [app.slug, download, downloadableNow],
   );
 
-  return { downloadAll, downloadVersion, busy, count: downloadable.length };
+  return { downloadAll, downloadVersion, busy, count: given ? given.length : knownCount ?? 0 };
 }

@@ -8,7 +8,7 @@ import { inspirationsApi } from '@/lib/inspirations/api';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { splitScreenItemId } from '@/lib/inspirations/savedItems';
 import { isDesktopPlatform, type App, type CollectionItem, type Platform, type Screen } from '@/lib/inspirations/types';
-import { inSection, isWebsiteItem, itemPlatforms, readSavedAppId } from '@/lib/inspirations/savedApps';
+import { inSection, isWebsiteItem, itemPlatforms, readSavedAppId, savedAppCandidates } from '@/lib/inspirations/savedApps';
 import { browsedPlatforms } from '@/lib/inspirations/filters';
 import { AppCard } from '../AppCard';
 import { CollectionCard } from '../CollectionCard';
@@ -24,7 +24,7 @@ import { PatternCard } from '../PatternCard';
 import { ScreenGrid } from '../ScreenGrid';
 import { isSitePage, isSiteSection, SiteGrid } from '../SitePages';
 import { StoreShotsCard } from '../StoreShotsCard';
-import { useApps } from '../useApps';
+import { useAppsByIds } from '../useAppsByIds';
 import { useAsync } from '../useAsync';
 import { useToast } from '../Toast';
 import { useAskDeleteCollection } from '../useDeleteCollection';
@@ -76,7 +76,8 @@ export function SavedView() {
   const pathname = usePathname();
   const { collections, createCollection, renameCollection } = useLibrary();
   const askDelete = useAskDeleteCollection();
-  const apps = useApps();
+  // Only the apps the saved things are of (every collection's, for the cards) — never the whole app list.
+  const apps = useAppsByIds(savedAppCandidates(collections.flatMap((c) => c.items)));
   const { show } = useToast();
   // Takes one thing out, and says so.
   const removeWithUndo = useRemoveWithUndo();
@@ -175,17 +176,15 @@ export function SavedView() {
 
   const flowIds = items.filter((i) => i.type === 'flow').map((i) => i.id);
   const { data: flows, loading: flowsLoading } = useAsync(
-    async () => {
-      const found = await Promise.all(flowIds.map((id) => inspirationsApi.getFlow(id)));
-      return found.filter(Boolean).map((f) => f!);
-    },
+    // The saved flows with their screens, in one request (never one per flow).
+    () => (flowIds.length ? inspirationsApi.flowsByIds(flowIds) : Promise.resolve([])),
     `saved-flows:${flowIds.join(',')}`,
   );
 
   const patternIds = items.filter((i) => i.type === 'pattern').map((i) => i.id);
-  const { data: allPatterns } = useAsync(() => inspirationsApi.listPatterns(), 'patterns');
-  // Patterns saved from their own page, by the pattern's plain id.
-  const patterns = (allPatterns ?? []).filter((p) => patternIds.includes(p.id));
+  // Patterns saved from their own page, by the pattern's plain id — only those asked for.
+  const { data: savedPatterns } = useAsync(() => inspirationsApi.patternsByIds(patternIds), `saved-patterns:${patternIds.join(',')}`);
+  const patterns = savedPatterns ?? [];
 
   const savedAppIds = items.filter((i) => i.type === 'app').map((i) => i.id);
   // Each saved app on the platform it was saved on ("claude@webapp" is Claude as a web app); one saved

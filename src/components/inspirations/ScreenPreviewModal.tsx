@@ -10,7 +10,7 @@ import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { storeAction, type StoreAction } from '@/lib/inspirations/storeAction';
 import { useStoreHref } from './StoreMenuItem';
 import { INDUSTRY_LABEL, PAGE_TYPE_LABEL, pageTypeLabel, PLATFORM_LABEL, SECTION_TYPE_LABEL, sitePageName, SCREEN_STATE_LABEL, SCREEN_TYPE_LABEL, screenTypeLabel, sectionTypeLabel, styleLabel } from '@/lib/inspirations/taxonomy';
-import { isDesktopPlatform, type Flow, type Platform, type Screen } from '@/lib/inspirations/types';
+import { isDesktopPlatform, type Platform, type Screen } from '@/lib/inspirations/types';
 import { AppLogo } from './AppLogo';
 import { CompareShortcut, ScreenColours } from './ScreenDetailsExtras';
 import { CloseIcon } from './Icons';
@@ -139,7 +139,11 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
     setSiteFocus(atParam ? { id: atParam, n: (siteFocus?.n ?? 0) + 1 } : null);
   }
 
-  const [siblingScreens, setSiblingScreens] = useState<Screen[]>([]);
+  // The screens around the one on show (its app and platform, capture order) — a window from the server, grown as
+  // the visitor steps near either end; never the whole app. `offset` is where the window starts in the app's list.
+  const [siblings, setSiblings] = useState<{ items: Screen[]; offset: number; total: number }>({ items: [], offset: 0, total: 0 });
+  const siblingScreens = siblings.items;
+  const setSiblingScreens = (items: Screen[]) => setSiblings({ items, offset: 0, total: items.length });
   // Moving within one website (Full Page ⇄ Section, a page from the title) opens another screen of an app already
   // here: its copy in the app's list stands in while its own details load, so the preview never drops back to
   // the empty loading frame between the two.
@@ -149,8 +153,7 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
   const screen = data?.screen ?? standIn ?? null;
   const app = data?.app ?? (standIn ? held?.app : null) ?? null;
   const openedPatterns = data?.patterns ?? [];
-  // The app's flows, from the same getApp call, for the foot's Flow button.
-  const [appFlows, setAppFlows] = useState<Flow[]>([]);
+
   const [atStart, setAtStart] = useState(true);
   const [atEnd, setAtEnd] = useState(true);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -227,8 +230,9 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
   const [seenId, setSeenId] = useState(screenId);
   if (seenId !== screenId) {
     setSeenId(screenId);
-    // Another screen of the same website keeps its list (its pages, its sections) rather than starting empty.
-    if (!siblingScreens.some((s) => s.id === screenId && s.site)) setSiblingScreens([]);
+    // A screen already in the window (stepped to, or another page of the same website) keeps it rather than
+    // starting empty.
+    if (!siblingScreens.some((s) => s.id === screenId)) setSiblingScreens([]);
     setActiveId(screenId);
     setMultiScreen(false);
     setZoomedOut(params.get(SIMILAR_PARAM) === '1');
@@ -254,6 +258,34 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
     return screen && onPlatform.length === 0 ? [screen] : onPlatform;
   }, [screen, siblingScreens]);
   const activeIndex = Math.max(0, screens.findIndex((s) => s.id === activeId));
+  // Near either end of the window (and the app has more that way), the next part comes from the server.
+  const growing = useRef(false);
+  useEffect(() => {
+    if (growing.current || !siblingScreens.length || screen?.site) return;
+    const anchor = siblingScreens[0]?.id;
+    const before = siblings.offset > 0 && activeIndex < 6;
+    const after = siblings.offset + siblingScreens.length < siblings.total && activeIndex > screens.length - 7;
+    if (!before && !after) return;
+    growing.current = true;
+    const part = before
+      ? { offset: Math.max(0, siblings.offset - 30), limit: siblings.offset - Math.max(0, siblings.offset - 30) }
+      : { offset: siblings.offset + siblingScreens.length, limit: 30 };
+    void inspirationsApi
+      .nearby(anchor, part)
+      .then((near) => {
+        if (!near) return;
+        setSiblings((prev) =>
+          prev.items[0]?.id !== anchor
+            ? prev
+            : before
+              ? { items: [...near.items, ...prev.items], offset: near.offset, total: near.total }
+              : { items: [...prev.items, ...near.items], offset: prev.offset, total: near.total },
+        );
+      })
+      .finally(() => {
+        growing.current = false;
+      });
+  }, [activeIndex, siblingScreens, siblings.offset, siblings.total, screens.length, screen?.site]);
   // The patterns of the screen on show, not only the one the preview opened
   // on: stepping to the next screen reads its own (cached once read).
   const viewId = screens[activeIndex]?.id ?? screenId;
@@ -362,24 +394,18 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
     [params, pathname, router],
   );
 
+  // The window of screens around the opened one, in the app's capture order (the order its page shows them).
+  const windowEmpty = siblingScreens.length === 0;
   useEffect(() => {
+    if (!windowEmpty) return;
     let cancelled = false;
-    if (app) {
-      // inspirationsApi.listScreens's own "curated" sort (what fetchSiblings
-      // calls) isn't the same ordering as the app's own manifest — it's the
-      // one .ins-tabpanel.ins-shot-panel's "Screens" tab uses, fetched via
-      // getApp, which is why that tab starts at the splash screen and this
-      // modal didn't. Matching that call gets the same true flow order.
-      void inspirationsApi.getApp(app.slug).then((data) => {
-        if (cancelled || !data) return;
-        if (data.screens.length) setSiblingScreens(data.screens);
-        setAppFlows(data.flows);
-      });
-    }
+    void inspirationsApi.nearby(screenId).then((near) => {
+      if (!cancelled && near && near.items.length) setSiblings({ items: near.items, offset: near.offset, total: near.total });
+    });
     return () => {
       cancelled = true;
     };
-  }, [app]);
+  }, [screenId, windowEmpty]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -663,7 +689,8 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
   // The flow this screen is a step of (a top-level one first, over a detour),
   // opened in FlowPreview on this screen's step, in place of this preview.
   // `flow` / `step` are FlowPreview's params, written out: it imports this file.
-  const viewFlow = flowOfScreen(appFlows, view.id);
+  // The flows come with the screen itself (its own details), never the app's whole list.
+  const viewFlow = flowOfScreen(viewId === screenId ? data?.flows ?? [] : viewData?.flows ?? [], view.id);
   const flowHref = (() => {
     if (!viewFlow) return null;
     const sp = new URLSearchParams(params.toString());

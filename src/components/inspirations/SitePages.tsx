@@ -120,7 +120,16 @@ function ContainedHighlights({ screen, boxes }: { screen: Screen; boxes: TextBox
   );
 }
 
-export function SiteGrid({ screens, app, apps, tab, empty, onRemoveItem, textHighlights }: { screens: Screen[]; app?: App; apps?: Map<string, App>; tab?: SiteTab; empty: React.ReactNode; onRemoveItem?: (id: string) => void; textHighlights?: Record<string, TextBox[]> }) {
+/**
+ * A grid of site pages or sections, a batch at a time (listing.ts). With `onLoadMore` the caller brings each batch
+ * from the server (usePagedList) and `total` is the server's count; without it the grid steps through the list given.
+ */
+export function SiteGrid({
+  screens, app, apps, tab, empty, onRemoveItem, textHighlights, onLoadMore, hasMore = false, loading = false, total,
+}: {
+  screens: Screen[]; app?: App; apps?: Map<string, App>; tab?: SiteTab; empty: React.ReactNode; onRemoveItem?: (id: string) => void; textHighlights?: Record<string, TextBox[]>;
+  onLoadMore?: () => void; hasMore?: boolean; loading?: boolean; total?: number;
+}) {
   const appOf = (screen: Screen) => app ?? apps?.get(screen.appId);
   const hrefFor = useViewerHref();
   // Picked cards, saved to a collection together from the bar below — as on every screen grid.
@@ -137,8 +146,8 @@ export function SiteGrid({ screens, app, apps, tab, empty, onRemoveItem, textHig
   const listKey = `${screens.length}:${screens[0]?.id ?? ''}:${screens[screens.length - 1]?.id ?? ''}`;
   const [shown, setShown] = useState<{ key: string; count: number }>({ key: listKey, count: LIST_STEP.screens });
   if (shown.key !== listKey) setShown({ key: listKey, count: LIST_STEP.screens });
-  const visible = screens.slice(0, shown.count);
-  const more = visible.length < screens.length;
+  const visible = onLoadMore ? screens : screens.slice(0, shown.count);
+  const more = onLoadMore ? hasMore : visible.length < screens.length;
   const [end, setEnd] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!end || !more) return;
@@ -147,6 +156,10 @@ export function SiteGrid({ screens, app, apps, tab, empty, onRemoveItem, textHig
       // The first batch stays the first batch until the visitor scrolls: while the cards' pictures are still
       // loading the page is short, and the end of the list would pull in a second batch at once.
       if (window.scrollY === 0) return;
+      if (onLoadMore) {
+        if (!loading) onLoadMore();
+        return;
+      }
       setShown((prev) => ({ ...prev, count: prev.count + LIST_STEP.screens }));
     }, { rootMargin: LIST_AHEAD });
     near.observe(end);
@@ -157,7 +170,7 @@ export function SiteGrid({ screens, app, apps, tab, empty, onRemoveItem, textHig
       near.disconnect();
       window.removeEventListener('scroll', onScroll);
     };
-  }, [end, more, visible.length]);
+  }, [end, more, visible.length, onLoadMore, loading]);
   if (!screens.length) return <>{empty}</>;
   const unit = tab === 'sections' ? 'section' : tab === 'full-page' ? 'page' : 'screen';
   return (
@@ -170,7 +183,7 @@ export function SiteGrid({ screens, app, apps, tab, empty, onRemoveItem, textHig
         })}
       </div>
       {more && <div ref={setEnd} className="ins-grid-sentinel" aria-hidden />}
-      {more && <p className="ins-list-showing">{showingLine(visible.length, screens.length, unit)}</p>}
+      {more && <p className="ins-list-showing">{showingLine(visible.length, total ?? screens.length, unit)}</p>}
       {selected.length > 0 && (
         <FloatCollectionBar
           screens={selected}

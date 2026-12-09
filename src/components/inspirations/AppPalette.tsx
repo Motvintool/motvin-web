@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { formatCount } from '@/lib/inspirations/listing';
 import { createPortal } from 'react-dom';
 import { inspirationsApi } from '@/lib/inspirations/api';
 import { copyText } from '@/lib/inspirations/copyText';
@@ -62,13 +63,14 @@ export function useAppPalette(app: App, screens: Screen[], version: string): Pal
 export function AppPaletteMenu({
   app,
   colors,
-  screens,
+  screenCount,
   flowCount,
   patternCount,
 }: {
   app: App;
   colors: PaletteColor[] | null;
-  screens: Screen[];
+  /** How many screens the colours speak for (the version on show). */
+  screenCount: number;
   flowCount: number;
   patternCount: number;
 }) {
@@ -109,13 +111,13 @@ export function AppPaletteMenu({
             <div ref={sheetRef} className={`ins-palette-sheet ${sheetClass}`} {...dragProps} role="dialog" aria-modal="true" aria-label={`${app.name} brand palette`}>
               {/* No ×: the handle drags it down, and a tap outside closes it. */}
               {handle}
-              <PalettePanel app={app} colors={colors} open screens={screens} flowCount={flowCount} patternCount={patternCount} sheet />
+              <PalettePanel app={app} colors={colors} open screenCount={screenCount} flowCount={flowCount} patternCount={patternCount} sheet />
             </div>
           </div>,
           document.body,
         )
       ) : (
-        <PalettePanel app={app} colors={colors} open={open} screens={screens} flowCount={flowCount} patternCount={patternCount} />
+        <PalettePanel app={app} colors={colors} open={open} screenCount={screenCount} flowCount={flowCount} patternCount={patternCount} />
       )}
     </div>
   );
@@ -198,7 +200,7 @@ function PalettePanel({
   app,
   colors,
   open,
-  screens,
+  screenCount,
   flowCount,
   patternCount,
   sheet = false,
@@ -206,7 +208,8 @@ function PalettePanel({
   app: App;
   colors: PaletteColor[] | null;
   open: boolean;
-  screens: Screen[];
+  /** How many screens the colours speak for (the version on show). */
+  screenCount: number;
   flowCount: number;
   patternCount: number;
   /** Inside the phone's sheet (which is the dialog), not dropping down. */
@@ -241,7 +244,7 @@ function PalettePanel({
   // background doesn't squeeze a small brand colour out of view.
   const bandTotal = colors?.reduce((sum, c) => sum + Math.sqrt(c.share), 0) || 1;
   const counts = [
-    screens.length && `${screens.length} screens`,
+    screenCount && `${formatCount(screenCount)} screens`,
     flowCount && `${flowCount} flows`,
     patternCount && `${patternCount} patterns`,
   ].filter(Boolean);

@@ -8,9 +8,7 @@ import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'rea
 import { createPortal } from 'react-dom';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { openSearch, type SearchSection } from '@/lib/inspirations/openSearch';
-import { elementLabel, flowCategoryLabel, INDUSTRY_LABEL, screenTypeLabel } from '@/lib/inspirations/taxonomy';
-import { siteTabContent } from '../SitePages';
-import { useApps } from '../useApps';
+import { elementLabel, flowCategoryLabel, INDUSTRY_LABEL, pageTypeLabel, screenTypeLabel, sectionTypeLabel } from '@/lib/inspirations/taxonomy';
 import { FilteredGallery } from '../FilteredGallery';
 import { PageHeading } from '../PageHeading';
 import { RotatingTitle } from '../RotatingTitle';
@@ -121,9 +119,10 @@ async function fetchPreview(category: { id: string; title: string }, platforms: 
   const fromScreens = (screens: Screen[]): PreviewItem[] =>
     screens.slice(0, PREVIEW_LIMIT).map((s) => ({ type: 'screen', id: s.id, name: s.name, url: s.url, app: null }));
 
+  // Only the few shown are asked for (the app list, the flow list — a batch, never the whole library).
   if (category.title === 'Categories') {
-    const apps = (await inspirationsApi.listApps(category.id)).filter((a) => a.platforms.some((p) => platforms.includes(p)));
-    return apps.slice(0, PREVIEW_LIMIT).map((a) => ({ type: 'app', id: a.id, name: a.name, url: null, app: a }));
+    const apps = (await inspirationsApi.appList({ platforms, industry: [category.id], limit: PREVIEW_LIMIT })).items;
+    return apps.map((a) => ({ type: 'app', id: a.id, name: a.name, url: null, app: a }));
   }
   if (category.title === 'Screens') {
     return fromScreens((await inspirationsApi.listScreens({ ...scoped, screenTypes: [category.id as ScreenType] }, 0, 'curated')).items);
@@ -136,17 +135,15 @@ async function fetchPreview(category: { id: string; title: string }, platforms: 
     screens.slice(0, PREVIEW_LIMIT).map((s) => ({ type: 'screen', id: s.id, name: s.name, url: s.site?.kind === 'page' ? `${s.url}${s.url.includes('?') ? '&' : '?'}cover=1` : s.url, app: null }));
   // A Site category previews as an In-app one does: the logos of the websites in it.
   if (category.title === SITE_GROUP.sites) {
-    const withPages = new Set((await inspirationsApi.listAllSiteScreens('page')).map((s) => s.appId));
-    const apps = (await inspirationsApi.listApps(category.id)).filter((a) => withPages.has(a.id));
-    return apps.slice(0, PREVIEW_LIMIT).map((a) => ({ type: 'app', id: a.id, name: a.name, url: null, app: a }));
+    const apps = (await inspirationsApi.appList({ platforms: ['site'], only: 'site', industry: [category.id], limit: PREVIEW_LIMIT })).items;
+    return apps.map((a) => ({ type: 'app', id: a.id, name: a.name, url: null, app: a }));
   }
-  if (category.title === SITE_GROUP.pages) return siteShots(await inspirationsApi.listSiteScreens('page', category.id, PREVIEW_LIMIT));
-  if (category.title === SITE_GROUP.sections || category.title === SITE_GROUP.navigation) return siteShots(await inspirationsApi.listSiteScreens('section', category.id, PREVIEW_LIMIT));
+  if (category.title === SITE_GROUP.pages) return siteShots((await inspirationsApi.siteList({ kind: 'page', type: [category.id], limit: PREVIEW_LIMIT })).items);
+  if (category.title === SITE_GROUP.sections || category.title === SITE_GROUP.navigation) return siteShots((await inspirationsApi.siteList({ kind: 'section', type: [category.id], limit: PREVIEW_LIMIT })).items);
   if (category.title === 'Flows') {
-    const flows = (await inspirationsApi.listFlows(category.id)).filter((f) => platforms.includes(f.platform));
-    if (!flows.length) return [];
-    // The top flow in this category, previewed as its actual sequence of screens.
-    return fromScreens(await inspirationsApi.getScreens(flows[0].screenIds.slice(0, PREVIEW_LIMIT).filter(Boolean)));
+    // The top flow in this category, previewed as its actual sequence of screens (it comes with them).
+    const top = (await inspirationsApi.flowList({ platforms, category: category.id, limit: 1 })).items[0];
+    return top ? fromScreens(top.screens) : [];
   }
   return [];
 }
@@ -303,9 +300,10 @@ export function ExploreView() {
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   };
   const showSites = inWebs && browse === 'sites';
-  const { data: sitePages } = useAsync(() => (inWebs ? inspirationsApi.listAllSiteScreens('page') : Promise.resolve([] as Screen[])), `explore:site-pages:${inWebs}`);
-  const { data: siteSections } = useAsync(() => (inWebs ? inspirationsApi.listAllSiteScreens('section') : Promise.resolve([] as Screen[])), `explore:site-sections:${inWebs}`);
-  const apps = useApps();
+  // The Sites side's numbers (never the pages): categories and page types from the pages, section types from the
+  // sections — the site list's own numbers, one small answer each.
+  const { data: pageNumbers } = useAsync(() => (inWebs ? inspirationsApi.siteList({ kind: 'page', numbers: true, limit: 1 }).then((p) => p.numbers ?? null) : Promise.resolve(null)), `explore:site-page-numbers:${inWebs}`);
+  const { data: sectionNumbers } = useAsync(() => (inWebs ? inspirationsApi.siteList({ kind: 'section', numbers: true, limit: 1 }).then((p) => p.numbers ?? null) : Promise.resolve(null)), `explore:site-section-numbers:${inWebs}`);
 
   const [hoveredCategory, setHoveredCategory] = useState<{ id: string, title: string } | null>(null);
   // The link under the pointer (or keyboard focus): its name is typed into the heading.
@@ -625,10 +623,9 @@ export function ExploreView() {
   const sitesHref = (query: string) => `${INSPIRATIONS_ROUTES.sites}?platform=web${query ? `&${query}` : ''}`;
   const byCount = <T extends { count: number }>(list: T[]) => [...list].sort((a, b) => b.count - a.count);
   // Categories of the websites held (each site's app's), counted by pages.
-  const siteCategories = new Map<string, number>();
-  (sitePages ?? []).forEach((p) => { const i = apps.get(p.appId)?.industry; if (i) siteCategories.set(i, (siteCategories.get(i) ?? 0) + 1); });
-  const pageTypes = byCount(siteTabContent(sitePages ?? [], 'full-page').types.filter((t) => t.type !== 'other'));
-  const sectionTypes = byCount(siteTabContent(siteSections ?? [], 'sections').types);
+  const siteCategories = new Map((pageNumbers?.categories ?? []).map((c) => [c.value, c.count]));
+  const pageTypes = byCount((pageNumbers?.types ?? []).filter((t) => t.value !== 'other').map((t) => ({ type: t.value, label: pageTypeLabel(t.value), count: t.count })));
+  const sectionTypes = byCount((sectionNumbers?.types ?? []).map((t) => ({ type: t.value, label: sectionTypeLabel(t.value), count: t.count })));
   const siteGroups = [
     {
       title: SITE_GROUP.sites,
@@ -665,7 +662,7 @@ export function ExploreView() {
   ].filter((group) => group.items.length > 0);
   const shownGroups = showSites ? siteGroups : taxonomyGroups;
   // Sites' lists are built from every site page and section: until those are in, their placeholders hold the place.
-  const sitesWaiting = showSites && (!sitePages || !siteSections);
+  const sitesWaiting = showSites && (!pageNumbers || !sectionNumbers);
 
   // The heading stays mounted through loading (only what's below it swaps
   // from placeholder to content), so its typed phrase starts once on first

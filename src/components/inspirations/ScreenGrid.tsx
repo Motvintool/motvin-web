@@ -8,7 +8,7 @@ import { ScreenCard } from './ScreenCard';
 import { StoreShotsCard } from './StoreShotsCard';
 import { WebScreenCard } from './WebScreenCard';
 
-import { useApps } from './useApps';
+import { useAppsByIds } from './useAppsByIds';
 import { ScreenGridSkeleton } from './Skeletons';
 import { LIST_AHEAD, LIST_STEP, showingLine } from '@/lib/inspirations/listing';
 
@@ -87,7 +87,8 @@ export function ScreenGrid({
   }
   const shownScreens = onLoadMore ? screens : screens.slice(0, shownState.count);
   const moreHere = !onLoadMore && shownScreens.length < screens.length;
-  const fetchedApps = useApps();
+  // Only the apps of the cards drawn — never the whole app list.
+  const fetchedApps = useAppsByIds(appsOverride ? [] : shownScreens.map((s) => s.appId));
   const apps = appsOverride ?? fetchedApps;
   const sentinelRef = useRef<HTMLDivElement>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());

@@ -10,7 +10,9 @@ import { NavPill, ToolbarRow } from '../FilterToolbar';
 import { PageHeading } from '../PageHeading';
 import { ScreenGridSkeleton } from '../Skeletons';
 import { StoreShotsCard } from '../StoreShotsCard';
-import { useAsync } from '../useAsync';
+import { usePagedList, useNearEnd } from '../usePagedList';
+import { shotsList } from '@/lib/inspirations/lists';
+import type { Platform } from '@/lib/inspirations/types';
 import { useMeta } from '../useMeta';
 
 /**
@@ -23,7 +25,11 @@ export function ScreenshotsView() {
   const platforms = browsedPlatforms(params);
   const webs = isWebsPlatforms(platforms);
   const scopeKey = platforms.join(',');
-  const { data: apps, loading } = useAsync(() => inspirationsApi.listApps(), 'apps:all');
+  // A batch of apps at a time from the server: only those with a set here, newest set first (sort 'shots').
+  const list = usePagedList(shotsList(scopeKey.split(',') as Platform[]));
+  const apps = list.ready ? list.items : undefined;
+  const loading = !list.ready;
+  const endRef = useNearEnd(list.loadMore, list.hasMore);
 
   const sets = useMemo(() => {
     const scope = scopeKey.split(',');
@@ -33,8 +39,7 @@ export function ScreenshotsView() {
           const set = app.storeShots?.[platform];
           return set?.images.length ? [{ app, platform, set }] : [];
         }),
-      )
-      .sort((a, b) => b.set.date.localeCompare(a.set.date) || a.app.name.localeCompare(b.app.name));
+      );
   }, [apps, scopeKey]);
 
   return (
@@ -42,7 +47,7 @@ export function ScreenshotsView() {
       <PageHeading title="App Store Screenshots" />
 
       <ToolbarRow total={null} unit="app">
-        <NavPill counts={meta.counts} activeCount={loading ? null : sets.length} />
+        <NavPill counts={meta.counts} activeCount={loading ? null : (list.total ?? sets.length)} />
       </ToolbarRow>
 
       <section className="ins-shot-panel">
@@ -61,6 +66,7 @@ export function ScreenshotsView() {
             {sets.map(({ app, platform, set }) => (
               <StoreShotsCard key={`${app.id}@${platform}`} set={set} app={app} platform={platform} keyed showApp />
             ))}
+            {list.hasMore && <div ref={endRef} aria-hidden />}
           </div>
         )}
       </section>

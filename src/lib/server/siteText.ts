@@ -22,9 +22,10 @@ export async function readSiteText(appId: string): Promise<void> {
     const started = Date.now();
     let ready = false;
     while (!ready && Date.now() - started < WAIT_MS) {
-      const res = await fetch(`${base}/site-screens?kind=section&limit=1000`, { cache: 'no-store' }).catch(() => null);
-      const body = res?.ok ? ((await res.json().catch(() => null)) as { data?: { appId?: string }[] } | null) : null;
-      ready = Boolean(body?.data?.some((section) => section.appId === appId));
+      // Just this site's sections, one asked for: its total says whether the backend lists them yet.
+      const res = await fetch(`${base}/site-list?kind=section&app=${encodeURIComponent(appId)}&limit=1`, { cache: 'no-store' }).catch(() => null);
+      const body = res?.ok ? ((await res.json().catch(() => null)) as { data?: { total?: number } } | null) : null;
+      ready = (body?.data?.total ?? 0) > 0;
       if (!ready) await sleep(LOOK_EVERY_MS);
     }
     if (!ready) return;

@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { allScreensOf } from '@/lib/inspirations/screensOf';
 import { memo, useState, useEffect, useRef, type CSSProperties } from 'react';
 import JSZip from 'jszip';
 import { createPortal } from 'react-dom';
@@ -90,11 +91,12 @@ export const AppCard = memo(function AppCard({
   // The version menu of an app on several platforms lists only this card's platform's versions — read
   // from the app's screens once the menu opens (the same fetch a version download makes).
   const several = app.platforms.length > 1 && Boolean(cardPlatform);
+  // That platform's versions come with its overview (never the app's screens).
   const { data: versionData } = useAsync(
-    () => (showVersions && several ? inspirationsApi.getApp(app.slug) : Promise.resolve(null)),
+    () => (showVersions && several ? inspirationsApi.appOverview(app.slug, cardPlatform) : Promise.resolve(null)),
     `app-card-versions:${app.slug}:${showVersions && several ? cardPlatform : '-'}`,
   );
-  const cardVersions = several && versionData ? app.versions.filter((v) => versionData.screens.some((s) => s.version === v.id && s.platform === cardPlatform)) : app.versions;
+  const cardVersions = several && versionData ? versionData.app.versions : app.versions;
   const hideTimeout = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
@@ -215,10 +217,9 @@ export const AppCard = memo(function AppCard({
     setShowVersions(false);
     if (!allowDownload()) return;
     try {
-      const data = await inspirationsApi.getApp(app.slug);
-      if (!data) throw new Error('Failed to download');
-      // The card's own platform only: an app on iOS and the web downloads the version it shows.
-      const versionScreens = data.screens.filter(s => s.version === versionId && (!cardPlatform || app.platforms.length < 2 || s.platform === cardPlatform));
+      // That version's screens only, on the card's own platform (an app on iOS and the web downloads the version
+      // it shows) — fetched now, never the whole app.
+      const versionScreens = await allScreensOf(app.id, cardPlatform ?? app.platforms[0], versionId);
       
       if (versionScreens.length === 0) {
         showToast('No screens found for this version', { tone: 'error' });

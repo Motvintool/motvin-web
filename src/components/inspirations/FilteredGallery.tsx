@@ -2,9 +2,8 @@
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { inspirationsApi, type Page, type ScreenSort } from '@/lib/inspirations/api';
-import { freshFirst } from '@/lib/inspirations/appFreshness';
-import { EMPTY_FILTERS, matchesFilters, parseFilters, serializeFilters, toggleValue, withDefaultPlatform, type ScreenFilters } from '@/lib/inspirations/filters';
+import { inspirationsApi, type AppListNumbers, type Page, type ScreenSort } from '@/lib/inspirations/api';
+import { EMPTY_FILTERS, parseFilters, serializeFilters, toggleValue, withDefaultPlatform } from '@/lib/inspirations/filters';
 import { screenItemId } from '@/lib/inspirations/savedItems';
 import { INDUSTRY_LABEL } from '@/lib/inspirations/taxonomy';
 import { isDesktopPlatform, type App, type ContentKind, type Industry, type LibraryCounts, type Platform, type Screen } from '@/lib/inspirations/types';
@@ -16,18 +15,19 @@ import { ImageIcon } from './Icons';
 import { ScreenGrid } from './ScreenGrid';
 import { ScreenshotTextSearch } from './ScreenshotTextSearch';
 import { APPLIED_PILLS_MAX, AppliedFilterPills, FiltersPill } from './FiltersPanel';
-import { useAppFilters } from './useAppFilters';
-import { PALETTE_PARAM, PaletteFilter, readPaletteParam } from './PaletteFilter';
-import { useLogoTints } from './useLogoTint';
+import { appFilterPicks, useAppFilters } from './useAppFilters';
+import { PALETTE_PARAM, PaletteFilter } from './PaletteFilter';
 import { usePaletteApps } from './usePaletteApps';
-import { hueOf, type PaletteHue } from '@/lib/inspirations/hues';
-import { useAsync } from './useAsync';
+import { usePagedList } from './usePagedList';
+import { appsList } from '@/lib/inspirations/lists';
+import { LIST_STEP } from '@/lib/inspirations/listing';
 import { useSeed } from './SeedProvider';
 import { FEED_SEED } from '@/lib/inspirations/seedKeys';
 import { useFitResults } from './useFitResults';
 import { useToday } from './useToday';
 import { useExploreFilters } from './useExploreFilters';
-import { useLibrarySettings, useMeta } from './useMeta';
+import { useMeta } from './useMeta';
+import { pagedDef } from '@/lib/inspirations/lists';
 
 /**
  * Explore browses apps, not raw screens, as an app feed. These
@@ -61,19 +61,6 @@ const SCREEN_SORTS: SortOption<ScreenSort>[] = [
 ];
 
 /**
- * Apps have no screenType/style of their own, so those two ScreenFilters
- * dimensions can't narrow the app feed — industry, platform and the search
- * query all map onto real App fields and are applied below.
- */
-function appMatchesFilters(app: App, filters: ScreenFilters): boolean {
-  if (filters.industries.length && !filters.industries.includes(app.industry)) return false;
-  if (filters.platforms.length && !filters.platforms.some((p) => app.platforms.includes(p))) return false;
-  const q = filters.query.trim().toLowerCase();
-  if (q && !app.name.toLowerCase().includes(q) && !(app.tagline ?? '').toLowerCase().includes(q)) return false;
-  return true;
-}
-
-/**
  * The filter toolbar and the gallery beneath it, all bound to the URL.
  *
  * Explore (`active` unset) browses apps: its toolbar offers only the
@@ -87,6 +74,8 @@ function appMatchesFilters(app: App, filters: ScreenFilters): boolean {
  */
 
 type Pages = { key: string; items: Screen[]; total: number; next: number | null };
+/** The words found in each screenshot, by screen id (from a text search). */
+type TextHighlights = Record<string, Array<{ left: number; top: number; width: number; height: number }>>;
 
 export function FilteredGallery({
   appId,
@@ -175,7 +164,8 @@ export function FilteredGallery({
   // screens of the apps of the picked colours, asked of the server as that list of apps.
   const colour = usePaletteApps(withDefaultPlatform(filters).platforms);
   const colourOn = !exploreMode && !appId;
-  const colourApps = colourOn && colour.appIds ? [...colour.appIds].sort().join(',') || '-' : '';
+  // The colour filter, asked of the server by the picked colours (it knows every app's logo colour).
+  const colourApps = colourOn ? colour.colour : '';
   const colourWaiting = colourOn && !colour.ready;
 
   const key = `${appId ?? ''}|${serializeFilters(filters).toString()}|${element ?? ''}|${screenSort}|${colourApps}`;
@@ -188,18 +178,17 @@ export function FilteredGallery({
   const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
-    if (exploreMode || colourWaiting) return; // Explore renders AppsGrid; the colours wait for every app's logo.
+    if (exploreMode || colourWaiting) return; // Explore renders AppsGrid.
     let cancelled = false;
     const [, query, keyElement, keySort, keyApps] = key.split('|');
-    // No app has the picked colours: nothing to ask for.
-    const none = keyApps === '-';
-    (none
-      ? Promise.resolve<Page<Screen>>({ items: [], total: 0, limit: 0, offset: 0, nextOffset: null })
-      : inspirationsApi.listScreens(withDefaultPlatform(parseFilters(new URLSearchParams(query))), 0, (keySort as ScreenSort) || 'curated', {
-          app: appId ?? (keyApps || undefined),
-          // The UI Elements page lists the screens that have elements (`any`), as its count says.
-          element: keyElement || (active === 'ui-elements' ? 'any' : undefined),
-        }))
+    inspirationsApi
+      .listScreens(withDefaultPlatform(parseFilters(new URLSearchParams(query))), 0, (keySort as ScreenSort) || 'curated', {
+        app: appId,
+        // The colours picked: the server knows every app's logo colour.
+        color: keyApps || undefined,
+        // The UI Elements page lists the screens that have elements (`any`), as its count says.
+        element: keyElement || (active === 'ui-elements' ? 'any' : undefined),
+      })
       .then((page: Page<Screen>) => {
         if (cancelled) return;
         setPages({ key, items: page.items, total: page.total, next: page.nextOffset });
@@ -220,7 +209,8 @@ export function FilteredGallery({
     const [, query, keyElement, keySort, keyApps] = key.split('|');
     inspirationsApi
       .listScreens(withDefaultPlatform(parseFilters(new URLSearchParams(query))), pages.next, (keySort as ScreenSort) || 'curated', {
-        app: appId ?? (keyApps || undefined),
+        app: appId,
+        color: keyApps || undefined,
         element: keyElement || (active === 'ui-elements' ? 'any' : undefined),
       })
       .then((page) => {
@@ -233,23 +223,33 @@ export function FilteredGallery({
       .finally(() => setLoadingMore(false));
   }, [ready, pages.next, loadingMore, key, appId]);
 
-  // "Search text in screenshot": the screens whose text matches (up to the 200 the server returns), narrowed by
-  // the same filters as the feed, with the matching words highlighted. It replaces the paged feed while on.
+  // "Search text in screenshot": the screens whose text matches, narrowed by the same filters as the feed (asked of
+  // the server, which counts them all), a batch at a time like the feed, with the matching words highlighted.
+  // It replaces the paged feed while on.
   const textQuery = searchParams.get('text')?.trim() ?? '';
-  const { data: textHits, loading: textLoading } = useAsync(
-    // On the browsed platform only: asked of every platform, another's matches could fill the 200 first.
-    () => (textQuery && !exploreMode ? inspirationsApi.search(textQuery, 'text', appId, { limit: 200 }, { platform: withDefaultPlatform(filters).platforms.join(',') }) : Promise.resolve(null)),
-    `gallery-text:${textQuery}:${appId ?? ''}:${withDefaultPlatform(filters).platforms.join(',')}`,
-  );
-  const textScreens = textHits
-    ? textHits.screens.filter(
-        (s) =>
-          matchesFilters(s, withDefaultPlatform(filters)) &&
-          (!element || s.elements.includes(element)) &&
-          (!appId || s.appId === appId) &&
-          (!colourOn || !colour.appIds || colour.appIds.has(s.appId)),
-      )
-    : [];
+  const textFilters = withDefaultPlatform(filters);
+  const textKey =
+    textQuery && !exploreMode && !colourWaiting
+      ? `${textQuery}|${appId ?? ''}|${serializeFilters(textFilters).toString()}|${element ?? ''}|${colourApps}`
+      : null;
+  const text = usePagedList<Screen, TextHighlights>(pagedDef(
+    textKey,
+    (offset, limit) =>
+      inspirationsApi
+            .search(textQuery, 'text', appId, { offset, limit }, {
+              // On the browsed platform only: another platform's matches are never mixed in.
+              platform: textFilters.platforms.join(','),
+              type: textFilters.screenTypes.join(','),
+              state: textFilters.states.join(','),
+              industry: textFilters.industries.join(','),
+              style: textFilters.styles.join(','),
+              // The UI Elements page lists the screens with elements (`any`), with a text search too.
+              element: element ?? (active === 'ui-elements' ? 'any' : ''),
+              color: colourApps,
+            })
+            .then((r) => ({ items: r.screens, total: r.screenTotal, nextOffset: offset + r.screens.length < r.screenTotal ? offset + r.screens.length : null, extra: r.textHighlights })),
+    { step: LIST_STEP.screens, mergeExtra: (a, b) => ({ ...a, ...b }) },
+  ));
   const textOn = Boolean(textQuery) && !exploreMode;
   const setText = (text: string | undefined) => setUrlParam('text', text ?? null);
 
@@ -258,59 +258,50 @@ export function FilteredGallery({
   // back to the top before the results came.
   const [shownItems, setShownItems] = useState<Screen[]>([]);
   if (ready && pages.items !== shownItems) setShownItems(pages.items);
-  const items = textOn ? textScreens : ready ? pages.items : shownItems;
+  const items = textOn ? text.items : ready ? pages.items : shownItems;
   // A filter, sort, element or text search changed while scrolled into the results: once they're in, bring
   // them to the fitted view under the docked bar. Explore runs its own fit (ExploreView), so none here.
   const gridWrapRef = useRef<HTMLDivElement>(null);
   useFitResults(exploreMode ? '' : `${key}|${textQuery}`, () => gridWrapRef.current, '.ins-grid');
   const libraryEmpty = meta.counts.screens === 0;
 
-  const { data: allApps, loading: appsLoading } = useAsync<App[]>(
-    () => (exploreMode ? inspirationsApi.listApps(undefined, sort === 'curated' ? undefined : sort) : Promise.resolve([])),
-    `filtered-gallery-apps:${exploreMode}:${sort}`,
-  );
-  // While another order loads, the list it replaces stays up and the new one takes its place on arrival:
-  // swapping to a one-row placeholder meanwhile made the page shorter than the window, which pulled a
-  // scrolled visitor back to the top before the results came.
-  const [shownApps, setShownApps] = useState<App[] | null>(null);
-  if (allApps && allApps !== shownApps) setShownApps(allApps);
-  // In the default order, newly added apps lead, then updated ones; a sort the visitor picks is kept as is.
-  const freshness = useLibrarySettings().freshness;
-  const matchingApps = (allApps ?? shownApps)?.filter((a) => appMatchesFilters(a, withDefaultPlatform(filters)) && (!onlyPlatform || a.platforms.includes(onlyPlatform))) ?? [];
+  // Explore's list: a batch of cards at a time from the server (usePagedList) — platform, Web Apps or Sites alone,
+  // categories, the words searched, sort, every Filters pick and the colour all worked out there. The first batch also
+  // brings the Filters' numbers, the categories the library on show holds, and the apps the filters leave.
+  const browsed = withDefaultPlatform(filters).platforms;
   // The platforms the cards show: the one the switch picked, else the browsed ones.
-  const cardPlatforms = onlyPlatform ? [onlyPlatform] : withDefaultPlatform(filters).platforms;
-  const appFilters = useAppFilters(matchingApps, { only: onlyPlatform ?? null });
+  const cardPlatforms = onlyPlatform ? [onlyPlatform] : browsed;
+  const exploreColour = usePaletteApps(cardPlatforms);
+  const today = useToday();
+  const appPicks = appFilterPicks(searchParams);
+  const exploreColourApps = exploreColour.colour;
+  const appList = usePagedList(
+    exploreMode && exploreColour.ready
+      ? appsList({ platforms: browsed, only: onlyPlatform ?? null, industries: filters.industries, query: filters.query, sort, picks: appPicks, colour: exploreColourApps, today })
+      : null,
+  );
+  const appNumbers = appList.extra;
+  const appFilters = useAppFilters(appNumbers);
   // The Categories pill's choices: on Webs, the categories of the library on show (Sites: the websites' own —
   // E-commerce, AI — as the heading lists them), else the platform's. Any already picked stays, so it can be cleared.
   const categoryOptions: string[] = (() => {
     if (!onlyPlatform) return meta.taxonomy.industries;
-    const held = new Set((allApps ?? shownApps ?? []).filter((a) => a.platforms.includes(onlyPlatform)).map((a) => a.industry).filter(Boolean));
+    const held = new Set(appNumbers?.industries ?? []);
     const known = meta.taxonomy.industries.filter((v) => held.has(v));
-    const extra = [...held].filter((v) => !known.includes(v)).sort();
+    const extra = [...held].filter((v) => !(known as string[]).includes(v)).sort();
     const picked = filters.industries.filter((v) => !held.has(v));
     return [...known, ...extra, ...picked];
   })();
-  // Palette: only the apps whose brand colour (their logo's) is one of the picked ones.
-  const palette = readPaletteParam(searchParams.get(PALETTE_PARAM));
-  const tints = useLogoTints(appFilters.filtered);
-  const paletteApps = palette.length ? appFilters.filtered.filter((app) => palette.includes(hueOf(tints.get(app.id)))) : appFilters.filtered;
-  const paletteCounts = appFilters.filtered.reduce<Partial<Record<PaletteHue, number>>>((counts, app) => {
-    if (tints.get(app.id) === undefined) return counts;
-    const hue = hueOf(tints.get(app.id));
-    counts[hue] = (counts[hue] ?? 0) + 1;
-    return counts;
-  }, {});
-  const setPalette = (next: PaletteHue[]) => {
-    const params = new URLSearchParams(searchParams.toString());
-    if (next.length) params.set(PALETTE_PARAM, next.join(','));
-    else params.delete(PALETTE_PARAM);
-    const qs = params.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-  };
+  // Palette: only the apps whose brand colour (their logo's) is one of the picked ones — counted among the apps the
+  // filters leave (the server says which).
+  const palette = exploreColour.palette;
+  const paletteCounts = appNumbers?.colours ?? {};
+  const setPalette = exploreColour.setPalette;
   // "+N more" beside the applied filters opens the Filters panel.
   const [openFilters, setOpenFilters] = useState(0);
-  const today = useToday();
-  const apps = sort === 'curated' ? freshFirst(paletteApps, freshness, today, cardPlatforms) : paletteApps;
+  const apps = appList.items;
+  const appsLoading = !appList.ready;
+  const shownApps = appList.ready ? apps : null;
   const appsLibraryEmpty = meta.counts.apps === 0;
 
   // The only ScreenFilters dimensions an app feed can't honor.
@@ -328,7 +319,7 @@ export function FilteredGallery({
             right={
               <>
                 <PaletteFilter selected={palette} onChange={setPalette} counts={paletteCounts} />
-                <FiltersPill sections={appFilters.sections} onClearAll={appFilters.clear} total={apps.length} unit="app" atEnd onOpenChange={appFilters.onPanelOpen} openSignal={openFilters} />
+                <FiltersPill sections={appFilters.sections} onClearAll={appFilters.clear} total={appList.total} unit="app" atEnd openSignal={openFilters} />
               </>
             }
           >
@@ -352,7 +343,11 @@ export function FilteredGallery({
               (keyed by the library, so it plays on each switch). */}
           <div key={websSwitch?.value ?? 'all'} className={websSwitch ? 'ins-switch-in ins-switch-in--late' : undefined}>
           <AppsGrid
+            // A batch at a time from the server (usePagedList), as every list.
             apps={apps}
+            onLoadMore={appList.loadMore}
+            hasMore={appList.hasMore}
+            total={appList.total ?? undefined}
             loading={appsLoading && !shownApps}
             webLayout={filters.platforms.length > 0 && filters.platforms.every(isDesktopPlatform)}
             platforms={cardPlatforms}
@@ -382,7 +377,7 @@ export function FilteredGallery({
             onChange={update}
             element={element}
             onElement={setElement}
-            total={textOn ? (textHits ? textScreens.length : null) : ready ? pages.total : null}
+            total={textOn ? text.total : ready ? pages.total : null}
             sort={screenSort}
             sortOptions={SCREEN_SORTS}
             onSort={(next) => setUrlParam('sort', next === 'curated' ? null : next)}
@@ -399,11 +394,11 @@ export function FilteredGallery({
               webGrid={filters.platforms.length > 0 && filters.platforms.every(isDesktopPlatform)}
               showMeta={false}
               selectable
-              loading={textOn ? textLoading || !textHits : (!ready && shownItems.length === 0) || loadingMore}
-              hasMore={!textOn && ready && pages.next !== null}
-              onLoadMore={loadMore}
-              total={textOn ? undefined : pages.total}
-              textHighlights={textOn ? textHits?.textHighlights : undefined}
+              loading={textOn ? text.loading : (!ready && shownItems.length === 0) || loadingMore}
+              hasMore={textOn ? text.hasMore : ready && pages.next !== null}
+              onLoadMore={textOn ? text.loadMore : loadMore}
+              total={textOn ? text.total ?? undefined : pages.total}
+              textHighlights={textOn ? text.extra : undefined}
               // On UI Elements, a selection saves as UI elements: the one
               // being browsed, else the screen's first.
               saveItem={

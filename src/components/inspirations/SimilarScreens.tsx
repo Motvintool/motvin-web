@@ -3,18 +3,16 @@
 import { screenTitle } from '@/lib/inspirations/screenNaming';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { inspirationsApi } from '@/lib/inspirations/api';
-import { EMPTY_FILTERS } from '@/lib/inspirations/filters';
-import { rankSimilar } from '@/lib/inspirations/similarScreens';
 import { pageTypeLabel, screenTypeLabel, sectionTypeLabel } from '@/lib/inspirations/taxonomy';
-import { isDesktopPlatform, type App, type Flow, type Screen, type ScreenType } from '@/lib/inspirations/types';
+import { isDesktopPlatform, type App, type Flow, type Screen } from '@/lib/inspirations/types';
 import { AppLogo } from './AppLogo';
 import { FloatCollectionBar } from './FloatCollectionBar';
 import { Screenshot } from './Screenshot';
-import { useApps } from './useApps';
+import { useAppsByIds } from './useAppsByIds';
 import { useScreenContextMenu } from './useScreenContextMenu';
 
-/** The section a screen's similar screens come from: Webs (web apps and websites) or iOS. */
-const sectionOf = (screen: Screen): Screen['platform'][] => (isDesktopPlatform(screen.platform) ? ['webapp', 'site'] : ['ios']);
+/** A website page or section's own type ("pricing" page, "hero" section). */
+const siteTypeOf = (screen: Screen) => (screen.site?.kind === 'section' ? screen.site.sectionType : screen.site?.pageType) ?? 'other';
 
 /** A phone-width window (the grid's own 640px step): the web pages' masonry goes to 2 columns. */
 function useNarrow() {
@@ -32,78 +30,37 @@ function useNarrow() {
 /** How many the grid holds: a 3 × 3 grid of wide web pages, 5 × 3 of phones, this screen in the middle. */
 const cellsOf = (screen: Screen) => (isDesktopPlatform(screen.platform) ? 9 : 15);
 
-// One load per screen type and section, shared: the screen view asks ahead (to show "Scroll to similar" only
-// when there's something to see), so the grid opens on screens already fetched. Each is kept once it arrives
-// too, so a grid whose data is in can draw it at once — no empty first frame, no reshuffle when flows land.
-const candidateLoads = new Map<string, Promise<Screen[]>>();
-const candidatesIn = new Map<string, Screen[]>();
-/** A website page or section's own type ("pricing" page, "hero" section): what its Z grid matches on. */
-const siteTypeOf = (screen: Screen) => (screen.site?.kind === 'section' ? screen.site.sectionType : screen.site?.pageType) ?? 'other';
-const candidateKey = (screen: Screen) =>
-  screen.site ? `site:${screen.site.kind}:${siteTypeOf(screen)}` : `${screen.screenType}:${sectionOf(screen).join(',')}`;
-export function similarCandidates(screen: Screen): Promise<Screen[]> {
-  const key = candidateKey(screen);
-  let load = candidateLoads.get(key);
+// The grid's screens, ranked by the server (journey step, then shared UI elements, one per app first) — one small
+// answer per screen, never every flow or a whole type. Kept once in, so a grid whose answer is here draws at once
+// (the screen view asks ahead to show "Scroll to similar" only when there is something to see).
+const loads = new Map<string, Promise<Screen[]>>();
+const answers = new Map<string, Screen[]>();
+const keyOf = (screen: Screen, flow: Flow | null) => `${screen.id}|${flow?.id ?? ''}`;
+function zoomOut(screen: Screen, flow: Flow | null): Promise<Screen[]> {
+  const key = keyOf(screen, flow);
+  let load = loads.get(key);
   if (!load) {
-    // A website's page or section meets the same kind on other websites only — never a web app's screens.
-    load = (screen.site
-      ? inspirationsApi.listSiteScreens(screen.site.kind, siteTypeOf(screen))
-      : inspirationsApi
-          .listScreens({ ...EMPTY_FILTERS, platforms: sectionOf(screen), screenTypes: [screen.screenType as ScreenType] }, 0, 'curated', { limit: 80 })
-          .then((page) => page.items)
-    ).then((items) => {
-      candidatesIn.set(key, items);
-      return items;
+    load = inspirationsApi.zoomOut(screen.id, cellsOf(screen) - 1, flow?.id).then((list) => {
+      answers.set(key, list);
+      return list;
     });
     // A failed load isn't kept, so the next ask tries again.
-    load.catch(() => candidateLoads.delete(key));
-    candidateLoads.set(key, load);
+    load.catch(() => loads.delete(key));
+    loads.set(key, load);
   }
   return load;
 }
 
-// Every flow, for ranking by journey: loaded once, indexed once — each screen to the most specific journey
-// it's a step of (the task, "Logging in", over its section, "Onboarding").
-let flowsLoad: Promise<Map<string, Flow>> | null = null;
-let flowsIn: Map<string, Flow> | null = null;
-function similarFlows(): Promise<Map<string, Flow>> {
-  if (!flowsLoad) {
-    flowsLoad = inspirationsApi.listFlows().then((flows) => {
-      const index = new Map<string, Flow>();
-      for (const flow of flows) {
-        for (const id of flow.screenIds) {
-          const had = index.get(id);
-          if (!had || (flow.parentId && !had.parentId)) index.set(id, flow);
-        }
-      }
-      flowsIn = index;
-      return index;
-    });
-    flowsLoad.catch(() => (flowsLoad = null));
-  }
-  return flowsLoad;
-}
-
-const rank = (current: Screen, currentFlow: Flow | null, candidates: Screen[], flows: Map<string, Flow>) => {
-  const flowOf = (id: string) => flows.get(id) ?? null;
-  return rankSimilar(current, flowOf(current.id) ?? currentFlow, candidates, flowOf, cellsOf(current) - 1);
-};
-
-/** The grid's screens, if everything they're ranked from is already in; else null. */
+/** The grid's screens, if already in; else null. */
 function similarNow(current: Screen, currentFlow: Flow | null): Screen[] | null {
-  const candidates = candidatesIn.get(candidateKey(current));
-  return candidates && flowsIn ? rank(current, currentFlow, candidates, flowsIn) : null;
+  return answers.get(keyOf(current, currentFlow)) ?? null;
 }
 
-async function loadSimilar(current: Screen, currentFlow: Flow | null): Promise<Screen[]> {
-  const [candidates, flows] = await Promise.all([similarCandidates(current), similarFlows()]);
-  return rank(current, currentFlow, candidates, flows);
-}
+const loadSimilar = (current: Screen, currentFlow: Flow | null) => zoomOut(current, currentFlow);
 
-/** Whether any other app in the screen's section has a screen of its type (and the flows, fetched alongside). */
+/** Whether any other app in the screen's section has a screen like it. */
 export async function hasSimilar(screen: Screen): Promise<boolean> {
-  void similarFlows().catch(() => undefined);
-  return (await similarCandidates(screen)).some((s) => s.appId !== screen.appId);
+  return (await zoomOut(screen, null)).length > 0;
 }
 
 // Fetches and decodes the grid's screenshots ahead — on the first sign of zooming out (the pill hovered, the
@@ -146,7 +103,6 @@ export function SimilarScreens({
 }) {
   const web = isDesktopPlatform(current.platform);
   const cells = cellsOf(current);
-  const apps = useApps();
 
   // Drawn at once when its data is in (asked ahead by the screen view), else once it all arrives — never in
   // two steps, so the screens don't shuffle as they appear.
@@ -170,6 +126,7 @@ export function SimilarScreens({
   const middle = Math.min(Math.floor(cells / 2), Math.floor(others.length / 2) + (others.length % 2));
   const grid: Array<{ screen: Screen; isCurrent: boolean }> = others.map((screen) => ({ screen, isCurrent: false }));
   grid.splice(middle, 0, { screen: current, isCurrent: true });
+  const apps = useAppsByIds(grid.map((cell) => cell.screen.appId));
 
   // Ticked screens (the circle, or Save), saved together from the collection bar — as on the app page's grid.
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());

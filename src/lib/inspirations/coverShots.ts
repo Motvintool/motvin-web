@@ -1,4 +1,5 @@
 import { inspirationsApi } from './api';
+import { LIST_STEP } from './listing';
 import type { Screen } from './types';
 
 export type CoverShot = { src: string; ratio: number };
@@ -18,7 +19,8 @@ export const FALLBACK_COVER_SHOTS: CoverShot[] = [
  * neighbouring pictures come from different apps. Empty when nothing loads.
  */
 export async function loadAppCoverShots(): Promise<CoverShot[]> {
-  const apps = (await inspirationsApi.listApps()).filter((app) => app.platforms.includes('ios'));
+  // A showcase batch of iOS apps (one request), never the whole app list.
+  const apps = (await inspirationsApi.appList({ platforms: ['ios'], sort: 'stored', limit: LIST_STEP.showcase })).items;
   const cards = await inspirationsApi.appCards(apps.map((app) => app.id), ['ios']);
   const perApp = apps.map((app) => cards.get(app.id) ?? []);
   const total = perApp.reduce((sum, screens) => sum + screens.length, 0);

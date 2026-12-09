@@ -1,26 +1,28 @@
 'use client';
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { isJourney } from '@/lib/inspirations/journeys';
 import { isOverlayMove } from './useFitResults';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { EMPTY_FILTERS, browsedPlatforms, isWebsPlatforms } from '@/lib/inspirations/filters';
+import { browsedPlatforms, isWebsPlatforms } from '@/lib/inspirations/filters';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { searchResultsOn, type ResultKind } from '@/lib/inspirations/searchResults';
-import { findByName, squash } from '@/lib/inspirations/fuzzy';
-import { countOf, formatCount } from '@/lib/inspirations/listing';
+import { countOf, formatCount, LIST_STEP } from '@/lib/inspirations/listing';
 import { inspirationsApi, invalidateInspirationsCache, libraryVersion } from '@/lib/inspirations/api';
 import { OPEN_SEARCH_EVENT, type SearchSection } from '@/lib/inspirations/openSearch';
-import { suggestQueries, type SearchSuggestion } from '@/lib/inspirations/search';
+import type { SearchSuggestion } from '@/lib/inspirations/searchBoxTypes';
+import type { SearchBoxOpen, SearchBoxWords } from '@/lib/inspirations/searchBoxTypes';
+import { fetchBox } from '@/lib/inspirations/searchBoxClient';
+import { pagedDef } from '@/lib/inspirations/lists';
+import { useNearEnd, usePagedList } from './usePagedList';
+import { FIGMA_TOP_RATED_CARDS, TYPE_CARDS_SHOWN } from '@/lib/inspirations/boxTypeCards';
 import { FLOW_KIND_GROUPS } from '@/lib/inspirations/flowKinds';
 import { elementLabel, INDUSTRY_LABEL, screenTypeLabel } from '@/lib/inspirations/taxonomy';
 import type { App, Flow, Industry, Platform, Screen, ScreenType } from '@/lib/inspirations/types';
 import { isDesktopPlatform } from '@/lib/inspirations/types';
 import { IMAGE_SIZE, optimizedImage } from '@/lib/inspirations/optimizedImage';
 import { AppLogo } from './AppLogo';
-import { siteTabContent } from './SitePages';
-import { searchWords, siteMatches, siteSearchSummary, siteTypeHint } from '@/lib/inspirations/siteMatch';
+import { siteTypeHint } from '@/lib/inspirations/siteMatch';
 import { RequestAppModal } from './RequestAppModal';
 import { FLOW_PARAM } from './FlowPreview';
 import { AppleIcon, ChevronDownIcon, CloseIcon, SearchIcon, WebAppIcon, WebIcon } from './Icons';
@@ -58,6 +60,8 @@ const MODAL_SCOPES: { value: ModalScope; Icon: typeof AppleIcon; label: string }
 
 /** The library's three kinds, never mixed: iOS apps, web apps and websites (Sites) — each searched on its own. */
 type ModalScope = 'ios' | 'webapp' | 'site';
+
+
 function platformsOf(scope: ModalScope | null): Platform[] {
   return scope ? [scope] : [];
 }
@@ -66,100 +70,6 @@ function platformsOf(scope: ModalScope | null): Platform[] {
  *  spans two columns), so a type the library lacks gives way to the next rather than leaving a hole. */
 /** How many page types and section types Top rated shows on Sites. */
 const SITE_TOP_ROWS = 8;
-const FIGMA_TOP_RATED_CARDS = [
-  ['Login', 'login'],
-  ['Signup', 'signup'],
-  ['Home', 'home'],
-  ['Dashboard', 'dashboard'],
-  ['Search', 'search'],
-  ['Checkout', 'checkout'],
-  ['Setting', 'settings'],
-  ['Onboarding', 'onboarding'],
-  ['Profile', 'profile'],
-  ['Feed', 'feed'],
-  ['Detail', 'detail'],
-  ['Product', 'product'],
-  ['Cart', 'cart'],
-] as const satisfies readonly (readonly [string, ScreenType])[];
-const TYPE_CARDS_SHOWN = 7;
-/** How many screens of each type the clearest two are chosen from. */
-const TYPE_CANDIDATES = 120;
-/** Flow names that mark a screen as clearly of a type — the type tags alone are loose (a carousel or a dialog
- *  can be tagged "signup"), so a screen from a flow named for the type is the better example of it. */
-const TYPE_FLOW_WORDS: Partial<Record<ScreenType, string[]>> = {
-  login: ['login', 'log-in', 'logging-in', 'sign-in', 'signin'],
-  signup: ['sign-up', 'signup', 'register', 'create-account', 'creating-an-account'],
-  home: ['home'],
-  dashboard: ['dashboard'],
-  search: ['search', 'searching'],
-  checkout: ['checkout', 'payment', 'paying', 'cart', 'order'],
-  settings: ['setting', 'preference', 'account'],
-  onboarding: ['onboarding', 'welcome', 'get-started'],
-  profile: ['profile'],
-  feed: ['feed'],
-  detail: ['detail'],
-  product: ['product'],
-  cart: ['cart', 'bag', 'basket'],
-};
-
-
-/** The two clearest screens of a type among the library's curated ones. The type tags and flow names are both
- *  loose (an event menu filed under "creating an account", a loading skeleton under "home"), so what the
- *  screen is described as holding counts most: a form's fields for a sign-up or login, a tab bar and a full
- *  page for a home, a search bar and results for a search. Plain screens beat dialogs, sheets, toasts, the
- *  keyboard up or a loading state; the two come from different apps. */
-function bestOfType(type: ScreenType, items: Screen[]): Screen[] {
-  const words = TYPE_FLOW_WORDS[type] ?? [type];
-  const count = (about: string, what: string) => {
-    const match = about.match(new RegExp(`(\\d+) ${what}`));
-    return match ? Number(match[1]) : about.includes(`a ${what}`) || about.includes(`1 ${what}`) ? 1 : 0;
-  };
-  const score = (screen: Screen) => {
-    const flow = screen.file.split('/').slice(-2, -1)[0]?.toLowerCase() ?? '';
-    const about = screen.description.toLowerCase();
-    const inputs = count(about, 'input field');
-    const texts = count(about, 'text element');
-    let points = 0;
-    if (words.some((word) => flow.includes(word))) points += 2;
-    if (screen.fineType === type) points += 1;
-    if (screen.states.length === 0) points += 1;
-    if (/dialog|toast|over a dimmed|sheet|loading|skeleton/.test(about)) points -= 3;
-    // The keyboard up hides most of a screen — except a search, where it's the moment itself.
-    if (type !== 'search' && about.includes('keyboard open')) points -= 3;
-    // A full, settled page rather than a near-empty one.
-    if (texts >= 12) points += 1;
-    if (type === 'signup') points += inputs >= 2 ? 3 : 0;
-    if (type === 'login') {
-      // An app's own way in names it on its main button ("Log in or sign up", "Continue with Phone"); a bare
-      // "Sign in" is as often a system password sheet or a partner's page.
-      const action = about.match(/primary action labelled “([^”]*)”/)?.[1] ?? '';
-      if (/log in or sign up|continue with/.test(action)) points += 5;
-      else if (/log in|sign in/.test(action)) points += 2;
-      if (inputs >= 1) points += 1;
-      if (screen.fineType === 'external_auth') points -= 3;
-    }
-    if (type === 'home') {
-      if (about.includes('tab bar')) points += 2;
-      if (texts >= 15) points += 1;
-      if (/category chips|search bar/.test(about)) points += 1;
-    }
-    if (type === 'search') {
-      if (about.includes('search bar')) points += 3;
-      if (about.includes('results')) points += 1;
-      if (texts >= 15) points += 1;
-      // Prices make it a menu or a product page that happens to have a search box, not a search; a big call to
-      // action, a landing page.
-      if (about.includes('prices')) points -= 4;
-      if (about.includes('primary action')) points -= 1;
-    }
-    return points;
-  };
-  const ranked = items.map((screen, i) => ({ screen, i, points: score(screen) })).sort((a, b) => b.points - a.points || a.i - b.i);
-  const first = ranked[0]?.screen;
-  if (!first) return [];
-  const second = ranked.find(({ screen }) => screen.id !== first.id && screen.appId !== first.appId)?.screen ?? ranked[1]?.screen;
-  return second ? [first, second] : [first];
-}
 /** How many app icons the Top Rated tab's row shows: the latest added apps, one row across the column. */
 const TOP_APPS_SHOWN = 7;
 const RECENT_SEARCHES_STORAGE_KEY = 'motvin-recent-searches';
@@ -208,7 +118,6 @@ function loadRecentSearches(): RecentSearch[] {
 
 /** How many of this platform's suggestion rows show before "Show all N"; and how many are fetched (all). */
 const SUGGESTIONS_SHOWN = 7;
-const SUGGESTIONS_ALL = 200;
 export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?: boolean; className?: string }) {
   // A phone's search field is too narrow for the whole line: the short one there.
   const placeholder = useMediaQuery(SHEET_QUERY) ? 'Search apps…' : 'Search apps, sites, flows & screens';
@@ -269,7 +178,6 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
   // `key` says which platform the counts are for, so a pill change shows loading, not the last platform's.
   const [screenTypeCounts, setScreenTypeCounts] = useState<{ key: string; counts: Record<string, number> } | null>(null);
   const [elements, setElements] = useState<{ kind: string; count: number }[]>([]);
-  const [flows, setFlows] = useState<Flow[]>([]);
   // Whether iOS and Web Apps have anything for the words typed, asked quietly a moment after typing stops: a row to
   // another platform shows only when it leads somewhere ("Footer on iOS" with nothing there would open an empty page).
   // For the words typed: each other platform's search page (where it lands, how many screens it shows), and how many
@@ -277,15 +185,17 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
   type Landing = { href: string; screens: number } | null;
   // `here`: where the Search row (Enter) lands on this platform — its opening tab and that tab's number.
   const [otherHas, setOtherHas] = useState<{ q: string; scope: ModalScope; ios: Landing; webapp: Landing; text: number; here: { kind: ResultKind; count: number } | null } | null>(null);
-  // Every site page and section, for the Sites tab (asked for once it's opened on Webs).
-  const [siteShots, setSiteShots] = useState<{ pages: Screen[]; sections: Screen[] } | null>(null);
+  // What the box shows on the picked platform, and what the words typed find — worked out on the site's server
+  // (searchBox.ts), never from the whole library in the browser.
+  const [boxOpen, setBoxOpen] = useState<SearchBoxOpen | null>(null);
+  const [boxWords, setBoxWords] = useState<SearchBoxWords | null>(null);
+  // The apps the box has (its Apps tab and newest row): what a recent app search's chip is matched against.
+  const knownApps = boxOpen ? [...boxOpen.apps, ...boxOpen.topApps] : [];
   /** Goes up when the library changed since the box last opened (an app, web app or site added): everything reloads. */
   const [libraryStamp, setLibraryStamp] = useState(0);
   const seenLibrary = useRef<string | null>(null);
   // Every category the library has, and every app — the counts shown are worked out
   // per platform below (`categories`), so the platform pills actually change them.
-  const [industries, setIndustries] = useState<string[]>([]);
-  const [allApps, setAllApps] = useState<App[]>([]);
   // Whether the apps and flows below have arrived, so a list can tell "loading" from "none on this platform".
   const [libraryReady, setLibraryReady] = useState(false);
   const [recentSearches, setRecentSearches] = useState<RecentSearch[]>(loadRecentSearches);
@@ -432,9 +342,10 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     if (!open) return;
     let cancelled = false;
     const t = window.setTimeout(() => {
-      suggestQueries(value, SUGGESTIONS_ALL, modalScope ? platformsOf(modalScope) : undefined).then((s: SearchSuggestion[]) => {
-        if (!cancelled) {
-          setSuggestions(s);
+      void fetchBox<SearchBoxWords>(modalScope, value).then((words) => {
+        if (!cancelled && words) {
+          setBoxWords(words);
+          setSuggestions(words.suggestions);
           setAllRowsShown(false);
           setActive(-1);
           setActiveSearchAction('search');
@@ -447,38 +358,28 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     };
   }, [value, open, modalScope]);
 
+  // The Top Rated tab's screen-type cards: the two best curated screens of each type, on the picked platform (the box's answer).
+  const [typeShots, setTypeShots] = useState<{ key: string; shots: Partial<Record<ScreenType, { screens: Screen[]; total: number }>> } | null>(null);
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    Promise.all([
-      inspirationsApi.listApps(undefined, 'rating'),
-      inspirationsApi.listFlows(),
-      inspirationsApi.getMeta(),
-      inspirationsApi.listApps(undefined, 'newest'),
-    ]).then(([apps, flowsList, meta, newestApps]) => {
-      if (cancelled) return;
-      appsRef.current = apps;
-      // The Top Rated tab's icon row leads with what's new: the latest added apps first (cut to the row's
-      // length after the platform filter, below).
-      setTopApps(newestApps);
-      setRecentSearches((searches) => searches.map((search) => {
-        const app = apps.find(({ name }) => name.toLocaleLowerCase() === search.query.toLocaleLowerCase());
-        return app && !search.iconSrc ? { ...search, icon: 'app', iconSrc: inspirationsApi.mediaUrl(app.logo) ?? undefined } : search;
-      }));
-        setFlows(flowsList);
-        setIndustries(meta.taxonomy.industries);
-        setAllApps(apps);
-        setLibraryReady(true);
+    void fetchBox<SearchBoxOpen>(modalScope, null).then((box) => {
+      if (cancelled || !box) return;
+      setBoxOpen(box);
+      // The screen-type cards: the backend picked each type's two clearest screens (never 120 of each sent here).
+      setTypeShots({ key: modalScope ?? 'all', shots: box.typeShots ?? {} });
+      // The Top Rated tab's icon row leads with what's new: the latest added apps first.
+      setTopApps(box.topApps);
+      appsRef.current = [...box.apps, ...box.topApps];
+      setLibraryReady(true);
     });
     return () => {
       cancelled = true;
     };
-  }, [open, libraryStamp]);
+  }, [open, libraryStamp, modalScope]);
 
   const screensKey = modalScope ?? 'all';
 
-  // The Top Rated tab's screen-type cards: the two best curated screens of each type, on the picked platform.
-  const [typeShots, setTypeShots] = useState<{ key: string; shots: Partial<Record<ScreenType, { screens: Screen[]; total: number }>> } | null>(null);
   // The library as the page loaded it, to compare with on the first open.
   useEffect(() => {
     void libraryVersion().then((version) => {
@@ -497,7 +398,6 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
       seenLibrary.current = version;
       if (before === null || before === version) return;
       invalidateInspirationsCache();
-      setSiteShots(null);
       setTypeShots(null);
       setScreenTypeCounts(null);
       setLibraryStamp((n) => n + 1);
@@ -506,24 +406,6 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
       live = false;
     };
   }, [open]);
-  useEffect(() => {
-    if (!open || typeShots?.key === screensKey) return;
-    let cancelled = false;
-    Promise.all(
-      FIGMA_TOP_RATED_CARDS.map(([, type]) =>
-        inspirationsApi
-          // A wide pick (not just the first page) to choose the clearest two from.
-          .listScreens({ ...EMPTY_FILTERS, screenTypes: [type], platforms: platformsOf(modalScope) }, 0, 'curated', { limit: TYPE_CANDIDATES })
-          .then((page) => [type, { screens: bestOfType(type, page.items), total: page.total }] as const)
-          .catch(() => [type, { screens: [] as Screen[], total: 0 }] as const),
-      ),
-    ).then((entries) => {
-      if (!cancelled) setTypeShots({ key: screensKey, shots: Object.fromEntries(entries) });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, screensKey, typeShots?.key, modalScope]);
 
   // The Screens tab's types and counts, fetched when the tab is opened or the platform changes.
   useEffect(() => {
@@ -536,18 +418,6 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
       cancelled = true;
     };
   }, [open, section, screensKey, screenTypeCounts?.key, modalScope]);
-
-  // The Sites tab's lists: only on Webs, once, when the modal opens there.
-  useEffect(() => {
-    if (!open || !modalScope || siteShots) return;
-    let cancelled = false;
-    Promise.all([inspirationsApi.listAllSiteScreens('page'), inspirationsApi.listAllSiteScreens('section')]).then(([pages, sections]) => {
-      if (!cancelled) setSiteShots({ pages, sections });
-    }).catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [open, modalScope, siteShots]);
 
   useEffect(() => {
     const q = value.trim();
@@ -635,7 +505,10 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
       const scope = on ?? modalScope;
       // An app's exact name, on a platform it is on: that app, as picking its suggestion does — not a results page
       // holding just it. (On a platform it isn't on, the search runs and its results say where the app is.)
-      const named = mode !== 'text' ? allApps.find((app) => app.name.toLocaleLowerCase() === q.toLocaleLowerCase()) : undefined;
+      // What the words find (asked of the server as they were typed; asked now when Enter beat the answer).
+      void (async () => {
+      const known = boxWords && boxWords.q === q && boxWords.scope === scope ? boxWords : await fetchBox<SearchBoxWords>(scope, q);
+      const named = mode !== 'text' ? known?.exactApp ?? undefined : undefined;
       const onHere = named && (scope ? (named.platforms.includes(scope) ? scope : undefined) : named.platforms[0]);
       if (named && onHere) {
         const href = INSPIRATIONS_ROUTES.app(named, onHere);
@@ -654,18 +527,17 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
         return;
       }
       if (scope === 'site') {
-        const words = searchWords(q);
-        const hits = (list: Screen[]) => list.filter((sc) => siteMatches(sc, words, allApps.find((a) => a.id === sc.appId)?.name)).length;
-        const toSections = siteShots ? hits(siteShots.pages) === 0 && hits(siteShots.sections) > 0 : false;
+        const toSections = known ? known.siteSearch.pages === 0 && known.siteSearch.sections > 0 : false;
         pushTo(`${INSPIRATIONS_ROUTES.sites}?platform=web${toSections ? '&tab=sections' : ''}&q=${encodeURIComponent(q)}`);
         return;
       }
       // The platform picked in the box, not the page's: Web Apps (and iOS) search their own screens.
       const href = INSPIRATIONS_ROUTES.searchFor(q, mode);
       pushTo(scope && scope !== 'ios' ? `${href}&platform=web` : scope === 'ios' ? `${href}&platform=ios` : href);
+      })();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- pushTo is rebuilt each render; router stands for it
-    [addRecentSearch, router, modalScope, siteShots, allApps],
+    [addRecentSearch, router, modalScope, boxWords],
   );
 
   const submit = useCallback(
@@ -693,17 +565,15 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     const named = `${q.charAt(0).toUpperCase()}${q.slice(1)}`;
     const rows: (SearchSuggestion & { platform: ModalScope })[] = [];
     const checked = otherHas?.q === q && otherHas.scope === modalScope ? otherHas : null;
-    const lower = q.toLocaleLowerCase();
-    // The words name an app ("canva"): only the platforms it is on, each opening it there — never another
-    // platform's screens that merely mention the name ("Canva on iOS" when Canva has no iOS app).
-    // The app the words name: as written, or the only one they find (half a name, "chat gpt", a small typo).
-    const found = findByName(allApps, lower, (app) => app.name);
-    const namedApp = allApps.find((app) => squash(app.name) === squash(lower)) ?? (found.length === 1 ? found[0] : undefined);
-    // The words name a category ("education"): that category's list on the other platform, as on this one.
-    const industry = industries.find((key) => key === lower || (INDUSTRY_LABEL[key as Industry] ?? key).toLocaleLowerCase() === lower);
+    // What the words find, from the server (searchBox.ts): the app they name — as written, or the only one they
+    // find (half a name, "chat gpt", a small typo) — only on the platforms it is on; the category they name.
+    const words = boxWords && boxWords.q === q && boxWords.scope === modalScope ? boxWords : null;
+    if (!words) return [];
+    const namedApp = words.namedApp ?? undefined;
+    const industry = words.industry ?? undefined;
     // Written as its own name is ("SaaS", "Canva"), not as typed.
     const shown = namedApp?.name ?? (industry ? INDUSTRY_LABEL[industry as Industry] ?? named : named);
-    const inCategory = (platform: Platform) => (industry ? allApps.filter((app) => app.industry === industry && app.platforms.includes(platform)).length : 0);
+    const inCategory = (platform: Platform) => (industry ? words.inCategory[platform as 'ios' | 'webapp' | 'site'] ?? 0 : 0);
     const categoryRow = (platform: Platform) => {
       const n = inCategory(platform);
       if (!n || !industry) return null;
@@ -728,8 +598,8 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     if (webRow) rows.push({ platform: 'webapp', label: `${shown} on Web Apps`, ...webRow });
     const siteCategory = modalScope !== 'site' && industry && !namedApp ? categoryRow('site') : null;
     if (siteCategory) rows.push({ platform: 'site', label: `${shown} on Sites`, ...siteCategory });
-    if (modalScope !== 'site' && siteShots && !siteCategory && !(namedApp && !namedApp.platforms.includes('site'))) {
-      const found = siteSearchSummary(q, siteShots.pages, siteShots.sections, allApps);
+    if (modalScope !== 'site' && words.site && !siteCategory && !(namedApp && !namedApp.platforms.includes('site'))) {
+      const found = words.site;
       const one = found.sites.length === 1 ? found.sites[0] : null;
       // A site named ("apple"): that site itself. Several: the Sites list. Else the pages and sections whose own
       // words have it ("mention it": every one the words are in, not only those of that type).
@@ -756,19 +626,17 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     if (!q || !modalScope) return null;
     const plural = countOf;
     // An app's exact name on this platform opens that app: its own screens (a site: its pages).
-    const named = allApps.find((app) => app.name.toLocaleLowerCase() === q.toLocaleLowerCase());
+    const words = boxWords && boxWords.q === q && boxWords.scope === modalScope ? boxWords : null;
+    const named = words?.exactApp;
     if (named?.platforms.includes(modalScope)) {
-      if (modalScope === 'site') return siteShots ? plural(siteShots.pages.filter((sc) => sc.appId === named.id).length, 'page') : null;
+      if (modalScope === 'site') return plural(words!.namedSitePages, 'page');
       const n = named.platformCounts?.[modalScope]?.screens;
       return n === undefined ? null : plural(n, 'screen');
     }
     // Sites: the Sites list with those words — its pages (and sections), as SitesView matches them.
     if (modalScope === 'site') {
-      if (!siteShots) return null;
-      const words = searchWords(q);
-      const hits = (list: Screen[]) => list.filter((sc) => siteMatches(sc, words, allApps.find((a) => a.id === sc.appId)?.name)).length;
-      const pages = hits(siteShots.pages);
-      const sections = hits(siteShots.sections);
+      if (!words) return null;
+      const { pages, sections } = words.siteSearch;
       return pages ? `${plural(pages, 'page')}${sections ? `, ${plural(sections, 'section')}` : ''}` : plural(sections, 'section');
     }
     const here = otherHas?.q === q && otherHas.scope === modalScope ? otherHas.here : null;
@@ -817,37 +685,30 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     return kind.toLocaleLowerCase().includes(q) || elementLabel(kind).toLocaleLowerCase().includes(q);
   });
   // Categories on the picked platform only, busiest first; one with no apps there is left out.
-  const categories = industries
-    .map((industry) => ({
-      value: industry,
-      label: INDUSTRY_LABEL[industry as Industry] ?? industry,
-      count: allApps.filter((app) => app.industry === industry && (!modalScope || app.platforms.some(inScope))).length,
-    }))
-    .filter((c) => c.count > 0 && c.value !== 'unsorted')
-    .sort((a, b) => b.count - a.count);
-  const visibleTopApps = (modalScope ? topApps.filter((app) => app.platforms.some(inScope)) : topApps).slice(0, TOP_APPS_SHOWN);
-  // The Apps tab: every app on the picked platform, best rated first (the order they're fetched in).
-  const visibleApps = modalScope ? allApps.filter((app) => app.platforms.some(inScope)) : allApps;
-  const visibleFlows = modalScope ? flows.filter((flow) => inScope(flow.platform)) : flows;
+  // (Counted on the server for the platform picked: busiest first, none with no apps there.)
+  const categories = boxOpen?.categories ?? [];
+  const visibleTopApps = topApps.slice(0, TOP_APPS_SHOWN);
+  // The Apps tab: the best rated apps on the picked platform, 24 at a time — more as it scrolls (never all at once).
+  const appsTab = usePagedList(
+    pagedDef(
+      open && section === 'apps' && !value.trim() ? `box-apps|${modalScope ?? 'all'}` : null,
+      (offset, limit) =>
+        inspirationsApi
+          .appList({ platforms: modalScope ? [modalScope] : ['ios', 'webapp', 'site'], sort: 'rating', offset, limit })
+          .then((page) => ({ items: page.items, total: page.total, nextOffset: page.nextOffset })),
+      { step: LIST_STEP.showcase },
+    ),
+  );
+  const appsEnd = useNearEnd(appsTab.loadMore, appsTab.hasMore);
+  const visibleApps = appsTab.ready ? appsTab.items : (boxOpen?.apps ?? []);
   // Sites: their Pages and Sections tabs list the page types and section types (busiest first, named as Explore's
   // Sites columns name them — "Home", "Pricing", "Menus"), each opening that list of every site's.
   const isSites = modalScope === 'site';
-  const sitePageRows = isSites && siteShots
-    ? siteTabContent(siteShots.pages, 'full-page').types.filter((t) => t.type !== 'other').sort((a, b) => b.count - a.count).map((t) => ({ key: t.type, label: t.type === 'landing' ? 'Home' : t.label.replace(/ Page$/, ''), count: t.count, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&type=${encodeURIComponent(t.type)}` }))
-    : [];
+  const sitePageRows = isSites ? boxOpen?.sitePageRows ?? [] : [];
   // Top rated's page cards on Sites, as iOS and Web Apps have their screen cards: the busiest page types, each
-  // with two real pages of that type, from two different sites where there are two.
-  const sitePageCards = isSites && siteShots
-    ? sitePageRows.slice(0, TYPE_CARDS_SHOWN).map((row) => {
-        const ofType = siteShots.pages.filter((page) => page.site?.pageType === row.key);
-        const first = ofType[0];
-        const second = ofType.find((page) => page.appId !== first?.appId) ?? ofType[1];
-        return { ...row, shots: [first, second].filter((page): page is Screen => Boolean(page)) };
-      }).filter((card) => card.shots.length > 0)
-    : [];
-  const siteSectionRows = isSites && siteShots
-    ? siteTabContent(siteShots.sections, 'sections').types.sort((a, b) => b.count - a.count).map((t) => ({ key: t.type, label: t.type === 'nav-menu' ? 'Menus' : t.label, count: t.count, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&tab=sections&type=${encodeURIComponent(t.type)}` }))
-    : [];
+  // with two real pages of that type, from two different sites where there are two (picked on the server).
+  const sitePageCards = isSites ? boxOpen?.sitePageCards ?? [] : [];
+  const siteSectionRows = isSites ? boxOpen?.siteSectionRows ?? [] : [];
   // Unlike the Top Rated tab's decorative Screens showcase (fixed stock
   // imagery, positionally paired with whichever screen happens to fill that
   // slot), the dedicated Screens tab lists real screens with real names —
@@ -878,10 +739,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
   // under their headings, each with how many flows on this platform are that kind, so "Logging in with email"
   // and "Sign in" count once as Logging In. Only kinds this platform has; headings in the list's own order.
   // Flows only, not section titles (journeys.ts), as the Flows page counts them.
-  const flowKindCounts = visibleFlows.reduce<Record<string, number>>((counts, flow) => {
-    if (isJourney(flow) && flow.kind) counts[flow.kind] = (counts[flow.kind] ?? 0) + 1;
-    return counts;
-  }, {});
+  const flowKindCounts = boxOpen?.flowKindCounts ?? {};
   const flowGroups = FLOW_KIND_GROUPS.map((group) => ({
     label: group.label,
     kinds: group.kinds.filter((kind) => flowKindCounts[kind]).map((kind) => ({ kind, count: flowKindCounts[kind] })),
@@ -891,7 +749,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
     group.kinds.map(({ kind, count }) => ({ key: kind, group: group.label, name: kind, count, href: inSection(`${INSPIRATIONS_ROUTES.flows}?kind=${encodeURIComponent(kind)}`) })),
   );
   const previewElements = elements.slice(0, 7);
-  const previewFlows = visibleFlows.slice(0, 12);
+  const previewFlows = boxOpen?.previewFlows ?? [];
   // Sites are pages and sections, never screens or flows: on Sites the same places list its sites, their
   // categories, page types and section types.
   const modalSections = isSites
@@ -1163,7 +1021,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                       onClick={() => {
                         // An app's chip opens the app, however it was saved (picked, or typed and searched): on the
                         // platform it was searched on when the app is there, else the one picked in the box.
-                        const app = icon === 'app' && !searchedAs ? allApps.find((a) => a.name.toLocaleLowerCase() === query.toLocaleLowerCase()) : undefined;
+                        const app = icon === 'app' && !searchedAs ? knownApps.find((a) => a.name.toLocaleLowerCase() === query.toLocaleLowerCase()) : undefined;
                         const where = app ? ([searchedOn, modalScope].find((p) => p && app.platforms.includes(p)) ?? app.platforms[0]) : undefined;
                         const target = opens ?? (app ? INSPIRATIONS_ROUTES.app(app, where ?? undefined) : null);
                         if (target) {
@@ -1199,7 +1057,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                           const where = searchedOn ? MODAL_SCOPES.find((x) => x.value === searchedOn)?.label : null;
                           return where ? <span className="ins-search-chip-where">· {where}</span> : null;
                         }
-                        const app = allApps.find((a) => a.name.toLocaleLowerCase() === query.toLocaleLowerCase());
+                        const app = knownApps.find((a) => a.name.toLocaleLowerCase() === query.toLocaleLowerCase());
                         if (!app || app.platforms.length < 2) return null;
                         const fromLink = opens ? new URLSearchParams(opens.split('?')[1] ?? '').get('platform') : null;
                         const on = (fromLink && app.platforms.includes(fromLink as Platform) ? fromLink : null) ?? ([searchedOn, modalScope].find((p) => p && app.platforms.includes(p)) ?? app.platforms[0]);
@@ -1470,6 +1328,7 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                           <span className="ins-skel ins-skel--line ins-app-icon-skel-name" />
                         </li>
                       ))}
+                  {libraryReady && appsTab.hasMore && <li ref={appsEnd} aria-hidden />}
                   {libraryReady && modalScope && visibleApps.length === 0 && (
                     <li className="ins-muted">No {scopeLabel} apps yet.</li>
                   )}
@@ -1512,8 +1371,8 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                       <span>{count}</span>
                     </button>
                   ))}
-                  {!siteShots && <p className="ins-muted">Loading sites…</p>}
-                  {siteShots && sitePageRows.length === 0 && <p className="ins-muted">No site pages yet.</p>}
+                  {!boxOpen && <p className="ins-muted">Loading sites…</p>}
+                  {boxOpen && sitePageRows.length === 0 && <p className="ins-muted">No site pages yet.</p>}
                 </div>
               ) : !value.trim() && section === 'screens' ? (
                 <div className="ins-search-categories" aria-label="Screens">
@@ -1554,8 +1413,8 @@ export function GlobalSearch({ autoFocus = false, className = '' }: { autoFocus?
                       <span>{count}</span>
                     </button>
                   ))}
-                  {!siteShots && <p className="ins-muted">Loading sites…</p>}
-                  {siteShots && siteSectionRows.length === 0 && <p className="ins-muted">No site sections yet.</p>}
+                  {!boxOpen && <p className="ins-muted">Loading sites…</p>}
+                  {boxOpen && siteSectionRows.length === 0 && <p className="ins-muted">No site sections yet.</p>}
                 </div>
               ) : !value.trim() && section === 'elements' ? (
                 <div className="ins-search-resource-list" aria-label="UI Elements">

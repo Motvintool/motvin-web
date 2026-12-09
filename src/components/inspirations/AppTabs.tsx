@@ -3,7 +3,6 @@
 import Link from 'next/link';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { inspirationsApi } from '@/lib/inspirations/api';
-import { isDesktopPlatform } from '@/lib/inspirations/types';
 import { useAsync } from './useAsync';
 
 /**
@@ -110,14 +109,15 @@ const FALLBACK_MARKS = ['/ASSET/Images/Motvin/tab-apps-icon-a.webp', '/ASSET/Ima
  * a new pair every few seconds, each popping in as the last one leaves. A part with only one app shows one.
  */
 function TabMarks({ web }: { web: boolean }) {
-  const { data } = useAsync(() => inspirationsApi.listApps(), 'apps:all');
+  // Just a few of the part's apps to cycle through (the first dozen), never the whole app list.
+  const { data: page } = useAsync(() => inspirationsApi.appList({ platforms: web ? ['webapp', 'site'] : ['ios'], sort: 'stored', limit: 12 }), `tab-marks:${web ? 'web' : 'ios'}`);
+  const data = page?.items;
   const logos = useMemo(
     () =>
       (data ?? [])
-        .filter((app) => (web ? app.platforms.some(isDesktopPlatform) : app.platforms.includes('ios')))
         .map((app) => ({ id: app.id, src: inspirationsApi.mediaUrl(app.logo) }))
         .filter((logo): logo is { id: string; src: string } => Boolean(logo.src)),
-    [data, web],
+    [data],
   );
   const n = logos.length;
   const step = useMarksStep(n > 2);

@@ -69,19 +69,18 @@ export function openingKind(countOf: (kind: ResultKind) => number | undefined, a
 export async function searchResultsOn(query: string, platform: 'ios' | 'webapp'): Promise<{ href: string; screens: number; opens: { kind: ResultKind; count: number } }> {
   const base = new URLSearchParams({ q: query, platform: platform === 'ios' ? 'ios' : 'web' });
   const [first, meta] = await Promise.all([
-    inspirationsApi.search(query, undefined, undefined, { limit: LIST_STEP.screens }, serverFiltersOf(base)),
+    inspirationsApi.search(query, undefined, undefined, { limit: LIST_STEP.screens }, { ...serverFiltersOf(base), brief: '1' }),
     inspirationsApi.getMeta(),
   ]);
   const sp = intentParams(first.intent, meta.taxonomy.industries, base);
-  const final = await inspirationsApi.search(query, undefined, undefined, { limit: LIST_STEP.screens }, serverFiltersOf(sp));
-  // Pattern results are shown as their screens on this platform (as SearchView lists them).
-  const patternScreens = new Set(final.patterns.flatMap((p) => p.screenIds).filter((id) => platformOfScreenId(id) === platform)).size;
+  // `brief`: the tabs counted only (as the search page asks), never every result sent.
+  const final = await inspirationsApi.search(query, undefined, undefined, { limit: LIST_STEP.screens }, { ...serverFiltersOf(sp), brief: '1' });
   const counts: Record<ResultKind, number> = {
-    apps: final.apps.length,
+    apps: final.appTotal ?? 0,
     screens: final.screenTotal,
     'ui-elements': final.elementScreenTotal ?? 0,
-    patterns: final.patternScreenTotal ?? patternScreens,
-    flows: final.flows.length,
+    patterns: final.patternScreenTotal ?? 0,
+    flows: final.flowTotal ?? 0,
   };
   const asks = Boolean(sp.get('type') || sp.get('state') || sp.get('style'));
   const kind = openingKind((k) => counts[k], asks);

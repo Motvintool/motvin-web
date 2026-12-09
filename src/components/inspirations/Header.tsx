@@ -7,7 +7,7 @@ import { isWebsPlatforms } from '@/lib/inspirations/filters';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { AppTabs } from './AppTabs';
 import { GlobalSearch } from './GlobalSearch';
-import { useApps } from './useApps';
+import { useAppsByIds } from './useAppsByIds';
 import { CloseIcon } from './Icons';
 import { ProfileMenu } from './ProfileMenu';
 import { AudioMenu } from './AudioMenu';
@@ -43,8 +43,8 @@ export function Header() {
   // iOS page, so there the nav shows the platform the app lives on instead of
   // the default (an app on iOS keeps iOS, as it always did).
   const routeSlug = pathname.match(/^\/inspirations\/app\/([^/]+)/)?.[1];
-  const apps = useApps();
-  const routeApp = routeSlug ? apps.get(routeSlug) : undefined;
+  // Just this page's app (by slug), never the whole app list.
+  const routeApp = useAppsByIds([routeSlug]).get(routeSlug ?? '');
   const routePlatform =
     routeApp && activePlatforms.length === 0 && !routeApp.platforms.includes('ios') ? routeApp.platforms[0] : undefined;
   const visuallyActivePlatform =

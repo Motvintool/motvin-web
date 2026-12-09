@@ -1,4 +1,4 @@
-import type { NavCard, NavTarget } from './navAssistant';
+import type { NavCard, NavTarget } from './navShared';
 
 /**
  * The guide's saved conversations, kept in this browser only. Nothing is sent

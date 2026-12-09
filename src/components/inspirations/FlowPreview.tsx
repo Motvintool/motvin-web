@@ -48,17 +48,10 @@ export const appPrototypeFlowId = (slug: string, platform?: string) => `${APP_FL
 
 async function loadAppPrototype(flowId: string): Promise<{ flow: Flow; screens: Screen[]; app: App | null } | null> {
   const [slug, platform] = flowId.slice(APP_FLOW_PREFIX.length).split('@');
-  const res = await inspirationsApi.getApp(slug);
+  // Its newest capture on that platform, from the server (one capture's screens, never the whole app's).
+  const res = await inspirationsApi.appPrototype(slug, platform);
   if (!res) return null;
-  const { app } = res;
-  // One platform's screens: Claude's iOS prototype never plays its web pages.
-  // App screens only: a website's pages and sections are never played as a prototype.
-  const all = (platform ? res.screens.filter((s) => s.platform === platform) : res.screens).filter((s) => !s.site);
-  // One capture's screens, not every dated version's copies of them: that platform's newest.
-  const ownVersions = (app.versions ?? []).filter((v) => all.some((s) => s.version === v.id));
-  const newest = platform ? ownVersions.reduce<(typeof ownVersions)[number] | null>((best, v) => (!best || v.capturedAt > best.capturedAt ? v : best), null)?.id ?? null : app.currentVersion;
-  const current = newest ? all.filter((s) => s.version === newest) : all;
-  const screens = current.length ? current : all;
+  const { app, screens } = res;
   const flow: Flow = {
     id: flowId,
     appId: app.id,

@@ -3,6 +3,7 @@
 import { countsOn } from '@/lib/inspirations/appCounts';
 import { useEffect, useState } from 'react';
 import { inspirationsApi } from '@/lib/inspirations/api';
+import { LIST_STEP } from '@/lib/inspirations/listing';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { INDUSTRY_LABEL } from '@/lib/inspirations/taxonomy';
 import { isDesktopPlatform, type LibraryCounts } from '@/lib/inspirations/types';
@@ -36,7 +37,12 @@ export function useLandingLibrary(): { apps: LandingApp[]; counts: LibraryCounts
     let cancelled = false;
 
     void (async () => {
-      const [list, meta] = await Promise.all([inspirationsApi.listApps(), inspirationsApi.getMeta()]);
+      // A showcase batch of the library's apps (one request, LIST_STEP.showcase), never the whole list.
+      const [page, meta] = await Promise.all([
+        inspirationsApi.appList({ platforms: ['ios', 'webapp', 'site'], sort: 'stored', limit: LIST_STEP.showcase }),
+        inspirationsApi.getMeta(),
+      ]);
+      const list = page.items;
       // Each app's card screens only (not its full record): an app on several platforms, its first platform's.
       const firstOf = (app: (typeof list)[number]) => (app.platforms.length > 1 ? app.platforms[0] : '');
       const groups = [...new Set(list.map(firstOf))];

@@ -14,22 +14,19 @@ import { greetingFor } from '@/lib/inspirations/guide-chatbot/guideGreeting';
 import { nextNudge, nudgeMessages, readNudgeState, writeNudgeState } from '@/lib/inspirations/guide-chatbot/guideNudge';
 import { groupChats, newChatId, previewOf, readHistory, relativeTime, removeChat, upsertChat, writeHistory, type SavedChat, type SavedLine } from '@/lib/inspirations/guide-chatbot/guideHistory';
 import { recordMiss } from '@/lib/inspirations/guide-chatbot/guideTelemetry';
-import { QUICK_PAGES, resolveNavigation, type GuideAction, type NavCard, type NavTarget, type ReplyKind } from '@/lib/inspirations/guide-chatbot/navAssistant';
+import { QUICK_PAGES, type GuideAction, type NavContext, type NavReply, type NavCard, type NavTarget, type ReplyKind } from '@/lib/inspirations/guide-chatbot/navShared';
 import type { App } from '@/lib/inspirations/types';
 import { track } from '@/lib/analytics';
-import { countsOn } from '@/lib/inspirations/appCounts';
 import { browsedPlatforms } from '@/lib/inspirations/filters';
 
 // A short reply that starts with yes or no ("yes copy it", "yes, bro", "nope not now"), not a new question.
 const TYPED_YES = /^(?:y|yes|yeah|yep|yup|ya|yea|sure|ok|okay|k|please|do it|go ahead|go for it|copy it|confirm|of course|absolutely|definitely)\b(?![^?]*\?)(?:[\s,!.]+[\p{L}'’]+){0,4}[\s!.]*$/iu;
 const TYPED_NO = /^(?:n|no|nope|nah|not now|cancel|no thanks|don'?t|stop|never mind|nevermind|skip)\b(?![^?]*\?)(?:[\s,!.]+[\p{L}'’]+){0,4}[\s!.]*$/iu;
 
-/** The apps of the section being browsed (Webs or iOS), biggest there first — what examples and nudges name. */
-function sectionApps(apps: App[]): App[] {
+/** The two biggest apps of the section being browsed (Webs or iOS) — what examples and nudges name; from the server. */
+function sectionTop(): Promise<App[]> {
   const section = browsedPlatforms(new URLSearchParams(typeof window !== 'undefined' ? window.location.search : ''));
-  return apps
-    .filter((app) => app.platforms.some((platform) => section.includes(platform)))
-    .sort((a, b) => countsOn(b, section).screens - countsOn(a, section).screens);
+  return inspirationsApi.appList({ platforms: section, sort: 'biggest', limit: 2 }).then((page) => page.items);
 }
 import {
   ArrowRightIcon,
@@ -278,6 +275,13 @@ function AssistantSwitch({ value }: { value: AssistantChoice }) {
   );
 }
 
+/** Motvin Buddy's answer from the site's server (/api/buddy). */
+async function askBuddy(text: string, context: NavContext): Promise<NavReply> {
+  const res = await fetch('/api/buddy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, context }) }).catch(() => null);
+  if (!res?.ok) return { text: 'Sorry — I couldn’t reach the library just now. Try again in a moment.', targets: [], error: true };
+  return (await res.json()) as NavReply;
+}
+
 export function UserChatbot() {
   const router = useRouter();
   const pathname = usePathname();
@@ -324,7 +328,7 @@ export function UserChatbot() {
   // has taken the visitor somewhere, so they can see where they landed.
   const [dimmed, setDimmed] = useState(true);
   const [nudge, setNudge] = useState<{ text: string; key: number } | null>(null);
-  const allApps = useRef<App[]>([]);
+  const topApps = useRef<App[]>([]);
   const panelRef = useRef<HTMLElement>(null);
   // On a phone the guide is a sheet, as the modals are: its top drags up to fill the screen, down to settle or close.
   const { ref: sheetRef, className: sheetClass, dragProps: sheetDrag, handle: sheetHandle } = useSheet(() => setOpen(false));
@@ -478,10 +482,9 @@ export function UserChatbot() {
 
   // The most-browsed app's name, so one of the nudges can mention something real.
   useEffect(() => {
-    void inspirationsApi
-      .listApps()
+    void sectionTop()
       .then((apps) => {
-        allApps.current = apps;
+        topApps.current = apps;
       })
       .catch(() => undefined);
   }, []);
@@ -501,7 +504,7 @@ export function UserChatbot() {
     const callOut = () => {
       if (cancelled) return;
       const state = readNudgeState();
-      const text = nextNudge(state, nudgeMessages(sectionApps(allApps.current)[0]?.name ?? null));
+      const text = nextNudge(state, nudgeMessages(topApps.current[0]?.name ?? null));
       if (!text) return;
       writeNudgeState({ ...state, shown: state.shown + 1 });
       setNudge({ text, key: state.shown });
@@ -528,10 +531,9 @@ export function UserChatbot() {
     // Saved conversations live in this browser's storage, which the server render never sees.
     setHistory(readHistory());
     setHour(new Date().getHours());
-    void inspirationsApi
-      .listApps()
+    void sectionTop()
       .then((apps) => {
-        const top = sectionApps(apps).slice(0, 2);
+        const top = apps.slice(0, 2);
         if (top.length === 0) return;
         const [first, second] = top;
         setExamples([`Open ${first.name}`, `Which app has the most flows?`, ...(second ? [`Compare ${first.name} and ${second.name}`] : [`How many screens does ${first.name} have?`])]);
@@ -618,7 +620,8 @@ export function UserChatbot() {
         lastApp.current = null;
         lastResults.current = null;
       }
-      const reply = await resolveNavigation(text, { app: lastApp.current, results: lastResults.current, previous: lastAsked.current, page: { pathname, search: typeof window !== 'undefined' ? window.location.search : '' } });
+      // Worked out on the site's server (/api/buddy): the library is read there, never downloaded here.
+      const reply = await askBuddy(text, { app: lastApp.current, results: lastResults.current, previous: lastAsked.current, page: { pathname, search: typeof window !== 'undefined' ? window.location.search : '' } });
       if (reply.kind !== 'smalltalk' && reply.kind !== 'fallback' && reply.kind !== 'error') lastAsked.current = reply.asked ?? text;
       if (reply.app) {
         lastApp.current = reply.app;
@@ -712,7 +715,7 @@ export function UserChatbot() {
     // "it" and "its" in the next question mean the app that chat was last about.
     if (chat.appId) {
       void inspirationsApi
-        .listApps()
+        .appsByIds([chat.appId])
         .then((apps) => {
           const app = apps.find((candidate) => candidate.id === chat.appId);
           if (app && chatId.current === chat.id) lastApp.current = app;

@@ -32,10 +32,10 @@ export function PlayEmpty({
   inline?: boolean;
   children?: ReactNode;
 }) {
-  const { data: apps } = useAsync(() => inspirationsApi.listApps(), 'apps:all');
-  // Only the apps of the section being browsed (Webs: its web apps), each opening there.
+  // Only the apps of the section being browsed (Webs: its web apps), each opening there — just the few the pile shows.
   const platforms = browsedPlatforms(useSearchParams());
-  const withLogos = (apps ?? []).filter((a) => inspirationsApi.mediaUrl(a.logo) && a.platforms.some((p) => platforms.includes(p)));
+  const { data: page } = useAsync(() => inspirationsApi.appList({ platforms, sort: 'stored', limit: 16 }), `play-empty:${platforms.join(',')}`);
+  const withLogos = (page?.items ?? []).filter((a) => inspirationsApi.mediaUrl(a.logo));
 
   return (
     <div className={`ins-search-empty${inline ? ' is-inline' : ''}`} role="status">

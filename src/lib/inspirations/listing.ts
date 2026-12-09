@@ -8,10 +8,12 @@
  * - flows: flow rows (each a strip of many screens) — the Flows page, search results, a collection, an app's page.
  * - cards: app, web app and site cards — Explore, the Web Apps and Sites lists, New this week.
  */
-export const LIST_STEP: Readonly<{ screens: number; flows: number; cards: number }> = {
+export const LIST_STEP: Readonly<{ screens: number; flows: number; cards: number; showcase: number }> = {
   screens: 12,
   flows: 4,
   cards: 8,
+  /** A fixed set shown whole, never scrolled for more (the landing page's apps, a picker's batch, the logo grid). */
+  showcase: 24,
 };
 
 /**

@@ -45,9 +45,11 @@ export function CollectionCard({ collection, apps }: { collection: Collection; a
   // A site's saved full pages and sections are counted apart from app screens, each by its own name; which is
   // which comes from the site sections list (the Sites page's own request, so it is read once).
   const siteItems = items.filter((item) => isWebsiteItem(item, appPlatforms));
+  // Which of its site items are sections: those items alone are asked for (never every site's sections).
+  const siteIds = siteItems.map((item) => item.id);
   const { data: siteSections } = useAsync(
-    () => (siteItems.length ? inspirationsApi.listAllSiteScreens('section') : Promise.resolve([])),
-    siteItems.length ? 'sites:section' : 'sites:none',
+    () => (siteIds.length ? inspirationsApi.getScreens(siteIds).then((list) => list.filter((s) => s.site?.kind === 'section')) : Promise.resolve([])),
+    `collection-site-items:${siteIds.join(',')}`,
   );
   const sectionIds = new Set((siteSections ?? []).map((s) => s.id));
   const sectionCount = siteItems.filter((item) => sectionIds.has(item.id)).length;

@@ -309,7 +309,7 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
     if (value === 'site') setMode('screens');
   };
 
-  // The colour filter: picked colours, and each app's colour once its logo has been read (null until then).
+  // The colour filter: picked colours, and each app's colour (the backend's, with the app list; null until then).
   const [colors, setColors] = useState<PaletteHue[]>([]);
   const [hues, setHues] = useState<Map<string, PaletteHue> | null>(null);
 
@@ -319,14 +319,17 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
     setApps([]);
     setHues(null);
     let current = true;
-    Promise.all([getJson<Meta>(`/api/figma/meta?platform=${platform}`), getJson<{ id: string; name: string; logo: string | null }[]>(`/api/figma/apps?platform=${platform}`)])
+    Promise.all([getJson<Meta>(`/api/figma/meta?platform=${platform}`), getJson<{ id: string; name: string; logo: string | null; hue?: PaletteHue }[]>(`/api/figma/apps?platform=${platform}`)])
       .then(([nextMeta, nextApps]) => {
         if (!current) return;
         setMeta(nextMeta);
         setApps(nextApps);
-        Promise.all(nextApps.map(async (app) => [app.id, app.logo ? await logoHue(asset(app.logo)) : 'mono'] as const)).then(
-          (read) => current && setHues(new Map(read)),
-        );
+        // The backend names each app's colour; only an older backend without it has the logos read here.
+        if (nextApps.every((app) => app.hue)) setHues(new Map(nextApps.map((app) => [app.id, app.hue!] as const)));
+        else
+          Promise.all(nextApps.map(async (app) => [app.id, app.hue ?? (app.logo ? await logoHue(asset(app.logo)) : 'mono')] as const)).then(
+            (read) => current && setHues(new Map(read)),
+          );
       })
       .catch(() => undefined);
     return () => {
@@ -359,7 +362,7 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
 
   /** The apps of the picked colours; undefined with none picked. */
   const colorApps = colors.length && hues ? apps.filter((app) => colors.includes(hues.get(app.id) ?? 'mono')).map((app) => app.id) : undefined;
-  // Picked colours wait for the logos to be read, rather than showing every app first.
+  // Picked colours wait for the apps' colours, rather than showing every app first.
   const waitingForColors = colors.length > 0 && !hues;
 
   const fetchPage = async (from: number): Promise<Page> => {

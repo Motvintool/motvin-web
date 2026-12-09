@@ -3,7 +3,8 @@
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 
 import { inspirationsApi } from '@/lib/inspirations/api';
-import { browsedPlatforms } from '@/lib/inspirations/filters';
+import { browsedPlatforms, EMPTY_FILTERS } from '@/lib/inspirations/filters';
+import { LIST_STEP } from '@/lib/inspirations/listing';
 import { screenItemId } from '@/lib/inspirations/savedItems';
 import { isDesktopPlatform, type Screen } from '@/lib/inspirations/types';
 import { EmptyState } from '../EmptyState';
@@ -17,6 +18,8 @@ import { ScreenGridSkeleton } from '../Skeletons';
 import { useAsync } from '../useAsync';
 import { useMeta } from '../useMeta';
 import { usePaletteApps } from '../usePaletteApps';
+import { usePagedList } from '../usePagedList';
+import { patternsList } from '@/lib/inspirations/lists';
 import { CheckboxFilterPill } from './AppDetailView';
 
 
@@ -28,6 +31,9 @@ import { CheckboxFilterPill } from './AppDetailView';
  *
  * A pattern only appears once real screens match it, so this page grows as the store does.
  */
+/** What each batch brings beside its screens: the words found, and each screen's pattern category. */
+type PatternExtra = { highlights: Record<string, Array<{ left: number; top: number; width: number; height: number }>>; categories: Record<string, string> };
+
 export function PatternsView() {
   const params = useSearchParams();
   const router = useRouter();
@@ -41,78 +47,22 @@ export function PatternsView() {
   // The colour filter: only screens of apps whose brand colour (their logo's) is one of the picked ones.
   const colour = usePaletteApps(platforms);
 
-  // Every pattern with the screens it was found on (one request per pattern).
-  const { data, loading } = useAsync(async () => {
-    const patterns = await inspirationsApi.listPatterns();
-    const full = await Promise.all(patterns.map((p) => inspirationsApi.getPattern(p.slug)));
-    return patterns.map((pattern, i) => ({ pattern, screens: full[i]?.screens ?? [] }));
-  }, 'patterns-with-screens');
-
-  // Screens on the platform being browsed, per pattern.
-  const entries = (data ?? []).map(({ pattern, screens }) => ({
-    pattern,
-    screens: screens.filter((s) => platforms.includes(s.platform)),
-  }));
-
-  // The category pill: each category with how many distinct screens it holds on this platform.
-  const categoryOptions = (() => {
-    const byCategory = new Map<string, Set<string>>();
-    for (const { pattern, screens } of entries) {
-      const ids = byCategory.get(pattern.category) ?? new Set<string>();
-      screens.forEach((s) => ids.add(s.id));
-      byCategory.set(pattern.category, ids);
-    }
-    return Array.from(byCategory.entries())
-      .filter(([, ids]) => ids.size > 0)
-      .map(([category, ids]) => ({ value: category, label: category, count: ids.size }))
-      .sort((a, b) => b.count - a.count);
-  })();
-
-  // The pattern pill: each pattern of the picked categories (all when none is picked) that has screens here.
-  const patternOptions = entries
-    .filter(({ pattern, screens }) => screens.length > 0 && (!picked.length || picked.includes(pattern.category)))
-    .map(({ pattern, screens }) => ({ value: pattern.slug, label: pattern.name, count: screens.length }))
-    .sort((a, b) => b.count - a.count);
-
-  // Picked patterns win over picked categories; otherwise the picked categories, or everything.
-  const included = (pattern: { slug: string; category: string }) =>
-    pickedPatterns.length ? pickedPatterns.includes(pattern.slug) : !picked.length || picked.includes(pattern.category);
-
-  // The grid: every screen of the included patterns, each once.
-  const screens = (() => {
-    const seen = new Set<string>();
-    const out: Screen[] = [];
-    for (const { pattern, screens: list } of entries) {
-      if (!included(pattern)) continue;
-      for (const s of list) {
-        if (seen.has(s.id)) continue;
-        seen.add(s.id);
-        out.push(s);
-      }
-    }
-    return out;
-  })();
-
-  // Each screen's pattern category (the first picked one it's in), so a
-  // selection saves as patterns.
-  const categoryOf = (() => {
-    const map = new Map<string, string>();
-    for (const { pattern, screens: list } of entries) {
-      if (!included(pattern)) continue;
-      for (const s of list) if (!map.has(s.id)) map.set(s.id, pattern.category);
-    }
-    return map;
-  })();
-
-  // "Search text in screenshot": keeps the pattern screens whose text matches, with the words highlighted.
+  // The colour filter as the server is asked for it: the matching apps ('-' when none matches).
   const textQuery = params.get('text')?.trim() ?? '';
-  const { data: textHits, loading: textLoading } = useAsync(
-    // On the browsed platform only, never another's screens.
-    () => (textQuery ? inspirationsApi.search(textQuery, 'text', undefined, { limit: 200 }, { platform: platforms.join(',') }) : Promise.resolve(null)),
-    `patterns-text:${textQuery}:${platforms.join(',')}`,
+
+  // The pills' numbers, from the server (never the screens): distinct screens per category, and per pattern within
+  // the picked categories — on this platform, of the picked colours' apps.
+  const { data: counts } = useAsync(
+    () =>
+      inspirationsApi.patternCounts(platforms, undefined, picked, colour.colour || undefined),
+    `pattern-counts:${platforms.join(',')}:${colour.colour}:${picked.join(',')}`,
   );
-  const textIds = textQuery && textHits ? new Set(textHits.screens.map((s) => s.id)) : null;
-  const gridScreens = screens.filter((s) => (!textIds || textIds.has(s.id)) && (!colour.appIds || colour.appIds.has(s.appId)));
+  const categoryOptions = (counts?.categories ?? []).map((c) => ({ value: c.category, label: c.category, count: c.count }));
+  const patternOptions = (counts?.patterns ?? []).map((p) => ({ value: p.slug, label: p.name, count: p.count }));
+
+  // The grid: the screens of the picked patterns (else the picked categories, else every pattern), a batch at a time
+  // from the server with the exact total — words in the screenshot and colours narrow it there too.
+  const grid = usePagedList(colour.ready ? patternsList({ platforms, categories: picked, patterns: pickedPatterns, colour: colour.colour, text: textQuery }) : null);
   const setText = (text: string | undefined) => {
     const sp = new URLSearchParams(params.toString());
     if (text) sp.set('text', text);
@@ -138,7 +88,7 @@ export function PatternsView() {
       <PageHeading title="Patterns" />
 
       <ToolbarRow total={null} unit="screen" right={<ScreenshotTextSearch applied={textQuery} onApply={setText} />}>
-        <NavPill counts={meta.counts} activeCount={loading || !colour.ready || (textQuery && !textHits) ? null : gridScreens.length} />
+        <NavPill counts={meta.counts} activeCount={grid.total} />
         {/* The colour filter just after the page switch, where Screens has it. */}
         <PaletteFilter
           selected={colour.palette}
@@ -169,17 +119,21 @@ export function PatternsView() {
       </ToolbarRow>
 
       <section className="ins-shot-panel">
-        {loading || !colour.ready || (textQuery && textLoading) ? (
+        {!grid.ready ? (
           <ScreenGridSkeleton count={10} meta={false} web={webGrid} />
         ) : (
           <ScreenGrid
-            // A batch at a time, as every list (ScreenGrid, listing.ts).
-            screens={gridScreens}
+            // A batch at a time from the server, as every list (usePagedList, listing.ts).
+            screens={grid.items}
+            onLoadMore={grid.loadMore}
+            hasMore={grid.hasMore}
+            loading={grid.loading}
+            total={grid.total ?? undefined}
             webGrid={webGrid}
             showMeta={false}
             selectable
-            saveItem={(s) => ({ type: 'pattern', id: screenItemId(s.id, categoryOf.get(s.id) ?? '') })}
-            textHighlights={textIds ? textHits?.textHighlights : undefined}
+            saveItem={(s) => ({ type: 'pattern', id: screenItemId(s.id, grid.extra?.categories[s.id] ?? '') })}
+            textHighlights={textQuery ? grid.extra?.highlights : undefined}
             empty={
               <EmptyState
                 play={Boolean(textQuery || picked.length || pickedPatterns.length || colour.palette.length)}

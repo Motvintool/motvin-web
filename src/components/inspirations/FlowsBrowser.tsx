@@ -1,6 +1,8 @@
 'use client';
 
 import { LIST_AHEAD, LIST_STEP, showingLine } from '@/lib/inspirations/listing';
+import { useAsync } from './useAsync';
+import { inspirationsApi } from '@/lib/inspirations/api';
 import { isJourney } from '@/lib/inspirations/journeys';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -265,7 +267,12 @@ function FlowRow({
   registerRef: (node: HTMLDivElement | null) => void;
 }) {
   const params = useSearchParams();
-  const { flow, screens } = entry;
+  const { flow } = entry;
+  // A strip given no screens brings its own flow's as it comes into the list (an app's page holds none: only the
+  // strips shown, 4 at a time, ask).
+  const needs = entry.screens.length === 0 && flow.screenIds.length > 0;
+  const { data: fetched } = useAsync(() => (needs ? inspirationsApi.getFlow(flow.id) : Promise.resolve(null)), `flow-row:${needs ? flow.id : ''}`);
+  const screens = needs ? fetched?.screens ?? [] : entry.screens;
 
   const href = (() => {
     const sp = new URLSearchParams(params.toString());

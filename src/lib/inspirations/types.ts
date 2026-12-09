@@ -144,6 +144,9 @@ export type App = {
   tagline: string | null;
   /** API URL of the stored mark, or null when none has been added. */
   logo: string | null;
+  /** The logo's colour ("rgb(r, g, b)", null for a colourless mark) and its hue, from the server (logo-colour.ts). */
+  tint?: string | null;
+  hue?: string;
   screenCount: number;
   flowCount: number;
   /** Screens and flows per platform it is on: an app on several is counted by the section it is seen in. */
@@ -387,8 +390,9 @@ export type SavedItem = CollectionItem & { viewedAt?: string };
 
 export type ContentKind = 'apps' | 'screens' | 'ui-elements' | 'flows' | 'patterns';
 
-/** `pattern-screens`: the screens the patterns were found on, each once — what the Patterns page lists. */
-export type LibraryCounts = Record<ContentKind, number> & { 'pattern-screens'?: number };
+/** `pattern-screens`: the screens the patterns were found on, each once — what the Patterns page lists. `site-pages`,
+ * `site-sections`: the Sites lists' totals (each site's newest capture), in Webs. */
+export type LibraryCounts = Record<ContentKind, number> & { 'pattern-screens'?: number; 'site-pages'?: number; 'site-sections'?: number; 'apps-webapp'?: number; 'apps-site'?: number; 'shots-ios'?: number; 'shots-webapp'?: number };
 
 /** Counts plus the taxonomy actually present in the store. */
 export type LibraryMeta = {

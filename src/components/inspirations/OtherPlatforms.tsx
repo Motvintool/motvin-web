@@ -5,9 +5,10 @@ import Link from 'next/link';
 import { inspirationsApi } from '@/lib/inspirations/api';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { searchResultsOn } from '@/lib/inspirations/searchResults';
-import { siteSearchSummary, siteTypeHint } from '@/lib/inspirations/siteMatch';
+import { siteTypeHint } from '@/lib/inspirations/siteMatch';
+import type { SearchBoxWords } from '@/lib/inspirations/searchBoxTypes';
+import { fetchBox } from '@/lib/inspirations/searchBoxClient';
 import { AppleIcon, WebAppIcon, WebIcon } from './Icons';
-import { useApps } from './useApps';
 import { useAsync } from './useAsync';
 
 type Kind = 'ios' | 'webapp' | 'site';
@@ -20,7 +21,6 @@ const NAME = { ios: 'iOS', webapp: 'Web Apps', site: 'Sites' } as const;
  * that have matches are listed, and none is mixed into the results — the same rows as the search box offers.
  */
 export function OtherPlatforms({ query, on, text = false }: { query: string; on: Kind; text?: boolean }) {
-  const apps = useApps();
   const q = query.trim();
   const others = (['ios', 'webapp', 'site'] as const).filter((kind) => kind !== on);
   const { data } = useAsync(async () => {
@@ -32,8 +32,9 @@ export function OtherPlatforms({ query, on, text = false }: { query: string; on:
             const found = await inspirationsApi.search(q, 'text', undefined, { limit: 1 }, { platform: 'site' }).catch(() => null);
             return found?.total ? { kind, hint: `${countOf(found.total, 'section shows', 'sections show')} it`, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&tab=sections&text=${encodeURIComponent(q)}` } : null;
           }
-          const [pages, sections] = await Promise.all([inspirationsApi.listAllSiteScreens('page'), inspirationsApi.listAllSiteScreens('section')]);
-          const found = siteSearchSummary(q, pages, sections, [...apps.values()]);
+          // What the words find on Sites, from the server (the search box's own answer, searchBox.ts).
+          const found = (await fetchBox<SearchBoxWords>(on, q))?.site;
+          if (!found) return null;
           const one = found.sites.length === 1 ? found.sites[0] : null;
           if (one) return { kind, hint: `${one.app.name}’s site · ${countOf(one.pages, 'page', 'pages')}`, href: INSPIRATIONS_ROUTES.app(one.app, 'site') };
           if (found.sites.length > 1) return { kind, hint: `${found.sites.length} sites`, href: `${INSPIRATIONS_ROUTES.sites}?platform=web&q=${encodeURIComponent(q)}` };
@@ -53,7 +54,7 @@ export function OtherPlatforms({ query, on, text = false }: { query: string; on:
       }),
     );
     return rows.filter((row): row is NonNullable<typeof row> => Boolean(row));
-  }, `other-platforms:${on}:${text ? 'text' : 'all'}:${q}:${apps.size}`);
+  }, `other-platforms:${on}:${text ? 'text' : 'all'}:${q}`);
 
   if (!data?.length) return null;
   const named = `${q.charAt(0).toUpperCase()}${q.slice(1)}`;

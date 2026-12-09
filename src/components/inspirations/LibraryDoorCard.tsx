@@ -3,13 +3,14 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { getImageProps } from 'next/image';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { inspirationsApi } from '@/lib/inspirations/api';
+import { LIST_STEP } from '@/lib/inspirations/listing';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import type { App } from '@/lib/inspirations/types';
 import { AppLogo } from './AppLogo';
-import { useApps } from './useApps';
+import { useAsync } from './useAsync';
 
 /** How many of the other library's apps the card shows: two, so the pictures get the room (both cards alike). */
 const LIST = 2;
@@ -20,18 +21,6 @@ const SLOT_CLASS: Record<number, string> = { [-2]: 'is-gone-left', [-1]: 'is-lef
 
 type Entry = { app: App; picture: string | null; href: string };
 
-/** An app's newest upload on a platform (its dated versions are YYYY-MM-DD), or '' when it has none dated. */
-function newestOn(app: App, platform: 'site' | 'webapp'): string {
-  return (app.versions ?? [])
-    .filter((v) => /^\d{4}-\d{2}-\d{2}$/.test(v.id) && (!v.platforms?.length || v.platforms.includes(platform)))
-    .reduce((top, v) => (v.id > top ? v.id : top), '');
-}
-
-/** Latest added first: by newest upload on the platform, then by name. */
-function latestFirst(apps: App[], platform: 'site' | 'webapp'): App[] {
-  return [...apps].sort((a, b) => newestOn(b, platform).localeCompare(newestOn(a, platform)) || a.name.localeCompare(b.name));
-}
-
 /**
  * Explore on Webs: the gallery's first card is a door to the other library — on Web Apps, the websites; on Sites,
  * the web apps — so people who never touch the Explore pill's switch still find it. Like a flow card: that
@@ -40,12 +29,16 @@ function latestFirst(apps: App[], platform: 'site' | 'webapp'): App[] {
  * the gallery over, as the switch does.
  */
 export function LibraryDoorCard({ to, onOpen }: { to: 'sites' | 'webapps'; onOpen: () => void }) {
-  const appsById = useApps();
   const sites = to === 'sites';
   const platform = sites ? 'site' : 'webapp';
-  // Latest added first, in the list and in the loop of pictures.
-  const inLibrary = latestFirst([...appsById.values()].filter((a) => a.platforms.includes(platform)), platform);
-  const firstIds = inLibrary.slice(0, LIST).map((a) => a.id).join(',');
+  // Latest added first, in the list and in the loop of pictures: just the first few, from the server (sort 'added').
+  const { data: latest } = useAsync(
+    () => inspirationsApi.appList({ platforms: ['webapp', 'site'], only: platform, sort: 'added', limit: sites ? LIST + 2 : LIST }),
+    `door:${platform}`,
+  );
+  const inLibrary = useMemo(() => latest?.items ?? [], [latest]);
+  const firstIds = inLibrary.slice(0, sites ? LIST + 2 : LIST).map((a) => a.id).join(',');
+  const appsById = useMemo(() => new Map(inLibrary.map((a) => [a.id, a])), [inLibrary]);
 
   // Each app with its picture: a website's page top (from its pages), or a web app's own first card screen.
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -53,11 +46,11 @@ export function LibraryDoorCard({ to, onOpen }: { to: 'sites' | 'webapps'; onOpe
     let cancelled = false;
     const load = async (): Promise<Entry[]> => {
       if (sites) {
-        const pages = await inspirationsApi.listSiteScreens('page', '', 80);
-        const oneEach = pages.filter((p, i) => pages.findIndex((q) => q.appId === p.appId) === i);
-        // In the sites' order: latest added first.
-        const order = new Map(latestFirst(oneEach.map((p) => appsById.get(p.appId)).filter((a): a is App => Boolean(a)), 'site').map((a, i) => [a.id, i]));
-        oneEach.sort((a, b) => (order.get(a.appId) ?? 1e9) - (order.get(b.appId) ?? 1e9));
+        // Each of the latest sites' first page (a couple spare, for one with none yet), in the sites' order.
+        const ids = firstIds ? firstIds.split(',') : [];
+        // One request for these sites' pages; each site's first one, in the sites' order.
+        const { items } = await inspirationsApi.siteList({ kind: 'page', apps: ids.join(','), sort: 'stored', limit: LIST_STEP.showcase });
+        const oneEach = ids.map((id) => items.find((p) => p.appId === id)).filter((p): p is NonNullable<typeof p> => Boolean(p));
         return oneEach.slice(0, LIST).flatMap((p) => {
           const app = appsById.get(p.appId);
           if (!app) return [];

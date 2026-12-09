@@ -17,9 +17,6 @@ import {
 } from '@/lib/inspirations/types';
 import { APPLIED_PILLS_MAX, AppliedFilterPills, FiltersPill, type FilterSection } from './FiltersPanel';
 import { useMeta } from './useMeta';
-import { useApps } from './useApps';
-import { useAsync } from './useAsync';
-import { inspirationsApi } from '@/lib/inspirations/api';
 import { AppleIcon, CheckIcon, CloseIcon, WebIcon } from './Icons';
 
 /**
@@ -328,9 +325,9 @@ export function NavPill({
   useDismiss(open, () => setOpen(false), ref);
   useAutoFocusMenu(open, ref);
   const webs = isWebsPlatforms(browsedPlatforms(searchParams));
-  // A website's pages and sections, counted for the Webs submenu (asked for only in Webs).
-  const { data: sitePages } = useAsync(() => (webs ? inspirationsApi.listAllSiteScreens('page') : Promise.resolve([])), `navpill-site-pages:${webs}`);
-  const { data: siteSections } = useAsync(() => (webs ? inspirationsApi.listAllSiteScreens('section') : Promise.resolve([])), `navpill-site-sections:${webs}`);
+  // A website's pages and sections, counted for the Webs submenu: the library's own numbers (never the lists).
+  const sitePages = counts?.['site-pages'];
+  const siteSections = counts?.['site-sections'];
 
   const searchQuery = siteSearch?.words ? new URLSearchParams({ [siteSearch.param]: siteSearch.words }).toString() : '';
 
@@ -338,13 +335,13 @@ export function NavPill({
   const kinds = CONTENT_KINDS.filter((k) => k.kind !== 'apps').map((k): NavEntry => ({ key: k.kind, label: k.label, href: k.href, count: k.kind === 'patterns' ? counts?.['pattern-screens'] ?? counts?.patterns : counts?.[k.kind] }));
   // Each platform's own list of apps leads its submenu, so it is in reach without knowing the row is a link too
   // (and on a phone, where a tap on the row only opens its list).
-  const allApps = [...useApps().values()];
-  const webAppsCount = allApps.length ? allApps.filter((app) => app.platforms.includes('webapp')).length : undefined;
-  const websitesCount = allApps.length ? allApps.filter((app) => app.platforms.includes('site')).length : undefined;
+  // The numbers come from the backend (meta counts), never from loading every app here.
+  const webAppsCount = counts?.['apps-webapp'];
+  const websitesCount = counts?.['apps-site'];
   const webAppsList = `${INSPIRATIONS_ROUTES.apps}?show=webapps`;
   const websitesList = `${INSPIRATIONS_ROUTES.apps}?show=sites`;
   // App Store screenshots, after the kinds: in Web Apps only once a web app has a set, as most never will.
-  const shotsOn = (platform: Platform) => (allApps.length ? allApps.filter((app) => app.storeShots?.[platform]?.images.length).length : undefined);
+  const shotsOn = (platform: Platform) => (platform === 'site' ? 0 : counts?.[`shots-${platform}`]);
   const shotsEntry = (platform: Platform): NavEntry => ({ key: 'screenshots', label: 'Screenshots', href: INSPIRATIONS_ROUTES.screenshots, count: shotsOn(platform) });
   const webShots = shotsOn('webapp') ? [shotsEntry('webapp')] : [];
   // Webs has two platforms, each with what it is browsed by: Web Apps (screens, UI elements, flows, patterns) and
@@ -361,8 +358,8 @@ export function NavPill({
           href: websitesList,
           sub: [
             { key: 'sites-list', label: 'All sites', href: websitesList, count: websitesCount },
-            { key: 'full-pages', label: 'Full Pages', href: `${INSPIRATIONS_ROUTES.sites}${searchQuery ? `?${searchQuery}` : ''}`, count: siteSearch ? siteSearch.pages ?? undefined : sitePages?.length },
-            { key: 'sections', label: 'Sections', href: `${INSPIRATIONS_ROUTES.sites}?tab=sections${searchQuery ? `&${searchQuery}` : ''}`, count: siteSearch ? siteSearch.sections ?? undefined : siteSections?.length },
+            { key: 'full-pages', label: 'Full Pages', href: `${INSPIRATIONS_ROUTES.sites}${searchQuery ? `?${searchQuery}` : ''}`, count: siteSearch ? siteSearch.pages ?? undefined : sitePages },
+            { key: 'sections', label: 'Sections', href: `${INSPIRATIONS_ROUTES.sites}?tab=sections${searchQuery ? `&${searchQuery}` : ''}`, count: siteSearch ? siteSearch.sections ?? undefined : siteSections },
           ],
         },
         'divider',

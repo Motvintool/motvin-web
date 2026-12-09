@@ -43,6 +43,9 @@ export function AppsGrid({
   platforms,
   lead,
   unit,
+  onLoadMore,
+  hasMore = false,
+  total,
 }: {
   apps: App[];
   loading?: boolean;
@@ -58,6 +61,13 @@ export function AppsGrid({
   lead?: ReactNode;
   /** What the cards are, for the "Showing 8 of 28 sites" line, when the list says it (the Sites list in Webs). */
   unit?: 'app' | 'web app' | 'site';
+  /**
+   * The list comes from the server a batch at a time (usePagedList): `apps` is what has come so far, `hasMore` whether
+   * more is there, `total` the server's count. Without it, the grid steps through the `apps` given.
+   */
+  onLoadMore?: () => void;
+  hasMore?: boolean;
+  total?: number;
 }) {
   const { selected, toggle, clear } = useAppSelection();
   // One lasting toggle per app, so a card's props stay the same and it skips the redraw when the grid grows (WebCard, AppCard are memoized).
@@ -108,7 +118,7 @@ export function AppsGrid({
   // The cards shown: those wanted so far, up to the first still loading, so none jump into place out of order.
   const firstMissing = apps.findIndex((a, i) => i < want && !cards.has(a.id));
   const shownApps = apps.slice(0, firstMissing === -1 ? Math.min(want, apps.length) : firstMissing);
-  const more = shownApps.length < apps.length;
+  const more = shownApps.length < apps.length || (Boolean(onLoadMore) && hasMore);
 
   // Near the end of the shown cards, the next page is wanted.
   // Held in state, not a ref: the marker comes and goes with `more`, and a new one must be watched again.
@@ -118,11 +128,14 @@ export function AppsGrid({
     const el = endEl;
     if (!el || !canGrow) return;
     const near = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) setWant((w) => w + PAGE);
+      if (!entry.isIntersecting) return;
+      setWant((w) => w + PAGE);
+      // Past what has come: the next batch from the server.
+      if (onLoadMore && hasMore && shownApps.length >= apps.length) onLoadMore();
     }, { rootMargin: LIST_AHEAD });
     near.observe(el);
     return () => near.disconnect();
-  }, [endEl, canGrow, shownApps.length]);
+  }, [endEl, canGrow, shownApps.length, apps.length, onLoadMore, hasMore]);
 
   if (loading || (shownApps.length === 0 && apps.length > 0)) {
     // On the cards' own grid (and web layout), one placeholder per app being
@@ -178,7 +191,7 @@ export function AppsGrid({
           {missing.length > 0 && <ScreenGridSkeleton count={Math.min(apps.length - shownApps.length, PAGE)} apps web={webLayout} />}
         </div>
       )}
-      {more && <p className="ins-list-showing">{showingLine(shownApps.length, apps.length, unit ?? (platforms?.length === 1 && platforms[0] === 'site' ? 'site' : webLayout ? 'web app' : 'app'))}</p>}
+      {more && <p className="ins-list-showing">{showingLine(shownApps.length, total ?? apps.length, unit ?? (platforms?.length === 1 && platforms[0] === 'site' ? 'site' : webLayout ? 'web app' : 'app'))}</p>}
       {selectedApps.length > 0 && (
         <FloatCollectionBar
           apps={selectedApps}

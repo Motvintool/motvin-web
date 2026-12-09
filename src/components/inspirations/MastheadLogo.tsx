@@ -11,9 +11,12 @@ import { INDUSTRY_LABEL } from '@/lib/inspirations/taxonomy';
 import { isDesktopPlatform, type App, type Industry, type Platform } from '@/lib/inspirations/types';
 import { AppLogo } from './AppLogo';
 import { CloseIcon, SearchIcon } from './Icons';
-import { useAsync } from './useAsync';
+import { usePagedList, useNearEnd } from './usePagedList';
+import { LIST_STEP } from '@/lib/inspirations/listing';
+import type { AppListNumbers } from '@/lib/inspirations/api';
 import { useDownloadGate } from './useDownloadGate';
 import { useToast } from './Toast';
+import { pagedDef } from '@/lib/inspirations/lists';
 
 const ICON_COPY_PNG = '/ASSET/Icons/Motvin/copy-png.svg';
 const ICON_DOWNLOAD_PNG = '/ASSET/Icons/Motvin/download-png.svg';
@@ -82,6 +85,8 @@ function LogoLightbox({ app, onClose }: { app: App; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
   const [currentId, setCurrentId] = useState(app.id);
+  // A logo picked in the grid that the batches so far don't hold yet: kept beside the page's own, so it shows.
+  const [picked, setPicked] = useState<App | null>(null);
   const [mode, setMode] = useState<'single' | 'grid'>('single');
   const [size, setSize] = useState<{ id: string; w: number; h: number } | null>(null);
   const [query, setQuery] = useState('');
@@ -92,31 +97,61 @@ function LogoLightbox({ app, onClose }: { app: App; onClose: () => void }) {
 
   // Every app with a logo file, the page's own app included even before the
   // list arrives (so the view opens at once).
-  const { data: apps } = useAsync(() => inspirationsApi.listApps(), 'logo-view-apps');
   // The logos of the section the page is in (iOS apps beside an iOS page, web apps and websites beside a
   // web one), each opening on that platform — the page's app is scoped to its platform already.
   const desktop = app.platforms.some(isDesktopPlatform);
   const inSection = (p: Platform) => isDesktopPlatform(p) === desktop;
-  const listed = (apps ?? []).filter((a) => inspirationsApi.mediaUrl(a.logo) && a.platforms.some(inSection));
-  const logos = listed.some((a) => a.id === app.id) ? listed : [app, ...listed];
+  // The section's logos a batch at a time from the server (the first batch brings each category's number), the
+  // page's own app first — never the whole app list.
+  const sectionPlatforms: Platform[] = desktop ? ['webapp', 'site'] : ['ios'];
+  const ring = usePagedList<App, AppListNumbers>(pagedDef(
+    `logos|${sectionPlatforms.join(',')}`,
+    (offset, limit) =>
+      inspirationsApi
+        .appList({ platforms: sectionPlatforms, sort: 'stored', numbers: offset === 0, offset, limit })
+        .then((page) => ({ items: page.items, total: page.total, nextOffset: page.nextOffset, extra: page.numbers })),
+    { step: LIST_STEP.cards, mergeExtra: (a, b) => a ?? b }));
+  const ringLogos = ring.items.filter((a) => a.id !== app.id && inspirationsApi.mediaUrl(a.logo) && a.platforms.some(inSection));
+  const extra = picked && picked.id !== app.id && !ringLogos.some((a) => a.id === picked.id) ? [picked] : [];
+  const logos = [app, ...extra, ...ringLogos];
+  const logoTotal = ring.total ?? logos.length;
   const index = Math.max(0, logos.findIndex((a) => a.id === currentId));
   const current = logos[index] ?? app;
   const src = inspirationsApi.mediaUrl(current.logo) ?? '';
+  // Near the end of what has come, the next batch.
+  const { loadMore: ringMore, hasMore: ringHasMore } = ring;
+  useEffect(() => {
+    if (ringHasMore && index + DOCK_SIZE >= logos.length) ringMore();
+  }, [index, logos.length, ringHasMore, ringMore]);
 
-  // The grid's two filters, together: a category and the search.
-  const categories = [...new Set(logos.map((a) => a.industry))]
-    .map((value) => ({ value, label: INDUSTRY_LABEL[value as Industry] ?? value, count: logos.filter((a) => a.industry === value).length }))
+  // The grid's two filters, together: a category and the search (worked out on the server, a batch at a time).
+  const categories = (ring.extra?.industryCounts ?? [])
+    .map(({ value, count }) => ({ value, label: INDUSTRY_LABEL[value as Industry] ?? value, count }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   const categoryLabel = categories.find((c) => c.value === category)?.label;
   const q = query.trim().toLowerCase();
-  const found = logos.filter((a) => (!category || a.industry === category) && (!q || a.name.toLowerCase().includes(q)));
+  const grid = usePagedList<App>(pagedDef(
+    mode === 'grid' ? `logo-grid|${sectionPlatforms.join(',')}|${category ?? ''}|${q}` : null,
+    (offset, limit) =>
+      inspirationsApi
+        .appList({ platforms: sectionPlatforms, industry: category ? [category] : undefined, q: q || undefined, sort: 'stored', offset, limit })
+        .then((page) => ({ items: page.items, total: page.total, nextOffset: page.nextOffset })),
+    { step: LIST_STEP.cards * 3 }));
+  const found = grid.items.filter((a) => inspirationsApi.mediaUrl(a.logo));
+  const gridEnd = useNearEnd(grid.loadMore, grid.hasMore);
+  const apps = grid.ready ? grid.items : null;
 
   // The dock's slice: the shown logo and its neighbours, shifting along as
   // ← / → step past its ends.
   const dockStart = Math.min(Math.max(0, index - Math.floor(DOCK_SIZE / 2) + 1), Math.max(0, logos.length - DOCK_SIZE));
   const dockLogos = logos.slice(dockStart, dockStart + DOCK_SIZE);
 
-  const step = (by: number) => setCurrentId(logos[(index + by + logos.length) % logos.length].id);
+  // At either end with more still to come, it waits for them rather than wrapping round.
+  const step = (by: number) => {
+    const to = index + by;
+    if ((to < 0 || to >= logos.length) && ringHasMore) return;
+    setCurrentId(logos[(to + logos.length) % logos.length].id);
+  };
 
   // Escape closes the category menu, then clears the grid's search, then
   // backs out of the grid, then closes; ← / → step through the logos while
@@ -189,7 +224,7 @@ function LogoLightbox({ app, onClose }: { app: App; onClose: () => void }) {
   // Keeps the shown logo in view in the dock when there are more than fit.
   useEffect(() => {
     dockRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
-  }, [currentId, mode, apps]);
+  }, [currentId, mode, ring.items.length]);
 
   // Copy and download take the logo to act on: the one shown large, or a
   // tile's own from the grid.
@@ -256,6 +291,7 @@ function LogoLightbox({ app, onClose }: { app: App; onClose: () => void }) {
   });
 
   const pick = (id: string) => {
+    setPicked(found.find((a) => a.id === id) ?? null);
     setCurrentId(id);
     setMode('single');
     setQuery('');
@@ -311,7 +347,7 @@ function LogoLightbox({ app, onClose }: { app: App; onClose: () => void }) {
                 </button>
                 {categoryOpen && (
                   <div className="ins-logo-grid-category-menu" role="listbox" aria-label="Category">
-                    {[{ value: null, label: 'All categories', count: logos.length }, ...categories].map((c) => (
+                    {[{ value: null, label: 'All categories', count: logoTotal }, ...categories].map((c) => (
                       <button
                         key={c.value ?? 'all'}
                         type="button"
@@ -333,7 +369,7 @@ function LogoLightbox({ app, onClose }: { app: App; onClose: () => void }) {
             </div>
             <div className="ins-logo-grid-head">
               <h2 className="ins-logo-grid-title">
-                {categoryLabel ?? 'All logos'} <span>{apps ? found.length : ''}</span>
+                {categoryLabel ?? 'All logos'} <span>{apps ? (grid.total ?? found.length) : ''}</span>
               </h2>
               {(category || q) && (
                 <button
@@ -381,6 +417,7 @@ function LogoLightbox({ app, onClose }: { app: App; onClose: () => void }) {
                     </span>
                   </li>
                 ))}
+                {grid.hasMore && <li ref={gridEnd} aria-hidden />}
               </ul>
             ) : (
               // Loading: the tiles' own boxes (logo and name line), so nothing moves when they land.
@@ -459,7 +496,7 @@ function LogoLightbox({ app, onClose }: { app: App; onClose: () => void }) {
             ))}
           </div>
           <span className="ins-logo-dock-divider" aria-hidden />
-          <button type="button" className="ins-logo-dock-all" onClick={() => setMode('grid')} aria-label={`All logos (${logos.length})`} title="All logos">
+          <button type="button" className="ins-logo-dock-all" onClick={() => setMode('grid')} aria-label={`All logos (${logoTotal})`} title="All logos">
             <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden>
               <rect x="2.5" y="2.5" width="6.5" height="6.5" rx="2" />
               <rect x="11" y="2.5" width="6.5" height="6.5" rx="2" />
