@@ -75,9 +75,6 @@ figma.ui.onmessage = async (message: ToMain) => {
     case 'swap-items':
       await run(() => swapItems(message.item));
       return;
-    case 'read-selection':
-      post(readSelection());
-      return;
     case 'resize-start': {
       const { canvasSpace } = figma.ui.getPosition();
       dragFrom = { ...size, x: canvasSpace.x, y: canvasSpace.y };
@@ -364,23 +361,6 @@ function swapItems(item: PlacedItem): SceneNode[] {
   }
   figma.currentPage.selection = made;
   return made;
-}
-
-function itemOf(node: BaseNode): { library: string; style: string } | null {
-  try {
-    return JSON.parse(node.getPluginData(ITEM_KEY) || 'null');
-  } catch {
-    return null;
-  }
-}
-
-/** For Find similar: the first selected layer's name, and the Motvin item it is when this plugin added it. */
-function readSelection(): ToUi {
-  const node = figma.currentPage.selection[0];
-  if (!node) return { type: 'selected-item', name: null, item: null };
-  const item = itemOf(node);
-  const library = item && (item.library === 'icons' || item.library === 'logos' || item.library === 'illustrations') ? item.library : null;
-  return { type: 'selected-item', name: node.name, item: library ? { library, name: node.name } : null };
 }
 
 /** A drag from the panel, let go on the canvas: the item lands under the pointer (inside the frame it fell on). */

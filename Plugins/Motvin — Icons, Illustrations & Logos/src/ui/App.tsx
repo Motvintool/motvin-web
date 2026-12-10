@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { DEFAULT_INK, DEFAULT_PREFS, inkOf, LIBRARY_LABEL, RECENT_ITEMS, SIZES, STROKES, type DropData, type Library, type Prefs, type ResizeEdge, type Session, type ToUi } from '../shared';
+import { DEFAULT_INK, DEFAULT_PREFS, inkOf, LIBRARY_LABEL, RECENT_ITEMS, SIZES, STROKES, type DropData, type Library, type Prefs, type ResizeEdge, type Session } from '../shared';
 import { attachSession, signOut, SignedOutError, SITE, startPairing, type Pairing } from './api';
 import { onMain, place, toMain } from './bridge';
 import { ColorArea } from './ColorArea';
@@ -463,28 +463,6 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
     }
   };
 
-  /** Find similar: searches for what the selected layer is (the Motvin item it is, in its library, or its name). */
-  const findSimilar = () =>
-    new Promise<Extract<ToUi, { type: 'selected-item' }>>((resolve) => {
-      const stop = onMain((message) => {
-        if (message.type !== 'selected-item') return;
-        stop();
-        resolve(message);
-      });
-      toMain({ type: 'read-selection' });
-    }).then(({ name, item }) => {
-      const words = (item?.name ?? name ?? '').replace(/[-_]+/g, ' ').replace(/\s+\d+$/, '').trim();
-      if (!name) return flash('Select an icon on the canvas first, then try again', true);
-      if (!words || /^(frame|group|vector|rectangle|ellipse|component|instance|union|subtract)$/i.test(words)) {
-        return flash('Could not tell what that layer is. Name it (like “home”) and try again.', true);
-      }
-      if (item && item.library !== library) chooseLibrary(item.library);
-      setShowRecent(false);
-      setTyped(words);
-      setSearch(words);
-      flash(`Showing ${noun(item?.library ?? library, 2)} like “${words}”`);
-    });
-
   /** A tile, dragged out of the panel and let go over the canvas: Figma drops it there (code.ts on 'drop'). */
   const dropItem = (item: LibraryItem, event: DragEvent) => {
     // Let go inside the panel: nothing to drop.
@@ -856,9 +834,6 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
             >
               <Icon name="swap" size={20} />
               {canvas.count ? <span class="quick-count">{canvas.count}</span> : null}
-            </button>
-            <button class="quick-button" data-tip="Find similar" aria-label="Find similar: search for the icon selected on the canvas" onClick={() => void findSimilar()}>
-              <Icon name="match" size={20} />
             </button>
           </div>
           <span class="spacer" />

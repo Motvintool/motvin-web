@@ -109,8 +109,6 @@ export type ToMain =
   | { type: 'place-items'; items: PlacedItem[]; placement: Placement; layout: Layout }
   /** Swap: each selected layer is replaced by the item, in the same spot, parent and size. */
   | { type: 'swap-items'; item: PlacedItem }
-  /** Find similar: what the selected layer is, so the panel can search for it. */
-  | { type: 'read-selection' }
   /** "Reset plugin": the panel back to its first size (the saved size is forgotten). */
   | { type: 'reset-size' }
   | { type: 'resize-start' }
@@ -126,9 +124,7 @@ export type ToUi =
   | { type: 'placed'; count: number }
   | { type: 'place-failed'; message: string }
   /** What is selected on the canvas, sent as it changes: how many layers a swap would replace. */
-  | { type: 'selection'; count: number; frame: boolean }
-  /** The selected layer for Find similar: its name, and the Motvin item it is when this plugin added it. */
-  | { type: 'selected-item'; name: string | null; item: { library: Library; name: string } | null };
+  | { type: 'selection'; count: number; frame: boolean };
 
 /** What a drag from the panel carries to the canvas (figma.on('drop') reads it as dropMetadata). */
 export interface DropData {

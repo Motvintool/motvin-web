@@ -19,7 +19,7 @@ const STEPS: Step[] = [
   { target: ['.row-controls .color-pick', '.row-controls .look-size', '.row-controls .look-stroke'], title: 'Colour, size and stroke', text: 'Everything you add comes in this colour, size and stroke. Colour styles keep their own colours.' },
   { target: ['.tiles .tile'], title: 'Add to your canvas', text: 'Click to add as editable vectors, or drag one onto the canvas. Browsing is free; adding asks you to sign in once.' },
   { target: ['.recent-button'], title: 'Recent', text: 'What you added lately, ready to add again in one click.' },
-  { target: ['.quick'], title: 'Quick actions', text: 'Select several to add together. With layers selected on the canvas: swap them, or find icons like them.' },
+  { target: ['.quick'], title: 'Quick actions', text: 'Select several to add together. With layers selected on the canvas: swap them.' },
   { target: ['.settings'], title: 'Settings', text: 'Where items land, theme, and the tour again.' },
 ];
 
