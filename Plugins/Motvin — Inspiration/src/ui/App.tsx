@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { DEFAULT_PREFS, PLATFORM_LABEL, type CanvasSelection, type ResizeEdge, type Flow, type Platform, type Prefs, type Screen, type Session, type Step } from '../shared';
+import { DEFAULT_PREFS, PLATFORM_LABEL, type ResizeEdge, type Flow, type Platform, type Prefs, type Screen, type Session, type Step } from '../shared';
 import { withWatermark } from './watermark';
 import { asset, attachSession, getJson, screenParts, signOut, SignedOutError, SITE, startPairing, thumbnail, type Pairing } from './api';
 import { onMain, place, toMain } from './bridge';
@@ -546,54 +546,6 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
   };
 
   /**
-   * "Match selection": finds Motvin screens like the frame selected on the canvas, from what it is called
-   * and the words on it (no AI: plain word matching). The frame's width picks iOS or Web Apps.
-   */
-  const pendingMatch = useRef<CanvasSelection | null>(null);
-  const matchSelection = () =>
-    new Promise<CanvasSelection | null>((resolve) => {
-      const stop = onMain((message) => {
-        if (message.type !== 'selection') return;
-        stop();
-        resolve(message.selection);
-      });
-      toMain({ type: 'read-selection' });
-    }).then((selection) => {
-      if (!selection) return flash('Select a frame on the canvas first, then try again', true);
-      const wanted: Platform = platform === 'site' ? 'site' : selection.width > 600 ? 'webapp' : 'ios';
-      if (wanted !== platform) {
-        // The other platform's types and apps load first; the match is applied once they are in.
-        pendingMatch.current = selection;
-        choosePlatform(wanted);
-        return;
-      }
-      applyMatch(selection);
-    });
-
-  const applyMatch = (selection: CanvasSelection) => {
-    if (!meta) return;
-    const found = matchFrame(selection, meta.screen_types, apps);
-    setSelecting(false);
-    setColors([]);
-    setShowFilters(false);
-    if (!found.type && !found.app && !found.words) {
-      return flash('Could not tell what that frame is. Name it (like “Login”) and try again.', true);
-    }
-    setFilters({ ...(found.type ? { type: found.type } : {}), ...(found.app ? { app: found.app.id } : {}) });
-    setMode('screens');
-    setTyped(found.type || found.app ? '' : found.words);
-    setSearch(found.type || found.app ? '' : found.words);
-    const said = [found.app?.name, found.type ? capitalised(words(found.type)) : found.app ? '' : `“${found.words}”`].filter(Boolean).join(' · ');
-    flash(`Showing ${PLATFORM_LABEL[platform]} screens like your frame: ${said}`);
-  };
-  useEffect(() => {
-    if (!pendingMatch.current || !meta) return;
-    const selection = pendingMatch.current;
-    pendingMatch.current = null;
-    applyMatch(selection);
-  }, [meta, apps]);
-
-  /**
    * A code copied on motvin.com ("Copy to Figma") and pasted here: look the screens or flow up, download
    * them and add them, showing each stage in the paste panel (opened for it when ⌘V came without it).
    */
@@ -952,9 +904,6 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
             <button class="quick-button" data-tip="Shuffle" aria-label="Shuffle: a random mix of these results" onClick={shuffleResults} disabled={!page?.items.length}>
               <Icon name="shuffle" size={20} />
             </button>
-            <button class="quick-button" data-tip="Match selection" aria-label="Match selection: screens like the frame selected on your canvas" onClick={() => void matchSelection()}>
-              <Icon name="match" size={20} />
-            </button>
           </div>
           <span class="spacer" />
           <div class="sizes" role="radiogroup" aria-label="Thumbnail size">
@@ -1153,40 +1102,6 @@ function mixed<T>(items: T[]): T[] {
     [out[i], out[j]] = [out[j], out[i]];
   }
   return out;
-}
-
-/** Other ways people name a screen type, as the library's own type. */
-const TYPE_WORDS: Record<string, string[]> = {
-  login: ['sign in', 'signin', 'log in', 'welcome back'],
-  signup: ['sign up', 'register', 'create account', 'create an account', 'get started'],
-  settings: ['preferences'],
-  profile: ['account', 'my profile'],
-  checkout: ['payment', 'pay now', 'place order'],
-  paywall: ['subscribe', 'upgrade', 'go premium', 'free trial'],
-  search: ['search'],
-  onboarding: ['walkthrough', 'intro'],
-};
-
-const plain = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-const DEFAULT_NAME = /^(frame|group|rectangle|component|instance|section|screen|artboard|iphone|desktop|macbook|android)( \d+)*( pro| max| plus| mini)*( \d+)*$/;
-
-/**
- * What a canvas frame looks like in Motvin's terms: a screen type and an app named in its layer names
- * (first) or its text, else its own name to search for. Plain word matching, nothing sent anywhere else.
- */
-function matchFrame(selection: CanvasSelection, types: string[], apps: { id: string; name: string }[]): { type?: string; app?: { id: string; name: string }; words: string } {
-  const names = ` ${selection.names.map(plain).join(' ')} `;
-  const texts = ` ${selection.texts.map(plain).join(' ')} `;
-  const findType = (haystack: string) =>
-    types.find((type) => {
-      const own = plain(words(type));
-      return [own, own.replace(/ /g, ''), ...(TYPE_WORDS[type] ?? [])].some((word) => haystack.includes(` ${word} `));
-    });
-  const findApp = (haystack: string) => apps.find((app) => plain(app.name).length > 2 && haystack.includes(` ${plain(app.name)} `));
-  const type = findType(names) ?? findType(texts);
-  const app = findApp(names) ?? findApp(texts);
-  const own = selection.names.map(plain).find((name) => name && !DEFAULT_NAME.test(name)) ?? '';
-  return { type, app, words: own };
 }
 
 const EDGES: ResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];

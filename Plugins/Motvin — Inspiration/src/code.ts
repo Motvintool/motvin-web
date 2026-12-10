@@ -1,4 +1,4 @@
-import { PART_HEIGHT, barPixels, DEFAULT_PREFS, PANEL, PLATFORM_LABEL, type CanvasSelection, type ResizeEdge, type Flow, type Placement, type Platform, type PlacedScreen, type Step, type ToMain, type ToUi } from './shared';
+import { PART_HEIGHT, barPixels, DEFAULT_PREFS, PANEL, PLATFORM_LABEL, type ResizeEdge, type Flow, type Placement, type Platform, type PlacedScreen, type Step, type ToMain, type ToUi } from './shared';
 
 /**
  * The plugin's main code: runs in Figma's sandbox, where it can touch the
@@ -99,27 +99,8 @@ figma.ui.onmessage = async (message: ToMain) => {
       resize(PANEL.width, PANEL.height);
       await figma.clientStorage.deleteAsync(SIZE_KEY);
       return;
-    case 'read-selection':
-      post({ type: 'selection', selection: readSelection() });
-      return;
   }
 };
-
-/**
- * For "Match selection": the selected layers' names, the first bits of text inside them and their width.
- * Only read when the person asks, and only sent to the panel; nothing about the file leaves Figma.
- */
-function readSelection(): CanvasSelection | null {
-  const selected = figma.currentPage.selection;
-  if (!selected.length) return null;
-  const texts: string[] = [];
-  for (const node of selected) {
-    if (texts.length >= 40) break;
-    const found = node.type === 'TEXT' ? [node] : 'findAllWithCriteria' in node ? node.findAllWithCriteria({ types: ['TEXT'] }) : [];
-    for (const text of found.slice(0, 40 - texts.length)) texts.push(text.characters.slice(0, 80));
-  }
-  return { names: selected.map((node) => node.name), texts, width: Math.max(...selected.map((node) => ('width' in node ? node.width : 0))) };
-}
 
 /** Builds nodes, puts them in view and selects them; any failure is reported instead of half-placed. */
 /**
