@@ -9,7 +9,7 @@ import type { Platform } from '@/lib/inspirations/types';
 import { ArrowUpIcon, CheckIcon, CloseIcon, SearchIcon, StopIcon, UploadIcon } from '../Icons';
 import { AppLogo } from '../AppLogo';
 import { askConfirm } from '../ConfirmDialog';
-import { useApps } from '../useApps';
+import { useAppsByIds } from '../useAppsByIds';
 import { ChoiceCards, Summary, Wizard } from './Wizard';
 
 /**
@@ -79,7 +79,8 @@ function AppList({
   onSelectAll?: () => void;
   empty: string;
 }) {
-  const library = useApps();
+  // Only the logos of the rows listed, by id — never the whole app list.
+  const library = useAppsByIds(rows.map((r) => r.appId));
   const allOn = rows.length > 0 && rows.every((r) => picked.has(r.appId));
   return (
     <div className="ins-field">

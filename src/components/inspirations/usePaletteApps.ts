@@ -1,36 +1,29 @@
 'use client';
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { hueOf, type PaletteHue } from '@/lib/inspirations/hues';
+import { inspirationsApi } from '@/lib/inspirations/api';
+import type { PaletteHue } from '@/lib/inspirations/hues';
 import type { Platform } from '@/lib/inspirations/types';
 import { PALETTE_PARAM, readPaletteParam } from './PaletteFilter';
-import { useApps } from './useApps';
-import { useLogoTints } from './useLogoTint';
+import { useAsync } from './useAsync';
 
 /**
- * The colour filter on the screens, flows and patterns pages: a screen or flow is kept when its app's brand
- * colour (the app's logo, as on Explore and Apps) is one of the picked ones. Reads and writes `?color=`.
- *
- * `appIds` is the set of matching apps while colours are picked (null with none picked); `ready` is false
- * until every app's logo has been read, so a page waits rather than showing a partial list that then grows.
- * `counts` is how many of the browsed platform's apps have each colour, for the swatches.
+ * The colour filter (`?color=`): the logo colours picked, and how many of the browsed platform's apps have each.
+ * The server knows every app's logo colour (logo-colour.ts) and does the filtering: a list is asked for with
+ * `color` (the picked hues, `colour`), never with the apps worked out here — no logo is read in the browser.
  */
 export function usePaletteApps(platforms: Platform[]) {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const palette = readPaletteParam(params.get(PALETTE_PARAM));
-  const apps = [...useApps().values()].filter((app) => app.platforms.some((p) => platforms.includes(p)));
-  const tints = useLogoTints(apps);
-  const ready = apps.length > 0 && apps.every((app) => tints.get(app.id) !== undefined);
-
-  const appIds = palette.length ? new Set(apps.filter((app) => palette.includes(hueOf(tints.get(app.id)))).map((app) => app.id)) : null;
-  const counts = apps.reduce<Partial<Record<PaletteHue, number>>>((all, app) => {
-    if (tints.get(app.id) === undefined) return all;
-    const hue = hueOf(tints.get(app.id));
-    all[hue] = (all[hue] ?? 0) + 1;
-    return all;
-  }, {});
+  // The platform's apps per colour: the library's own numbers (meta counts `hue-…`).
+  const { data: meta } = useAsync(() => inspirationsApi.getMeta(platforms), `palette-meta:${platforms.join(',')}`);
+  const counts = Object.fromEntries(
+    Object.entries(meta?.counts ?? {})
+      .filter(([key]) => key.startsWith('hue-'))
+      .map(([key, n]) => [key.slice(4), n]),
+  ) as Partial<Record<PaletteHue, number>>;
 
   const setPalette = (next: PaletteHue[]) => {
     const sp = new URLSearchParams(params.toString());
@@ -40,5 +33,5 @@ export function usePaletteApps(platforms: Platform[]) {
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   };
 
-  return { palette, setPalette, counts, appIds, ready: !palette.length || ready };
+  return { palette, setPalette, counts, colour: palette.join(','), ready: true };
 }

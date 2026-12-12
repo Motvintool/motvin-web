@@ -58,17 +58,15 @@ function apiBase(): string {
   return `${configured || 'https://api.motvin.com'}/api/inspirations`;
 }
 
-type ListedApp = Pick<App, 'slug' | 'platforms' | 'versions'>;
+type ListedApp = Pick<App, 'slug' | 'platforms'> & { updated: string | null };
 
-/** The library's apps, or none when the API can't be reached (the fixed pages still go out). */
+/** Every app's address and date, from the backend's sitemap answer — or none when it can't be reached (the fixed pages still go out). */
 async function listedApps(): Promise<ListedApp[]> {
   try {
-    const res = await fetch(`${apiBase()}/apps`, { next: { revalidate } });
+    const res = await fetch(`${apiBase()}/sitemap-apps`, { next: { revalidate } });
     if (!res.ok) return [];
     const envelope = (await res.json()) as { data?: Partial<ListedApp>[] };
-    return (envelope.data ?? []).flatMap((app) =>
-      app.slug ? [{ slug: app.slug, platforms: app.platforms ?? [], versions: app.versions ?? [] }] : [],
-    );
+    return (envelope.data ?? []).flatMap((app) => (app.slug ? [{ slug: app.slug, platforms: app.platforms ?? [], updated: app.updated ?? null }] : []));
   } catch {
     return [];
   }
@@ -76,8 +74,8 @@ async function listedApps(): Promise<ListedApp[]> {
 
 /** When an app last changed: its newest capture, or nothing when no date is stored. */
 function newestCapture(app: ListedApp): Date | undefined {
-  const dates = app.versions.map((v) => Date.parse(v.capturedAt)).filter((t) => !Number.isNaN(t));
-  return dates.length ? new Date(Math.max(...dates)) : undefined;
+  const t = app.updated ? Date.parse(app.updated) : NaN;
+  return Number.isNaN(t) ? undefined : new Date(t);
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {

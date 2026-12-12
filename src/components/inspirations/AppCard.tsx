@@ -1,7 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, useEffect, useRef, type CSSProperties } from 'react';
+import { allScreensOf } from '@/lib/inspirations/screensOf';
+import { memo, useState, useEffect, useRef, type CSSProperties } from 'react';
 import JSZip from 'jszip';
 import { createPortal } from 'react-dom';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
@@ -43,8 +44,10 @@ const APP_SHOT_SIZES = '(min-width: 1600px) 15vw, (min-width: 1100px) 20vw, (min
  * Checking it is how you build up the set of apps the float-collection bar
  * (see FloatCollectionBar) saves into a new collection — this replaced the
  * per-card Save/Add-to-collection buttons that used to live here.
+ *
+ * Memoized: when the grid grows by a page, the cards already shown don't redraw.
  */
-export function AppCard({
+export const AppCard = memo(function AppCard({
   app,
   preview,
   previewScreens: presetScreens,
@@ -70,7 +73,7 @@ export function AppCard({
   // On the platform the card shows (its preview's): Claude's card in Web Apps opens Claude as a web app.
   const cardPlatform = (preview ?? presetScreens?.[0])?.platform;
   const href = INSPIRATIONS_ROUTES.app(app, cardPlatform);
-  const { activeScreen, previewScreens, dotCount, activeIndex, startHover, endHover, step, cardRef, swipe, trackRef, swipeProps } = useSiblingCycle(
+  const { activeScreen, previewScreens, dotCount, activeIndex, startHover, endHover, step, cardRef, swipe, trackRef, swipeProps, stackReady } = useSiblingCycle(
     preview ?? presetScreens?.[0] ?? null,
     { preset: presetScreens, preferredIds: app.cardScreens },
   );
@@ -88,11 +91,12 @@ export function AppCard({
   // The version menu of an app on several platforms lists only this card's platform's versions — read
   // from the app's screens once the menu opens (the same fetch a version download makes).
   const several = app.platforms.length > 1 && Boolean(cardPlatform);
+  // That platform's versions come with its overview (never the app's screens).
   const { data: versionData } = useAsync(
-    () => (showVersions && several ? inspirationsApi.getApp(app.slug) : Promise.resolve(null)),
+    () => (showVersions && several ? inspirationsApi.appOverview(app.slug, cardPlatform) : Promise.resolve(null)),
     `app-card-versions:${app.slug}:${showVersions && several ? cardPlatform : '-'}`,
   );
-  const cardVersions = several && versionData ? app.versions.filter((v) => versionData.screens.some((s) => s.version === v.id && s.platform === cardPlatform)) : app.versions;
+  const cardVersions = several && versionData ? versionData.app.versions : app.versions;
   const hideTimeout = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
@@ -213,10 +217,9 @@ export function AppCard({
     setShowVersions(false);
     if (!allowDownload()) return;
     try {
-      const data = await inspirationsApi.getApp(app.slug);
-      if (!data) throw new Error('Failed to download');
-      // The card's own platform only: an app on iOS and the web downloads the version it shows.
-      const versionScreens = data.screens.filter(s => s.version === versionId && (!cardPlatform || app.platforms.length < 2 || s.platform === cardPlatform));
+      // That version's screens only, on the card's own platform (an app on iOS and the web downloads the version
+      // it shows) — fetched now, never the whole app.
+      const versionScreens = await allScreensOf(app.id, cardPlatform ?? app.platforms[0], versionId);
       
       if (versionScreens.length === 0) {
         showToast('No screens found for this version', { tone: 'error' });
@@ -293,7 +296,7 @@ export function AppCard({
       style={tint ? ({ '--ins-card-tint': tint } as CSSProperties) : undefined}
     >
       <div className="ins-card-shot" onClick={openFromFrame}>
-        <CardCorner app={app} platform={cardPlatform} freshness={freshness} playable={Boolean(activeScreen)} />
+        <CardCorner app={app} platform={cardPlatform} freshness={freshness} playable={Boolean(activeScreen)} previewScreenId={activeScreen?.id} />
         {selectable && (
           <button
             type="button"
@@ -324,7 +327,7 @@ export function AppCard({
           </button>
         )}
         {/* The deck: the app's next screens peeking out above this one, stacked behind it, smaller as they go. */}
-        {previewScreens && dotCount > 1 && (
+        {stackReady && previewScreens && dotCount > 1 && (
           <div className="ins-card-stack" aria-hidden>
             {[2, 1].filter((step) => step < dotCount).map((step) => (
               <div key={`${activeIndex}-${step}`} className={`ins-card-stack-layer is-${step} ${deck.dir ? `deal-${deck.dir}` : ''}`}>
@@ -446,4 +449,4 @@ export function AppCard({
     )}
     </article>
   );
-}
+});

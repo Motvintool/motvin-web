@@ -25,6 +25,31 @@ export function parseConsent(raw: string | null): Consent {
   }
 }
 
+/** How long the page must stay loaded (no placeholders) before the banner comes in. */
+const SETTLE_MS = 800;
+/** The longest the banner waits for the page. */
+const MAX_WAIT_MS = 8000;
+
+/** True once the page has finished loading: the document is loaded and no loading placeholder (.ins-skel) is on
+ * screen for SETTLE_MS — or after MAX_WAIT_MS whatever the page is doing. Once true, it stays true. */
+function usePageSettled(): boolean {
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (settled) return;
+    const started = Date.now();
+    let quietSince = 0;
+    const timer = window.setInterval(() => {
+      const loading = document.readyState !== 'complete' || Boolean(document.querySelector('.ins-skel'));
+      const now = Date.now();
+      if (loading) quietSince = 0;
+      else if (!quietSince) quietSince = now;
+      if ((quietSince && now - quietSince >= SETTLE_MS) || now - started >= MAX_WAIT_MS) setSettled(true);
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [settled]);
+  return settled;
+}
+
 export function CookieBanner() {
   const [consent, refreshConsent] = useStoredValue<Consent>(COOKIE_PREF_KEY, 'unset', parseConsent);
   const [showSettings, setShowSettings] = useState(false);
@@ -33,8 +58,13 @@ export function CookieBanner() {
   // visitor has already dismissed.
   const [forceOpen, setForceOpen] = useState(false);
 
+  // The page comes first: a first visit is asked only once the page has loaded (no grey loading placeholders
+  // left, a moment after), so the banner never sits over a page still being drawn. At most MAX_WAIT_MS, so a
+  // page that keeps loading still asks.
+  const pageReady = usePageSettled();
+
   // The server render shows no banner; it appears once the stored preference is read.
-  const showCookies = forceOpen || consent === 'unset';
+  const showCookies = forceOpen || (consent === 'unset' && pageReady);
 
   useEffect(() => {
     if (consent === 'all') initializeGoogleAnalytics();

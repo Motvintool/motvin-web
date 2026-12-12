@@ -60,7 +60,7 @@ function preload(shot: Shot): Promise<void> {
 /** The library's answer to a prompt: how many screens match, and a few of them from different apps. */
 async function findScreens(query: string): Promise<Answer> {
   // iOS only, the same default as the search page "See all" opens.
-  const results = await inspirationsApi.search(query, undefined, undefined, { limit: SEARCH_LIMIT }, { platform: 'ios' });
+  const results = await inspirationsApi.search(query, undefined, undefined, { limit: SEARCH_LIMIT }, { platform: 'ios', brief: '1' });
   // iOS screens only, so the answer is always a row of phone screens.
   const pool = results.screens.filter((screen) => screen.platform === 'ios');
   const picked: typeof results.screens = [];

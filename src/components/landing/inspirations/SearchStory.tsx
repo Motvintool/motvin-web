@@ -38,7 +38,7 @@ function useQueryShots(): Record<string, Shot[]> {
     let cancelled = false;
     QUERIES.forEach(({ q }) => {
       inspirationsApi
-        .search(q, undefined, undefined, { limit: 24 })
+        .search(q, undefined, undefined, { limit: 24 }, { brief: '1' })
         .then((res) => {
           if (cancelled) return;
           const phones = res.screens.filter((s) => s.platform === 'ios');

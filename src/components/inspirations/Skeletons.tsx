@@ -16,6 +16,35 @@ const TAXONOMY_SKELETON = [
   { title: 'UI Elements', widths: [96, 64, 88, 80, 108] },
   { title: 'Flows', widths: [120, 140, 96, 112, 88] },
 ];
+/** The same, on Explore's Sites: its own four columns' headings, as the loaded page titles them. */
+const SITES_TAXONOMY_SKELETON = [
+  { title: 'Categories', widths: [148, 112, 84, 104, 92] },
+  { title: 'Pages', widths: [72, 96, 80, 104, 76] },
+  { title: 'Sections', widths: [96, 64, 88, 80, 108] },
+  { title: 'Navigation', widths: [120, 140, 96, 112, 88] },
+];
+
+/** Explore's four columns while their words load: grey bars under the real headings (Sites: its own). */
+export function ExploreTaxonomySkeleton({ sites = false }: { sites?: boolean }) {
+  return (
+    <section className="ins-explore-taxonomy" aria-hidden="true">
+      {(sites ? SITES_TAXONOMY_SKELETON : TAXONOMY_SKELETON).map(({ title, widths }) => (
+        <div className="ins-explore-taxonomy-group" key={title}>
+          <h2 className="ins-explore-taxonomy-title">{title}</h2>
+          <ul className="ins-explore-taxonomy-list">
+            {widths.map((width, i) => (
+              <li key={i}>
+                <span className="ins-explore-taxonomy-link" style={{ pointerEvents: 'none' }}>
+                  <span className="ins-skel ins-skel--line" style={{ width }} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </section>
+  );
+}
 
 /**
  * Explore while its taxonomy loads: everything below the heading, which
@@ -23,38 +52,25 @@ const TAXONOMY_SKELETON = [
  * data arrives). Same boxes as the loaded page — columns, rows, toolbar and
  * the app grid (`web` for the Webs / Web Apps layout) — so nothing moves.
  */
-export function ExploreSkeleton({ web = false }: { web?: boolean }) {
+export function ExploreSkeleton({ web = false, sites = false }: { web?: boolean; sites?: boolean }) {
   return (
     <>
       {/* Grey bars, not sample names: real-looking labels here read as the
           library's data (stale categories) for the moment before it loads.
           Same rows as the loaded columns, so nothing shifts when it arrives. */}
-      <section className="ins-explore-taxonomy" aria-hidden="true">
-        {TAXONOMY_SKELETON.map(({ title, widths }) => (
-          <div className="ins-explore-taxonomy-group" key={title}>
-            <h2 className="ins-explore-taxonomy-title">{title}</h2>
-            <ul className="ins-explore-taxonomy-list">
-              {widths.map((width, i) => (
-                <li key={i}>
-                  <span className="ins-explore-taxonomy-link" style={{ pointerEvents: 'none' }}>
-                    <span className="ins-skel ins-skel--line" style={{ width }} />
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </section>
+      <ExploreTaxonomySkeleton sites={sites} />
       <div className="ins-ftoolbar-anchor ins-skeleton-toolbar" aria-hidden="true">
         <div className="ins-ftoolbar">
+          {/* The loaded toolbar's own pills, at their widths: Explore (on Webs with its Web Apps / Sites chip),
+              Categories, Curated; on the right the colour pill and Filters — so nothing moves when it loads. */}
           <div className="ins-skeleton-toolbar-group">
-            <span className="ins-skel ins-skel--pill ins-skel--pill-first" />
-            <span className="ins-skel ins-skel--pill ins-skel--pill-second" />
-            <span className="ins-skel ins-skel--pill ins-skel--pill-third" />
+            <span className="ins-skel ins-skel--pill" style={{ width: web ? (sites ? 204 : 241) : 113 }} />
+            <span className="ins-skel ins-skel--pill" style={{ width: 145 }} />
+            <span className="ins-skel ins-skel--pill" style={{ width: 122 }} />
           </div>
           <div className="ins-skeleton-toolbar-group ins-skeleton-toolbar-group--right">
-            <span className="ins-skel ins-skel--count" />
-            <span className="ins-skel ins-skel--pill ins-skel--sort" />
+            <span className="ins-skel ins-skel--pill" style={{ width: 71 }} />
+            <span className="ins-skel ins-skel--pill" style={{ width: 113 }} />
           </div>
         </div>
       </div>

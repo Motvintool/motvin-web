@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { LandingApp } from '@/components/landing/inspirations/useLandingLibrary';
 import { inspirationsApi } from '@/lib/inspirations/api';
+import { LIST_STEP } from '@/lib/inspirations/listing';
 import { FigmaMark } from './FigmaMark';
 
 /**
@@ -104,14 +105,14 @@ function useDemoFlows(apps: LandingApp[]): DemoFlow[] {
     let cancelled = false;
     void (async () => {
       const byId = new Map(apps.map((app) => [app.id, app]));
-      const all = await inspirationsApi.listFlows();
+      // One showcase batch of iOS flows (each with its screens), never every flow.
+      const { items } = await inspirationsApi.flowList({ platforms: ['ios'], limit: LIST_STEP.showcase });
       const seen = new Set<string>();
-      const picked = all.filter((flow) => {
-        const ok = flow.platform === 'ios' && !flow.parentId && flow.screenIds.length >= 3 && flow.screenIds.length <= 5 && byId.has(flow.appId) && !seen.has(flow.appId);
+      const full = items.filter(({ flow }) => {
+        const ok = flow.screenIds.length >= 3 && flow.screenIds.length <= 5 && byId.has(flow.appId) && !seen.has(flow.appId);
         if (ok) seen.add(flow.appId);
         return ok;
       }).slice(0, 4);
-      const full = await Promise.all(picked.map((flow) => inspirationsApi.getFlow(flow.id).catch(() => null)));
       if (cancelled) return;
       setFlows(
         full.flatMap((entry) => {

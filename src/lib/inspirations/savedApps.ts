@@ -49,3 +49,30 @@ export const inSection = (item: { type: string; id: string }, section: readonly 
   const of = itemPlatforms(item, appPlatforms);
   return of === 'any' || of.some((platform) => section.includes(platform));
 };
+
+/**
+ * The app ids a saved item may be of, so a page asks the server for just those apps (never the whole list):
+ * an app's own id, or, for a screen / flow id ("<app>-<platform>-…"), each prefix that ends before a platform word.
+ * The ones that are no app simply come back empty; itemPlatforms then picks the longest known one, as before.
+ */
+export function savedAppCandidates(items: readonly { type: string; id: string }[]): string[] {
+  const out = new Set<string>();
+  for (const item of items) {
+    if (item.type === 'icon') continue;
+    if (item.type === 'app' || item.type === 'storeShots') {
+      out.add(readSavedAppId(item.id).appId);
+      continue;
+    }
+    if (item.type === 'pattern' && !item.id.includes(':')) continue;
+    const head = item.id.split(':')[0];
+    for (const platform of PLATFORMS) {
+      let at = head.indexOf(`-${platform}-`);
+      while (at > 0) {
+        out.add(head.slice(0, at));
+        at = head.indexOf(`-${platform}-`, at + 1);
+      }
+      if (head.endsWith(`-${platform}`)) out.add(head.slice(0, -platform.length - 1));
+    }
+  }
+  return [...out];
+}

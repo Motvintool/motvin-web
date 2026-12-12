@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import { APP_FRESHNESS_LABEL, type AppFreshness } from '@/lib/inspirations/appFreshness';
 import type { App, Platform } from '@/lib/inspirations/types';
 import { FLOW_PARAM, appPrototypeFlowId } from './FlowPreview';
+import { SCREEN_PARAM } from './ScreenPreviewModal';
 
 /**
  * An app or web card's top-right corner: its Latest / Updated tag and, beside it, the play button — the whole
@@ -13,15 +14,36 @@ import { FLOW_PARAM, appPrototypeFlowId } from './FlowPreview';
  * card is on. Its "Prototype" tip is centred under the button and drawn over the page, since the card's edges
  * would cut it off.
  */
-export function CardCorner({ app, platform, freshness, playable }: { app: App; platform?: Platform; freshness: AppFreshness | null; playable: boolean }) {
+export function CardCorner({
+  app,
+  platform,
+  freshness,
+  playable,
+  previewScreenId,
+}: {
+  app: App;
+  platform?: Platform;
+  freshness: AppFreshness | null;
+  playable: boolean;
+  /** The screen the card shows: on a website card, play opens it in the page preview instead. */
+  previewScreenId?: string | null;
+}) {
   const router = useRouter();
   const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
+  // A website has no prototype (its pages aren't one journey): its play button opens the page on the card in the
+  // page preview, as clicking a site page does.
+  const sitePreview = platform === 'site' && Boolean(previewScreenId);
 
   const play = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     const sp = new URLSearchParams(window.location.search);
-    sp.set(FLOW_PARAM, appPrototypeFlowId(app.slug, app.platforms.length > 1 ? platform : undefined));
+    if (sitePreview && previewScreenId) {
+      sp.delete(FLOW_PARAM);
+      sp.set(SCREEN_PARAM, previewScreenId);
+    } else {
+      sp.set(FLOW_PARAM, appPrototypeFlowId(app.slug, app.platforms.length > 1 ? platform : undefined));
+    }
     router.push(`${window.location.pathname}?${sp.toString()}`, { scroll: false });
   };
   const showTip = (e: React.MouseEvent | React.FocusEvent) => {
@@ -40,7 +62,7 @@ export function CardCorner({ app, platform, freshness, playable }: { app: App; p
         <button
           type="button"
           className="ins-card-play"
-          aria-label={`Play ${app.name} as a prototype`}
+          aria-label={sitePreview ? `Preview ${app.name}'s page` : `Play ${app.name} as a prototype`}
           onClick={play}
           onMouseEnter={showTip}
           onFocus={showTip}
@@ -54,7 +76,7 @@ export function CardCorner({ app, platform, freshness, playable }: { app: App; p
       )}
       {tip && typeof document !== 'undefined' && createPortal(
         <span className="ins-flow-tip ins-card-play-tip is-floating" style={{ left: tip.x, top: tip.y }} aria-hidden="true">
-          Prototype
+          {sitePreview ? 'Preview' : 'Prototype'}
         </span>,
         document.body,
       )}

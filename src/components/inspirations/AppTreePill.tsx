@@ -1,5 +1,6 @@
 'use client';
 
+import { useNearEnd } from './usePagedList';
 import { useEffect, useRef, useState } from 'react';
 import type { App } from '@/lib/inspirations/types';
 import { MENU_ITEM_SELECTOR, MenuLayer, onMenuKeyDown, useDismiss } from './FilterToolbar';
@@ -12,7 +13,25 @@ import { CheckIcon, SearchIcon } from './Icons';
  * one platform. Nothing ticked means "All apps".
  */
 
-export function AppTreePill({ apps, selected, onApply }: { apps: App[]; selected: string[]; onApply: (appIds: string[]) => void }) {
+/**
+ * `onQuery` (with `hasMore`/`onLoadMore`): the apps come from the server a batch at a time while the menu is open —
+ * told when it opens or closes and what is typed in its search — instead of every app being handed in.
+ */
+export function AppTreePill({
+  apps,
+  selected,
+  onApply,
+  onQuery,
+  hasMore = false,
+  onLoadMore,
+}: {
+  apps: App[];
+  selected: string[];
+  onApply: (appIds: string[]) => void;
+  onQuery?: (query: string, open: boolean) => void;
+  hasMore?: boolean;
+  onLoadMore?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState<string[]>(selected);
@@ -24,6 +43,10 @@ export function AppTreePill({ apps, selected, onApply }: { apps: App[]; selected
   useEffect(() => {
     if (open) inputRef.current?.focus({ preventScroll: true });
   }, [open]);
+  useEffect(() => {
+    onQuery?.(query.trim(), open);
+  }, [query, open, onQuery]);
+  const listEnd = useNearEnd(onLoadMore ?? (() => undefined), hasMore && Boolean(onLoadMore));
 
   const q = query.trim().toLowerCase();
   const shown = apps
@@ -103,6 +126,7 @@ export function AppTreePill({ apps, selected, onApply }: { apps: App[]; selected
                     </li>
                   );
                 })}
+                {hasMore && <li ref={listEnd} aria-hidden />}
               </ul>
             )}
           </div>

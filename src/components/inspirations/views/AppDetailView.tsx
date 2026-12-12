@@ -4,19 +4,21 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { inspirationsApi } from '@/lib/inspirations/api';
+import { inspirationsApi, type AppOverview, type ScreensPage } from '@/lib/inspirations/api';
+import { EMPTY_FILTERS } from '@/lib/inspirations/filters';
+import { LIST_STEP } from '@/lib/inspirations/listing';
+import { allScreensOf } from '@/lib/inspirations/screensOf';
 import { screenItemId } from '@/lib/inspirations/savedItems';
-import { elementLabel, INDUSTRY_LABEL, PLATFORM_LABEL } from '@/lib/inspirations/taxonomy';
-import { isDesktopPlatform, PLATFORMS, type App, type ElementKind, type Flow, type Pattern, type Platform, type Screen } from '@/lib/inspirations/types';
+import { elementLabel, INDUSTRY_LABEL, pageTypeLabel, PLATFORM_LABEL, sectionTypeLabel } from '@/lib/inspirations/taxonomy';
+import { isDesktopPlatform, type App, type ElementKind, type Flow, type Platform, type Screen } from '@/lib/inspirations/types';
 import { appPlatform, storeAction } from '@/lib/inspirations/storeAction';
 import { savedAppId } from '@/lib/inspirations/savedApps';
-import { WEBS_PARAM, WEBS_PLATFORMS } from '@/lib/inspirations/filters';
 import { AppLogo } from '../AppLogo';
 import { MastheadLogo } from '../MastheadLogo';
 import { PlatformPeek } from '../PlatformPeek';
 import { appPrototypeFlowId, FLOW_PARAM, PLAY_PARAM } from '../FlowPreview';
 import { AppMenu } from '../AppMenu';
-import { COMPARE_PARAM, CompareScreens, defaultCompareType } from '../CompareScreens';
+import { COMPARE_PARAM, CompareScreens } from '../CompareScreens';
 import { AppPaletteMenu, useAppPalette } from '../AppPalette';
 import { AppRating } from '../AppRating';
 import { ReviewBadge } from '../admin/ReviewBadge';
@@ -41,12 +43,14 @@ import { ArrowLeftIcon, CheckIcon, ChevronDownIcon, CloseIcon, ExternalIcon, Sea
 
 
 import { ScreenGrid } from '../ScreenGrid';
-import { SITE_TABS, SITE_TYPE_PARAM, SiteGrid, siteTabContent, type SiteTab } from '../SitePages';
+import { SITE_TABS, SITE_TYPE_PARAM, SiteGrid, type SiteTab } from '../SitePages';
 import { ScreenGridSkeleton } from '../Skeletons';
 import { contentKey, useFitResults } from '../useFitResults';
 import { useAsync } from '../useAsync';
+import { usePagedList, type Batch } from '../usePagedList';
 import { KnownAppNames } from '../AppNames';
 import { SHEET_QUERY, useMediaQuery } from '../useSheet';
+import { pagedDef } from '@/lib/inspirations/lists';
 
 type AppTab = 'screens' | 'flows' | 'ui-elements' | 'patterns';
 
@@ -221,12 +225,10 @@ export function CheckboxFilterPill({
  */
 function FlowTreePill({
   flows,
-  screenById,
   selected,
   onApply,
 }: {
   flows: Flow[];
-  screenById: Map<string, Screen>;
   selected: string[];
   onApply: (flowIds: string[]) => void;
 }) {
@@ -249,14 +251,8 @@ function FlowTreePill({
     setPending(selected);
   }, [open, selected]);
 
-  const entries: FlowTreeEntry[] = useMemo(
-    () =>
-      flows.map((flow) => ({
-        flow,
-        screens: flow.screenIds.map((id) => screenById.get(id)).filter((s): s is Screen => Boolean(s)),
-      })),
-    [flows, screenById],
-  );
+  // The flows by name only: the menu lists and searches journeys, never their screens.
+  const entries: FlowTreeEntry[] = useMemo(() => flows.map((flow) => ({ flow, screens: [] })), [flows]);
   const tree = useMemo(() => buildTree(entries), [entries]);
   const q = query.trim().toLowerCase();
   const visible = q
@@ -408,80 +404,70 @@ function FlowTreePill({
 }
 
 /** A link to the same app on one of its platforms, for the masthead's Platform line. */
-type PlatformLink = { platform: Platform; href: string; current: boolean; preview: Screen[] };
+type PlatformLink = { platform: Platform; href: string; current: boolean; preview: Screen[]; counts?: string };
+
+/** What each grid batch brings beside its screens: the words found (a text search), each screen's pattern category. */
+type GridExtra = { highlights: Record<string, Array<{ left: number; top: number; width: number; height: number }>>; categories: Record<string, string> };
 
 /**
  * /inspirations/app/[slug] — one product, one platform at a time. An app on more than one
  * platform (Claude on iOS and as a web app) shows the one in `?platform=` — iOS first by
  * default — with only that platform's screens, flows and versions, and its Platform line
  * links to the others.
+ *
+ * The page holds the app's overview only (counts, versions, flows, previews — never its screens): every grid asks the
+ * server a batch at a time (usePagedList), so an app with ten thousand screens opens as fast as one with ten.
  */
-export function AppDetailView({ app, screens, flows, patterns }: { app: App; screens: Screen[]; flows: Flow[]; patterns: Pattern[] }) {
+export function AppDetailView({ overview }: { overview: AppOverview }) {
   const params = useSearchParams();
   const pathname = usePathname();
-  const present = PLATFORMS.filter((p) => screens.some((s) => s.platform === p));
+  const { app } = overview;
   // This app's name for its screenshots' alt text, there from the server's HTML on (AppNames).
   const known = useMemo(() => [{ id: app.id, name: app.name }], [app.id, app.name]);
-  if (present.length < 2) {
-    return (
-      <KnownAppNames apps={known}>
-        <AppDetailBody app={app} screens={screens} flows={flows} patterns={patterns} />
-      </KnownAppNames>
-    );
-  }
-
-  // `web` is the Webs section: the app's web app or site, whichever it has first.
-  const askedParam = params.get('platform');
-  const asked = askedParam === WEBS_PARAM ? present.find((p) => WEBS_PLATFORMS.includes(p)) ?? null : (askedParam as Platform | null);
-  const platform = asked && present.includes(asked) ? asked : present[0];
-  const onPlatform = screens.filter((s) => s.platform === platform);
-  const onPlatformIds = new Set(onPlatform.map((s) => s.id));
-  const platformFlows = flows.filter((f) => f.platform === platform);
-  // This platform's versions only, the newest of them "Latest".
-  const versions = (app.versions ?? []).filter((v) => onPlatform.some((s) => s.version === v.id));
-  const newest = versions.reduce<typeof versions[number] | null>((best, v) => (!best || v.capturedAt > best.capturedAt ? v : best), null);
-  const scoped: App = {
-    ...app,
-    platforms: [platform],
-    versions: versions.map((v) => ({ ...v, isLatest: v.id === newest?.id })),
-    currentVersion: newest?.id ?? null,
-    screenCount: onPlatform.length,
-    flowCount: platformFlows.length,
-    cardScreens: (app.cardScreens ?? []).filter((id) => onPlatformIds.has(id)),
-  };
+  const present = overview.platforms.map((p) => p.platform);
   // Switching keeps the tab, nothing else: a screen or flow open on one platform is not on the other.
-  const links: PlatformLink[] = present.map((p) => {
-    const sp = new URLSearchParams();
-    const tab = params.get('tab');
-    if (tab) sp.set('tab', tab);
-    if (p !== present[0]) sp.set('platform', p);
-    const query = sp.toString();
-    // Its hover preview: that platform's card pictures, else its first screens.
-    const theirs = screens.filter((s) => s.platform === p);
-    const picked = (app.cardScreens ?? []).map((id) => theirs.find((s) => s.id === id)).filter((s): s is Screen => Boolean(s));
-    return { platform: p, current: p === platform, href: query ? `${pathname}?${query}` : pathname, preview: (picked.length ? picked : theirs).slice(0, 4) };
-  });
+  const links: PlatformLink[] | undefined =
+    present.length < 2
+      ? undefined
+      : overview.platforms.map((p) => {
+          const sp = new URLSearchParams();
+          const tab = params.get('tab');
+          if (tab) sp.set('tab', tab);
+          if (p.platform !== present[0]) sp.set('platform', p.platform);
+          const query = sp.toString();
+          const href = query ? `${pathname}?${query}` : pathname;
+          // A site is whole pages and their sections: it counts both ("5 pages · 52 sections"), as a site is
+          // counted everywhere else — not "screens".
+          const many = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
+          const counts =
+            p.platform === 'site' ? [p.pages > 0 && many(p.pages, 'page'), p.sections > 0 && many(p.sections, 'section')].filter(Boolean).join(' · ') : undefined;
+          return { platform: p.platform, current: p.platform === overview.platform, href, preview: p.preview, counts };
+        });
   return (
     <KnownAppNames apps={known}>
-      <AppDetailBody key={platform} app={scoped} screens={onPlatform} flows={platformFlows} patterns={patterns} platformLinks={links} />
+      <AppDetailBody key={overview.platform} initial={overview} platformLinks={links} />
     </KnownAppNames>
   );
 }
 
 function AppDetailBody({
-  app,
-  screens,
-  flows,
-  patterns,
+  initial,
   platformLinks,
 }: {
-  app: App;
-  screens: Screen[];
-  flows: Flow[];
-  patterns: Pattern[];
+  /** The overview the page arrived with (its newest version); another version's is asked for when picked. */
+  initial: AppOverview;
   /** The app's platforms as links, when it has more than one; the current one first in weight. */
   platformLinks?: PlatformLink[];
 }) {
+  // The version pill narrows every tab to one dated capture at a time — the same screens/flows the rest of the
+  // page's filters (element, pattern, flow, text) then narrow further, so switching versions never resets them.
+  const [version, setVersion] = useState<string>(initial.version);
+  const { data: fetchedOverview } = useAsync(
+    () => (version === initial.version ? Promise.resolve(initial) : inspirationsApi.appOverview(initial.app.slug, initial.platform, version)),
+    `app-overview:${initial.app.slug}:${initial.platform}:${version}`,
+  );
+  const overview = fetchedOverview ?? initial;
+  const app = overview.app;
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -489,7 +475,6 @@ function AppDetailBody({
   const [floatOpen, setFloatOpen] = useState(false);
   const removeWithUndo = useRemoveWithUndo();
   const [elementFilter, setElementFilter] = useState<ElementKind[]>([]);
-  const [version, setVersion] = useState<string>(app.currentVersion ?? '');
   const [patternFilter, setPatternFilter] = useState<string[]>([]);
   const [flowFilter, setFlowFilter] = useState<string[]>([]);
   const [textSearchOpen, setTextSearchOpen] = useState(false);
@@ -529,13 +514,8 @@ function AppDetailBody({
   );
 
   const textActive = debouncedTextQuery.trim().length > 0;
-  const { data: textSearchData } = useAsync(
-    () => (textActive ? inspirationsApi.search(debouncedTextQuery, 'text', app.id) : Promise.resolve(null)),
-    `app-text-search:${app.id}:${debouncedTextQuery}`,
-  );
-  const textLoading = textActive && textSearchData === null;
-  const textMatchedIds = textActive && textSearchData ? new Set(textSearchData.screens.map((s) => s.id)) : null;
-  const textHighlights = textActive ? textSearchData?.textHighlights : undefined;
+  // Words in the screenshots: asked of the server with each grid (this app, this platform, this version).
+  const textWords = textActive ? debouncedTextQuery.trim() : '';
 
   // The bookmark springs the moment the app becomes saved — and only then: the previous value is kept in state
   // and compared during render, so arriving on an already-saved app plays nothing.
@@ -601,25 +581,26 @@ function AppDetailBody({
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }, [params, pathname, router]);
   const hasLogo = Boolean(inspirationsApi.mediaUrl(app.logo));
-  const dl = useDownloadAllScreens(app, screens);
-  const screenIds = new Set(screens.map((s) => s.id));
-  const screenById = new Map(screens.map((s) => [s.id, s]));
+  const platform = overview.platform;
+  // "Download all screens" fetches them only when asked (a page never holds them all).
+  const dl = useDownloadAllScreens(app, () => allScreensOf(app.id, platform), `${app.slug}-screens`, overview.counts.downloadable);
   const appsMap = new Map([[app.id, app]]);
 
-  // The version pill narrows every tab to one dated capture at a time — the
-  // same screens/flows the rest of the page's filters (element, pattern,
-  // flow, text) then narrow further, so switching versions never has to
-  // reset those other picks.
-  const versionScreens = version ? screens.filter((s) => s.version === version) : screens;
-  const site = siteMode ? siteTabContent(versionScreens, siteTab) : null;
-  const siteShown = site ? site.list.filter((s) => !siteTypes.length || siteTypes.includes((siteTab === 'sections' ? s.site?.sectionType : s.site?.pageType) ?? '')) : [];
-  const sitePages = siteMode ? siteTabContent(versionScreens, 'full-page').list.length : 0;
-  const siteSections = siteMode ? siteTabContent(versionScreens, 'sections').list.length : 0;
-  const versionFlows = version ? flows.filter((f) => !f.version || f.version === version) : flows;
+  // Every number comes with the overview (counted on the server for this platform and version).
+  const sitePages = overview.counts.pages;
+  const siteSections = overview.counts.sections;
+  const siteTypeOptions = (siteTab === 'sections' ? overview.sectionTypes : overview.pageTypes).map((t) => ({
+    value: t.value,
+    label: siteTab === 'sections' ? sectionTypeLabel(t.value) : pageTypeLabel(t.value),
+    count: t.count,
+  }));
+  const versionFlows = overview.flows;
+  // The flows counted (tab, palette, header): journeys only, as the strips below show them (journeys.ts).
+  const journeyCount = overview.counts.journeys;
   // The prototype on the Screens grid's first card (its "Prototype" badge):
   // every screen of the app, played in the flow player from the first.
   const prototypeHref = (() => {
-    if (versionScreens.length < 2) return null;
+    if (overview.counts.screens < 2) return null;
     const sp = new URLSearchParams(params.toString());
     sp.delete('screen');
     sp.delete('step');
@@ -630,66 +611,73 @@ function AppDetailBody({
     return `${pathname}?${sp.toString()}`;
   })();
 
-  const elementCounts = new Map<ElementKind, number>();
-  versionScreens.forEach((s) => s.elements.forEach((e) => elementCounts.set(e, (elementCounts.get(e) ?? 0) + 1)));
-  // The tab defaults to every screen; picking a category from the menu just
-  // narrows this same set rather than swapping in a separate grouped view.
-  const uiElementScreens =
-    elementFilter.length > 0 ? versionScreens.filter((s) => s.elements.some((e) => elementFilter.includes(e))) : versionScreens;
-  // While textActive, an in-flight OCR pass (textMatchedIds still null) shows
-  // nothing rather than the unfiltered set — matching a screen that hasn't
-  // been checked yet would be worse than a moment of empty grid.
-  const textFilter = (list: Screen[]) => (textActive ? list.filter((s) => textMatchedIds?.has(s.id) ?? false) : list);
-  // Mirrors the UI Elements pill's own narrowing, but by flow membership
-  // instead of element kind.
-  const selectedFlowScreenIds =
-    flowFilter.length > 0
-      ? new Set(versionFlows.filter((f) => flowFilter.includes(f.id)).flatMap((f) => f.screenIds))
-      : null;
-  const flowFilteredScreens = selectedFlowScreenIds ? versionScreens.filter((s) => selectedFlowScreenIds.has(s.id)) : versionScreens;
-  const sortedScreens = textFilter(flowFilteredScreens);
-  const sortedUiElementScreens = textFilter(uiElementScreens);
+  const elementCounts = new Map<ElementKind, number>(overview.elements.map((e) => [e.value as ElementKind, e.count]));
+  // Per category, the distinct screens its patterns point back to — the pill's own counts, in screens.
+  const patternCounts = new Map(overview.patternCategories.map((c) => [c.value, c.count]));
 
-  // Per category, the distinct screens its patterns point back to — the
-  // pill's own counts, same "screens" unit the UI Elements pill uses rather
-  // than a count of patterns.
-  const versionScreenIds = new Set(versionScreens.map((s) => s.id));
-  const patternCategoryScreenIds = new Map<string, Set<string>>();
-  patterns.forEach((p) => {
-    const set = patternCategoryScreenIds.get(p.category) ?? new Set<string>();
-    p.screenIds.forEach((id) => {
-      if (versionScreenIds.has(id)) set.add(id);
-    });
-    patternCategoryScreenIds.set(p.category, set);
+  // Each tab's grid: a batch at a time from the server, the page's filters asked there too (usePagedList). Only the
+  // tab on show asks; switching back finds its batches still there.
+  const onPlatform = { ...EMPTY_FILTERS, platforms: [platform] };
+  const versionPart = version || undefined;
+  const asBatch = (page: ScreensPage): Batch<Screen, GridExtra> => ({
+    items: page.items,
+    total: page.total,
+    nextOffset: page.nextOffset,
+    extra: { highlights: page.textHighlights ?? {}, categories: page.patternCategories ?? {} },
   });
-  const patternCounts = new Map(Array.from(patternCategoryScreenIds, ([category, ids]) => [category, ids.size]));
+  const gridOpts = {
+    step: LIST_STEP.screens,
+    mergeExtra: (a: GridExtra | undefined, b: GridExtra | undefined): GridExtra => ({
+      highlights: { ...a?.highlights, ...b?.highlights },
+      categories: { ...a?.categories, ...b?.categories },
+    }),
+  };
+  const screensGrid = usePagedList<Screen, GridExtra>(pagedDef(
+    !siteMode && tab === 'screens' ? `screens|${app.id}|${platform}|${version}|${flowFilter.join(',')}|${textWords}` : null,
+    (offset, limit) => inspirationsApi.listScreens(onPlatform, offset, 'stored', { limit, app: app.id, version: versionPart, flow: flowFilter, text: textWords || undefined }).then(asBatch),
+    gridOpts));
+  const elementsGrid = usePagedList<Screen, GridExtra>(pagedDef(
+    !siteMode && tab === 'ui-elements' ? `elements|${app.id}|${platform}|${version}|${elementFilter.join(',')}|${textWords}` : null,
+    (offset, limit) =>
+      inspirationsApi
+        // Every screen with an element recorded (as the UI Elements page lists them), or those of the picked ones.
+        .listScreens(onPlatform, offset, 'stored', { limit, app: app.id, version: versionPart, element: elementFilter.length ? elementFilter.join(',') : 'any', text: textWords || undefined })
+        .then(asBatch),
+    gridOpts));
+  const patternsGrid = usePagedList<Screen, GridExtra>(pagedDef(
+    !siteMode && tab === 'patterns' ? `patterns|${app.id}|${platform}|${version}|${patternFilter.join(',')}|${textWords}` : null,
+    (offset, limit) =>
+      inspirationsApi
+        .listScreens(onPlatform, offset, 'stored', {
+          limit,
+          app: app.id,
+          version: versionPart,
+          pattern: patternFilter.length ? undefined : ['any'],
+          patternCategory: patternFilter.length ? patternFilter : undefined,
+          text: textWords || undefined,
+        })
+        .then(asBatch),
+    gridOpts));
+  const siteGrid = usePagedList<Screen>(pagedDef(
+    siteMode ? `site|${app.id}|${siteTab}|${version}|${siteTypes.join(',')}` : null,
+    (offset, limit) =>
+      inspirationsApi
+        .siteList({ kind: siteTab === 'sections' ? 'section' : 'page', app: app.id, version: versionPart, type: siteTypes, sort: 'stored', offset, limit })
+        .then((page) => ({ items: page.items, total: page.total, nextOffset: page.nextOffset })),
+    { step: LIST_STEP.screens }));
 
-  // The tab defaults to every screen shown in any pattern; picking a category
-  // narrows this same flat set rather than swapping in a grouped-by-pattern
-  // view, matching what the UI Elements tab does with element kinds.
-  const categoryFilteredPatterns =
-    patternFilter.length > 0 ? patterns.filter((p) => patternFilter.includes(p.category)) : patterns;
-  const patternScreenIds = new Set(categoryFilteredPatterns.flatMap((p) => p.screenIds));
-  const patternScreens = versionScreens.filter((s) => patternScreenIds.has(s.id));
-  const sortedPatternScreens = textFilter(patternScreens);
-  // A selection here saves as patterns, under the category it was found in
-  // (a picked one first); on UI Elements, as the element picked, else the
-  // screen's first.
-  const savePattern = (s: Screen) => ({
-    type: 'pattern' as const,
-    id: screenItemId(s.id, categoryFilteredPatterns.find((p) => p.screenIds.includes(s.id))?.category ?? ''),
-  });
+  // A selection here saves as patterns, under the category it was found in (the server says which); on UI
+  // Elements, as the element picked, else the screen's first.
+  const savePattern = (s: Screen) => ({ type: 'pattern' as const, id: screenItemId(s.id, patternsGrid.extra?.categories[s.id] ?? '') });
   const saveElement = (s: Screen) => ({
     type: 'component' as const,
     id: screenItemId(s.id, s.elements.find((e) => elementFilter.includes(e)) ?? s.elements[0] ?? ''),
   });
-  const versionPatternCount = patterns.filter((p) => p.screenIds.some((id) => versionScreenIds.has(id))).length;
 
-  // The app's colours (from the shown version's screens), behind the
-  // Palette button next to Save.
-  const palette = useAppPalette(app, versionScreens, version);
+  // The app's colours (from an even sample of the shown version's screens), behind the Palette button next to Save.
+  const palette = useAppPalette(app, overview.paletteSample, version);
   // "Compare screens" opens on login if this version has any, else its most common type.
-  const compareType = defaultCompareType(versionScreens);
+  const compareType = overview.types.some((t) => t.value === 'login') ? 'login' : overview.types[0]?.value ?? null;
 
   // Docks into the header on scroll, same as the browse pages' own filter
   // toolbar (ToolbarRow) — reuses its scroll-tracking/portal hook so both
@@ -760,13 +748,13 @@ function AppDetailBody({
         {TABS.map((t) => {
           const count =
             t.id === 'screens'
-              ? versionScreens.length
+              ? overview.counts.screens
               : t.id === 'flows'
-                ? versionFlows.length
+                ? journeyCount
                 : t.id === 'patterns'
-                  ? versionPatternCount
+                  ? overview.counts.patternScreens
                   : t.id === 'ui-elements'
-                    ? elementCounts.size
+                    ? overview.counts.elementScreens
                     : undefined;
           return (
             <button
@@ -789,12 +777,12 @@ function AppDetailBody({
           same tree (buildTree/prune, .ins-flowtree markup) the Flows tab's
           own "ins-flows-nav" sidebar uses, reused inside a popover. */}
       {/* A website's tabs narrow by type from one pill, the way a Web App's Screens tab narrows by flow. */}
-      {siteMode && site && site.types.length > 0 && (
+      {siteMode && siteTypeOptions.length > 0 && (
         <>
           <span className="ins-ftoolbar-divider" aria-hidden="true" />
           <CheckboxFilterPill
             label={siteTab === 'sections' ? 'Sections' : 'Pages'}
-            options={site.types.map((t) => ({ value: t.type, label: t.label, count: t.count }))}
+            options={siteTypeOptions}
             selected={siteTypes}
             onToggle={(v) => setSiteView(siteTab, siteTypes.includes(v) ? siteTypes.filter((x) => x !== v) : [...siteTypes, v])}
             onClear={() => setSiteView(siteTab, [])}
@@ -805,7 +793,7 @@ function AppDetailBody({
       {!siteMode && tab === 'screens' && versionFlows.length > 0 && (
         <>
           <span className="ins-ftoolbar-divider" aria-hidden="true" />
-          <FlowTreePill flows={versionFlows} screenById={screenById} selected={flowFilter} onApply={setFlowFilter} />
+          <FlowTreePill flows={versionFlows} selected={flowFilter} onApply={setFlowFilter} />
         </>
       )}
 
@@ -837,7 +825,9 @@ function AppDetailBody({
           <span className="ins-ftoolbar-divider" aria-hidden="true" />
           <CheckboxFilterPill
             label="Patterns"
+            // Only categories with screens here (or one picked): an option that shows nothing is never offered.
             options={Array.from(patternCounts.entries())
+              .filter(([category, count]) => count > 0 || patternFilter.includes(category))
               .sort((a, b) => b[1] - a[1])
               .map(([category, count]) => ({ value: category, label: category, count }))}
             selected={patternFilter}
@@ -960,7 +950,7 @@ function AppDetailBody({
                       {link.current ? (
                         <span className="ins-fact-platform is-current" aria-current="page">{PLATFORM_LABEL[link.platform] ?? link.platform}</span>
                       ) : (
-                        <PlatformPeek app={app} platform={link.platform} label={PLATFORM_LABEL[link.platform] ?? link.platform} href={link.href} screens={link.preview}>
+                        <PlatformPeek app={app} platform={link.platform} label={PLATFORM_LABEL[link.platform] ?? link.platform} href={link.href} screens={link.preview} counts={link.counts}>
                           {PLATFORM_LABEL[link.platform] ?? link.platform}
                         </PlatformPeek>
                       )}
@@ -1008,9 +998,9 @@ function AppDetailBody({
           <AppPaletteMenu
             app={app}
             colors={palette}
-            screens={versionScreens}
-            flowCount={versionFlows.length}
-            patternCount={versionPatternCount}
+            screenCount={siteMode ? sitePages : overview.counts.screens}
+            flowCount={journeyCount}
+            patternCount={overview.counts.patterns}
           />
           <AppMenu
             busy={dl.busy}
@@ -1027,7 +1017,7 @@ function AppDetailBody({
       </header>
 
       {/* A website has no Compare: its pages are not screens. */}
-      {!siteMode && <CompareScreens app={app} screens={versionScreens} />}
+      {!siteMode && <CompareScreens app={app} types={overview.types} version={version} />}
 
       <StoreStrip
         name={app.name}
@@ -1048,40 +1038,54 @@ function AppDetailBody({
         {(docked || leaving) && headerContent && createPortal(renderTabbarRow(true), headerContent)}
       </div>
 
-      {siteMode && site && (
+      {siteMode && (
         <section className="ins-tabpanel ins-shot-panel ins-site-panel">
+          {!siteGrid.ready ? (
+            <ScreenGridSkeleton count={8} web meta={false} />
+          ) : (
           <SiteGrid
-            screens={siteShown}
+            // A batch at a time from the server (usePagedList), as every list.
+            screens={siteGrid.items}
+            onLoadMore={siteGrid.loadMore}
+            hasMore={siteGrid.hasMore}
+            loading={siteGrid.loading}
+            total={siteGrid.total ?? undefined}
             app={app}
             tab={siteTab}
             empty={<EmptyState title={siteTab === 'sections' ? 'No sections stored for this site yet' : 'No pages stored for this site yet'} />}
           />
+          )}
         </section>
       )}
 
       {!siteMode && tab === 'screens' && (
         <section className="ins-tabpanel ins-shot-panel">
-          {textLoading ? (
-            <ScreenGridSkeleton count={versionScreens.length || 8} meta={false} />
+          {!screensGrid.ready ? (
+            <ScreenGridSkeleton count={Math.min(overview.counts.screens, LIST_STEP.screens) || 8} meta={false} />
           ) : (
             <ScreenGrid
-              screens={sortedScreens}
+              screens={screensGrid.items}
+              onLoadMore={screensGrid.loadMore}
+              hasMore={screensGrid.hasMore}
+              loading={screensGrid.loading}
+              total={screensGrid.total ?? undefined}
               apps={appsMap}
               webGrid={app.platforms.some(isDesktopPlatform)}
               showApp={false}
               showMeta={false}
               selectable
-              textHighlights={textHighlights}
+              textHighlights={textActive ? screensGrid.extra?.highlights : undefined}
               prototype={
-                // Not over a narrowed grid: it plays every screen, so it would be the one card off the filter.
-                prototypeHref && sortedScreens[0] && !textActive && !selectedFlowScreenIds
-                  ? { screenId: sortedScreens[0].id, href: prototypeHref, label: `Prototype: play all of ${app.name}'s screens`, screens: versionScreens }
+                // Not over a narrowed grid: it plays every screen, so it would be the one card off the filter. Its
+                // reel steps through the screens brought so far.
+                prototypeHref && screensGrid.items[0] && !textActive && !flowFilter.length
+                  ? { screenId: screensGrid.items[0].id, href: prototypeHref, label: `Prototype: play all of ${app.name}'s screens`, screens: screensGrid.items }
                   : undefined
               }
               storeShots={
                 // Beside the prototype, under the same rule: it belongs to the whole app, not to a filtered grid.
-                storeShots && !textActive && !selectedFlowScreenIds
-                  ? { set: storeShots, app, platform: appPlatform(app), downloadable: versionScreens.some((s) => s.downloadable) }
+                storeShots && !textActive && !flowFilter.length
+                  ? { set: storeShots, app, platform: appPlatform(app), downloadable: overview.counts.downloadable > 0 }
                   : undefined
               }
               empty={
@@ -1097,17 +1101,15 @@ function AppDetailBody({
 
       {!siteMode && tab === 'flows' && (
         <section className="ins-tabpanel">
-          {versionFlows.length === 0 ? (
+          {journeyCount === 0 ? (
             <EmptyState title="No flows stored for this app yet" />
           ) : (
             // Inside one product the categories are what you navigate by, so
             // this view groups them in a list rather than listing them flat as
             // the all-flows page does.
+            // Each strip brings its own flow's screens as it comes into the list (FlowsBrowser, 4 at a time).
             <FlowsBrowser
-              entries={versionFlows.map((f) => ({
-                flow: f,
-                screens: f.screenIds.map((id) => screenById.get(id)).filter((s): s is Screen => Boolean(s)),
-              }))}
+              entries={versionFlows.map((f) => ({ flow: f, screens: [] }))}
               apps={new Map([[app.id, app]])}
             />
           )}
@@ -1118,20 +1120,23 @@ function AppDetailBody({
         <section className="ins-tabpanel ins-shot-panel">
           {elementCounts.size === 0 ? (
             <EmptyState title="No components recorded for this app's screens yet" />
-          ) : textLoading ? (
-            <ScreenGridSkeleton count={uiElementScreens.length || 8} meta={false} />
+          ) : !elementsGrid.ready ? (
+            <ScreenGridSkeleton count={Math.min(overview.counts.elementScreens, LIST_STEP.screens) || 8} meta={false} />
           ) : (
-            // Defaults to every screen; the UI Elements pill above narrows
-            // this same grid rather than swapping in a separate grouped list.
+            // Defaults to every screen with an element; the UI Elements pill above narrows this same grid.
             <ScreenGrid
-              screens={sortedUiElementScreens}
+              screens={elementsGrid.items}
+              onLoadMore={elementsGrid.loadMore}
+              hasMore={elementsGrid.hasMore}
+              loading={elementsGrid.loading}
+              total={elementsGrid.total ?? undefined}
               apps={appsMap}
               webGrid={app.platforms.some(isDesktopPlatform)}
               showApp={false}
               showMeta={false}
               selectable
               saveItem={saveElement}
-              textHighlights={textHighlights}
+              textHighlights={textActive ? elementsGrid.extra?.highlights : undefined}
               empty={
                 <EmptyState play="inline" title={textActive ? 'No screens found' : 'No screens matched this element'} />
               }
@@ -1142,22 +1147,25 @@ function AppDetailBody({
 
       {!siteMode && tab === 'patterns' && (
         <section className="ins-tabpanel ins-shot-panel">
-          {versionPatternCount === 0 ? (
+          {overview.counts.patternScreens === 0 ? (
             <EmptyState title="No patterns matched this app's screens yet" />
-          ) : textLoading ? (
-            <ScreenGridSkeleton count={patternScreens.length || 6} meta={false} />
+          ) : !patternsGrid.ready ? (
+            <ScreenGridSkeleton count={Math.min(overview.counts.patternScreens, LIST_STEP.screens) || 6} meta={false} />
           ) : (
-            // Defaults to every screen shown in a pattern; the Patterns pill
-            // above narrows this same grid rather than grouping by pattern.
+            // Defaults to every screen shown in a pattern; the Patterns pill above narrows this same grid.
             <ScreenGrid
-              screens={sortedPatternScreens}
+              screens={patternsGrid.items}
+              onLoadMore={patternsGrid.loadMore}
+              hasMore={patternsGrid.hasMore}
+              loading={patternsGrid.loading}
+              total={patternsGrid.total ?? undefined}
               apps={appsMap}
               webGrid={app.platforms.some(isDesktopPlatform)}
               showApp={false}
               showMeta={false}
               selectable
               saveItem={savePattern}
-              textHighlights={textHighlights}
+              textHighlights={textActive ? patternsGrid.extra?.highlights : undefined}
               empty={
                 <EmptyState play="inline" title={textActive ? 'No screens found' : 'No screens matched this category'} />
               }

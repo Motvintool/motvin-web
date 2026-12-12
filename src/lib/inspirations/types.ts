@@ -144,6 +144,9 @@ export type App = {
   tagline: string | null;
   /** API URL of the stored mark, or null when none has been added. */
   logo: string | null;
+  /** The logo's colour ("rgb(r, g, b)", null for a colourless mark) and its hue, from the server (logo-colour.ts). */
+  tint?: string | null;
+  hue?: string;
   screenCount: number;
   flowCount: number;
   /** Screens and flows per platform it is on: an app on several is counted by the section it is seen in. */
@@ -211,6 +214,11 @@ export type Screen = {
   width: number;
   height: number;
   bytes: number;
+  /**
+   * A website page taller than WebP holds (16,383 px): its pictures top to bottom, the first being `url`. `height`
+   * is all of theirs. Absent for every other screen.
+   */
+  parts?: Array<{ file: string; url: string; width: number; height: number }>;
   platform: Platform;
   screenType: ScreenType;
   /** Every type the screen is, the main one (screenType) first — up to five. Absent from older manifests. */
@@ -261,6 +269,10 @@ export type ScreenSite = {
   heading?: string | null;
   /** The page's own name, typed when no page type fitted ("Integrations Hub"); a section carries its page's. */
   customName?: string | null;
+  /** A page only: the page whose top bar (and its menus) it shows, when the library keeps that bar there. */
+  navFrom?: string | null;
+  /** A page only: the page whose footer it shows, when the library keeps that footer there. */
+  footerFrom?: string | null;
 };
 
 /** The suggested categories. Free text is allowed, so this is not a closed set. */
@@ -289,6 +301,8 @@ export type Flow = {
    * this.
    */
   parentId?: string | null;
+  /** A section title (one screen, other flows under it): a heading in the app's flow map, never a flow (journeys.ts). */
+  heading?: boolean;
   /**
    * The recorded move that led to each step from the one before — what was
    * tapped or typed, a tab switch, a scroll, a back, a dismissed sheet, a
@@ -380,7 +394,9 @@ export type SavedItem = CollectionItem & { viewedAt?: string };
 
 export type ContentKind = 'apps' | 'screens' | 'ui-elements' | 'flows' | 'patterns';
 
-export type LibraryCounts = Record<ContentKind, number>;
+/** `pattern-screens`: the screens the patterns were found on, each once — what the Patterns page lists. `site-pages`,
+ * `site-sections`: the Sites lists' totals (each site's newest capture), in Webs. */
+export type LibraryCounts = Record<ContentKind, number> & { 'pattern-screens'?: number; 'site-pages'?: number; 'site-sections'?: number; 'apps-webapp'?: number; 'apps-site'?: number; 'shots-ios'?: number; 'shots-webapp'?: number };
 
 /** Counts plus the taxonomy actually present in the store. */
 export type LibraryMeta = {

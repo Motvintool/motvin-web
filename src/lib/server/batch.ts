@@ -6,7 +6,10 @@ import { activeJob, dismissJob, getJob, killTree, resumeJob, startJob, stopJob }
 import { clearReviewFolder, inspirationsDataDir, reviewFolder, reviewState } from '@/lib/server/reviews';
 import { tagUntaggedFlows } from '@/lib/server/flowKinds';
 import { fillScreenGaps } from '@/lib/server/screenGaps';
-import { importSiteCapture, isSiteCapture } from '@/lib/server/siteImport';
+import { readSiteText } from '@/lib/server/siteText';
+import { checkSiteResult } from '@/lib/server/siteResultCheck';
+import { clearInspection, readInspection, undoInspection, type InspectionFix } from '@/lib/server/siteInspection';
+import { buildSiteReviewPack, importSiteCapture, isSiteCapture } from '@/lib/server/siteImport';
 
 /**
  * Adding many apps at once, with nobody watching.
@@ -51,6 +54,8 @@ export type BatchStage =
   | 'choose' // waiting for the admin's clean-up choice in the Motvin agent
   | 'review-queued'
   | 'reviewing'
+  | 'checking' // a site's result checked against what its review kept (siteResultCheck)
+  | 'inspecting' // Claude looks the site over freely, as a person would, and fixes what is wrong (inspect-site.mjs)
   | 'review-ready' // manual review: the "Ask agent to review" button
   | 'done'
   | 'skipped'
@@ -90,6 +95,20 @@ export type BatchItem = {
   workMs?: number;
   /** When workMs was last brought up to date while the app was working. */
   countedAt?: number | null;
+  /** An app already in the library, reviewed again (the AI review button): no upload, straight to the review. */
+  again?: boolean;
+  /** A site's result checks so far: one that finds problems sends it back to the review once, then to the admin. */
+  resultTries?: number;
+  /** Set once a site's result has been checked and found right (or left for the admin). */
+  resultChecked?: boolean;
+  /** What the result check found wrong, for the review that fixes it and for the admin. */
+  resultProblems?: string[];
+  /** Where Claude thought a rule did not fit this site: shown in Agent Upload, never acted on by itself. */
+  doubts?: { about: string; doubt: string }[];
+  /** The site inspector's work: what it fixed (each with its reason) and noted. Undo puts the site back. */
+  inspection?: { fixes: InspectionFix[]; notes: string[]; undone?: boolean; skipped?: string };
+  /** Set once the inspector has looked at the site (or was left out). */
+  inspected?: boolean;
 };
 
 export type Batch = {
@@ -259,6 +278,88 @@ export function createBatch(input: { createdBy: string; settings: BatchSettings;
   return batch;
 }
 
+/**
+ * The AI review button: apps already in the library reviewed again, as one batch that starts at their reviews
+ * (no upload). Each app's newest version on that platform is reviewed; its "reviewed" marks are cleared so the
+ * review runs rather than counting as done. Settings follow the last batch on that platform (reviewer, notices,
+ * how many at once). An app already uploading or reviewing is left out and named in `skipped`.
+ */
+export async function createReviewBatch(input: { createdBy: string; platform: 'ios' | 'webapp' | 'site'; apps: Array<{ appId: string; title: string }> }): Promise<{ batch: Batch | null; skipped: string[] }> {
+  load();
+  const { platform } = input;
+  const label = platform === 'site' ? 'Sites' : platform === 'webapp' ? 'Web Apps' : 'iOS';
+  const now = new Date().toISOString();
+  const skipped: string[] = [];
+  const items: BatchItem[] = [];
+  for (const { appId, title } of input.apps) {
+    const versionsDir = join(inspirationsDataDir(), 'screens', platform, appId, 'versions');
+    const version = existsSync(versionsDir) ? readdirSync(versionsDir).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().pop() : undefined;
+    if (!version) { skipped.push(`${title} (nothing on ${label} yet)`); continue; }
+    const busy = runner.batches.some((b) => b.settings.platform === platform && b.items.some((it) => it.appId === appId && ACTIVE.includes(it.stage)));
+    if (busy) { skipped.push(`${title} (already uploading or reviewing)`); continue; }
+    // A website's review package is built here from the library; an app's is built by the review itself (step 1).
+    if (platform === 'site') await buildSiteReviewPack(appId, version);
+    rmSync(join(reviewFolder(appId, platform, version), 'reviewed.json'), { force: true });
+    const marksFile = join(inspirationsDataDir(), 'reviewed.json');
+    try {
+      const marks = JSON.parse(readFileSync(marksFile, 'utf-8')) as Record<string, unknown>;
+      if (marks[`${appId}-${platform}-${version}`]) {
+        delete marks[`${appId}-${platform}-${version}`];
+        writeFileSync(marksFile, `${JSON.stringify(marks, null, 2)}\n`);
+      }
+    } catch {
+      // No list yet.
+    }
+    items.push({
+      id: `${items.length + 1}`,
+      title,
+      video: '',
+      ownsVideo: false,
+      appId,
+      detectIndustry: false,
+      stage: 'review-queued',
+      note: 'AI review: waiting for its turn',
+      jobId: null,
+      version,
+      uploadTries: 0,
+      reviewTries: 0,
+      waitUntil: null,
+      startedAt: now,
+      uploadedAt: now,
+      reviewStartedAt: null,
+      finishedAt: null,
+      result: { appName: title, screens: 0, flows: 0, problems: 0 },
+      again: true,
+    });
+  }
+  if (!items.length) return { batch: null, skipped };
+  const last = [...runner.batches].reverse().find((b) => b.settings.platform === platform)?.settings;
+  const batch: Batch = {
+    id: `batch-${Date.now().toString(36)}`,
+    createdAt: now,
+    createdBy: input.createdBy,
+    settings: {
+      cleanup: 'automatic',
+      review: 'auto',
+      afterReview: last?.afterReview ?? 'cleanup',
+      platform,
+      version: null,
+      notify: last?.notify ?? 'each',
+      appsAtOnce: last?.appsAtOnce ?? 3,
+      reviewer: last?.reviewer ?? 'claude',
+      reviewModel: 'sonnet',
+    },
+    state: 'running',
+    finishedAt: null,
+    items,
+  };
+  runner.batches.push(batch);
+  save();
+  logLine(`AI review started for ${items.length} ${label} app${items.length === 1 ? '' : 's'}: ${items.map((it) => it.title).join(', ')}`);
+  startBatchRunner();
+  return { batch, skipped };
+}
+
 /** Pause, resume, retry an item, skip an item, stop the batch after the apps under way, or stop it now. */
 export function controlBatch(id: string, action: 'pause' | 'resume' | 'retry' | 'skip' | 'stop' | 'stop-now' | 'clear', itemId?: string): Batch | null {
   load();
@@ -369,7 +470,7 @@ async function tick() {
       // Working time: counted only while an app is uploading or being reviewed.
       const now = Date.now();
       for (const item of batch.items) {
-        const working = (item.stage === 'uploading' || item.stage === 'reviewing') && batch.state === 'running';
+        const working = (item.stage === 'uploading' || item.stage === 'reviewing' || item.stage === 'inspecting') && batch.state === 'running';
         if (working && item.countedAt) item.workMs = (item.workMs ?? 0) + (now - item.countedAt);
         const next = working ? now : null;
         if (next !== item.countedAt) changed = true;
@@ -377,6 +478,8 @@ async function tick() {
       }
       for (const item of batch.items) changed = followUpload(batch, item) || changed;
       for (const item of batch.items) changed = followReview(batch, item) || changed;
+      for (const item of batch.items) changed = (await followCheck(batch, item)) || changed;
+      for (const item of batch.items) changed = (await followInspection(batch, item)) || changed;
       if (batch.state === 'running') {
         for (let started = 0; started < 4 && startNextUpload(batch); started++) changed = true;
         // Up to the setting's number of reviews side by side.
@@ -407,7 +510,7 @@ function summaryLine(batch: Batch): string {
 
 /** One upload at a time — and never while the admin's own upload is running. */
 /** Apps under way, from their upload to the end of their review. */
-const ACTIVE: BatchStage[] = ['uploading', 'choose', 'review-queued', 'reviewing'];
+const ACTIVE: BatchStage[] = ['uploading', 'choose', 'review-queued', 'reviewing', 'checking', 'inspecting'];
 const appsAtOnce = (batch: Batch) => batch.settings.appsAtOnce ?? 1;
 
 function startNextUpload(batch: Batch): boolean {
@@ -597,7 +700,8 @@ function followUpload(batch: Batch, item: BatchItem): boolean {
     item.appId = job.result.app.id;
     item.result = { appName: job.result.app.name, screens: job.result.ingested, flows: job.result.flows.length, problems: 0 };
     item.uploadedAt = new Date().toISOString();
-    if (item.ownsVideo) rmSync(item.video, { force: true });
+    // A site's recording stays until it is done: the inspector compares the library with it.
+    if (item.ownsVideo && batch.settings.platform !== 'site') rmSync(item.video, { force: true });
     if (!item.version) {
       item.stage = 'needs-you';
       item.note = 'Uploaded, but its version is unknown — review it from the Motvin agent';
@@ -660,13 +764,18 @@ function startNextReview(batch: Batch): boolean {
   }
   const { platform } = batch.settings;
   // Already reviewed (the admin did it meanwhile): straight to the end.
-  if (reviewState(item.appId, platform, item.version).reviewed && !reviewState(item.appId, platform, item.version).problems.length) return finishReview(batch, item);
+  // (Not for the AI review button: it is reviewed again on purpose.)
+  if (!item.again && reviewState(item.appId, platform, item.version).reviewed && !reviewState(item.appId, platform, item.version).problems.length) return finishReview(batch, item);
   const prompt = site ? [
     `Follow motvin-web/docs/review-motvin-site.md to review ${item.appId} site ${item.version}.`,
     'You are running unattended, started by the Motvin batch queue: nobody will answer questions, so make every decision the steps describe yourself.',
     'Open every page and section picture in the review package before deciding it. If you start agents, start them all in one single message and wait until every one has returned; never end your reply while any agent is still working.',
     'When the check lists "look again" items, start one fresh agent for them (step 6b): it opens each listed picture, decides keep or fixed with a reason, and writes "lookAgain" in corrections.json.',
     `Write any helper script or scratch file in the review folder ${reviewFolder(item.appId, platform, item.version)}, never in motvin-web or motvin-backend themselves.`,
+    ...(item.resultProblems?.length
+      ? [`This is a second review: after the first, the result check found these problems in the library — fix each one in corrections.json (keep a lost menu or top bar, remove a blank piece, say why if it really is no use), then run apply-site-review again: ${item.resultProblems.map((p, i) => `(${i + 1}) ${p}`).join(' ')}.`]
+      : []),
+    'If a rule of the check seems wrong for this site, do as the check says and write it in "doubts" (see the review steps): the admin will see it.',
     'Finish only when apply-site-review says "review check: no problems left".',
   ].join(' ') : [
     `Follow motvin-web/docs/review-motvin.md to review ${item.appId} ${platform} ${item.version}.`,
@@ -791,6 +900,210 @@ function followReview(batch: Batch, item: BatchItem): boolean {
 
 function finishReview(batch: Batch, item: BatchItem): boolean {
   const { platform } = batch.settings;
+  // A site is checked as a person would check it before it counts as done (followCheck).
+  if (platform === 'site' && item.appId && item.version && !item.resultChecked) {
+    item.stage = 'checking';
+    item.note = 'Checking the result';
+    return true;
+  }
+  return completeReview(batch, item);
+}
+
+/**
+ * A reviewed site, checked against what its review kept: no blank piece, every kept menu and top bar in the library and
+ * on its own page. Problems send it back to the review once, with them listed for Claude; still wrong after that, it is
+ * left for the admin with them written out — never counted done with a fault in it. Claude's doubts are kept on the
+ * item for the admin either way.
+ */
+async function followCheck(batch: Batch, item: BatchItem): Promise<boolean> {
+  if (item.stage !== 'checking' || !item.appId || !item.version) return false;
+  const { platform } = batch.settings;
+  const { problems, doubts } = await checkSiteResult(item.appId, item.version).catch(() => ({ problems: [] as string[], doubts: [] }));
+  if (doubts.length) item.doubts = doubts;
+  if (!problems.length) {
+    item.resultChecked = true;
+    item.resultProblems = [];
+    logLine(`${item.title}: result check clean`);
+    return startInspection(batch, item);
+  }
+  item.resultProblems = problems;
+  logLine(`${item.title}: result check found ${problems.length} problem(s): ${problems.join('; ')}`);
+  // The inspector fixes them (and looks the rest over), handed the list; a second review only when it cannot run.
+  if (!item.inspected && inspectorCanRun(batch, item)) {
+    item.resultChecked = true;
+    return startInspection(batch, item);
+  }
+  if ((item.resultTries ?? 0) < 1) {
+    item.resultTries = (item.resultTries ?? 0) + 1;
+    // Reviewed again: its last review is set aside (and marked under way, so the library's own "reviewed" mark is not
+    // taken for this review being done before it starts).
+    const folder = reviewFolder(item.appId, platform, item.version);
+    try {
+      if (existsSync(join(folder, 'reviewed.json'))) writeFileSync(join(folder, 'reviewed-before.json'), readFileSync(join(folder, 'reviewed.json')));
+      rmSync(join(folder, 'reviewed.json'), { force: true });
+      writeFileSync(join(folder, 'reviewing.json'), `${JSON.stringify({ since: new Date().toISOString(), why: 'result check' })}\n`);
+    } catch {
+      // The folder is gone: the review starts it again.
+    }
+    item.again = true;
+    item.stage = 'review-queued';
+    item.note = `The result check found ${problems.length} problem${problems.length === 1 ? '' : 's'} — reviewing again to fix ${problems.length === 1 ? 'it' : 'them'}`;
+    return true;
+  }
+  item.resultChecked = true;
+  item.stage = 'needs-you';
+  item.note = `Result check: ${problems[0]}${problems.length > 1 ? ` (and ${problems.length - 1} more)` : ''}`;
+  item.finishedAt = new Date().toISOString();
+  if (batch.settings.notify !== 'off') notify(item.result?.appName ?? item.title, `Needs you — the result check found ${problems.length} problem${problems.length === 1 ? '' : 's'}`);
+  return true;
+}
+
+/** How long the inspector may look a site over. */
+const INSPECT_MS = 30 * 60_000;
+const inspectKey = (batch: Batch, item: BatchItem) => `${batch.id}/${item.id}#inspect`;
+
+/**
+ * The site inspector: after the review and the result check, Claude looks the upload over freely — no checklist — as a
+ * person checking it would (the recording next to the library, every picture), and fixes what is wrong. It can change
+ * the library only through inspect-site.mjs, which refuses unsafe changes, logs each fix with its reason and backs the
+ * site up first (Agent Upload's Undo). Without the Claude CLI, or the recording, the site is done without it.
+ */
+/** Whether the inspector can look this site over: Claude's command-line tool and the recording on this computer. */
+function inspectorCanRun(batch: Batch, item: BatchItem): boolean {
+  return (batch.settings.reviewer ?? 'claude') === 'claude' && Boolean(claudeCli()) && Boolean(item.video) && existsSync(join(item.video, 'site.json'));
+}
+
+function startInspection(batch: Batch, item: BatchItem): boolean {
+  if (!item.appId || !item.version || item.inspected) return completeReview(batch, item);
+  const cli = (batch.settings.reviewer ?? 'claude') === 'claude' ? claudeCli() : null;
+  const recording = item.video;
+  const skip = (why: string) => {
+    item.inspected = true;
+    item.inspection = { fixes: [], notes: [], skipped: why };
+    // Problems the result check found are never left for "done": without the inspector, they are the admin's.
+    if (item.resultProblems?.length) {
+      item.stage = 'needs-you';
+      item.note = `Result check: ${item.resultProblems[0]} (the inspector could not run: ${why})`;
+      item.finishedAt = new Date().toISOString();
+      return true;
+    }
+    return completeReview(batch, item);
+  };
+  if (!cli) return skip('the inspector needs the Claude Code command-line tool');
+  if (!recording || !existsSync(join(recording, 'site.json'))) return skip('the recording is no longer on this computer');
+  clearInspection(item.appId, item.version);
+  const tool = `node motvin-web/tools/site-review/inspect-site.mjs ${item.appId} ${item.version} ${JSON.stringify(recording)}`;
+  const prompt = [
+    `Inspect the upload of the website ${item.appId} (version ${item.version}) as a careful person would, after its review: does the library show the site as it is?`,
+    'You are running unattended, started by the Motvin batch queue: nobody will answer questions, so decide everything yourself.',
+    'First read motvin-web/tools/site-review/inspector-lessons.md: mistakes made before on real sites. Never repeat them.',
+    ...(item.resultProblems?.length ? [`The result check already found these in the library — look at each and fix it first: ${item.resultProblems.map((p, i) => `(${i + 1}) ${p}`).join(' ')}.`] : []),
+    'Run every inspect-site command exactly as written here, from the folder you start in — never with cd, another path or anything joined to it (only that command is allowed).',
+    `Start with \`${tool} list\`: the library's pages and pieces next to the recording's, with every picture's path. Open the pictures (Read) — the recording's whole pages and pieces and the library's — and compare them.`,
+    'A site keeps its top bar, its menus and its footer once, on the first page of each top bar: a later page with the same bar is right without them (the list says "kept once"). A part of the site with a different bar (other menus) keeps its own.',
+    'A footer is its page\'s own when it has other links or another layout, or the same links in another colour: keep it. Every line the list marks LOOK, open both pictures and decide (restore it, or leave it with the reason in a note).',
+    'Look for anything wrong, with no checklist: a top bar or menu lost or on another top bar\'s page (a part of the site such as a blog can have its own bar and menus), a piece that is blank, broken or cut wrong, a repeat, a wrong type, a page that does not look like its recording — whatever a person would notice.',
+    `Prove a problem before fixing it, as a careful person would: \`${tool} measure <piece>\` (its size, how much is drawn — "BLANK" when nothing is — and the pieces most like it) and \`${tool} compare <piece> <piece>\` (how alike two look; for top bars and menus it also tells whether they are the same top bar). A piece is a library key (2-3) or a recording key (rec:2-3).`,
+    `Fix what you are sure of, one command each, with the reason: \`${tool} restore <recording key> <page> <why>\` (put a lost piece back), \`${tool} remove <key> <why>\`, \`${tool} move <key> <page> <why>\`, \`${tool} retype <key> <type> <why>\`. It refuses what is unsafe; read why and decide again.`,
+    `What you find but should not fix yourself, write with \`${tool} note <what you found>\`. Do not change any file in another way.`,
+    `Look at every page: for each one, write what it shows and how it compares with its recording, \`${tool} page <n> <what you saw>\` — done is refused until every page is described.`,
+    `When you have looked at everything, finish with \`${tool} done\`.`,
+  ].join(' ');
+  // The fix tool only (also by its full path), never a file edit: what the inspector changes goes through its checks.
+  const tools = ['Read', 'Glob', 'Grep', 'Bash(node motvin-web/tools/site-review/inspect-site.mjs:*)', `Bash(node ${join(pluginRoot(), 'motvin-web', 'tools', 'site-review', 'inspect-site.mjs')}:*)`, 'Bash(ls:*)'];
+  const model = batch.settings.reviewModel === 'sonnet' ? SONNET_MODEL : REVIEW_MODEL;
+  const child = spawn(cli, ['-p', prompt, '--model', model, '--allowedTools', tools.join(','), '--permission-mode', 'default', '--output-format', 'json'], {
+    cwd: pluginRoot(),
+    env: { ...process.env, CLAUDE_CODE_SUBAGENT_MODEL: model },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const entry = { child, output: '', stdout: '', startedAt: Date.now() };
+  child.stdout?.on('data', (chunk: Buffer) => {
+    entry.output = (entry.output + chunk.toString()).slice(-8000);
+    if (entry.stdout.length < 4_000_000) entry.stdout += chunk.toString();
+  });
+  child.stderr?.on('data', (chunk: Buffer) => {
+    entry.output = (entry.output + chunk.toString()).slice(-8000);
+  });
+  child.on('error', (error) => {
+    entry.output += `\n${error.message}`;
+  });
+  runner.reviews.set(inspectKey(batch, item), entry);
+  item.stage = 'inspecting';
+  item.note = 'The inspector is looking the site over';
+  logLine(`${item.title}: inspector started`);
+  return true;
+}
+
+async function followInspection(batch: Batch, item: BatchItem): Promise<boolean> {
+  if (item.stage !== 'inspecting' || !item.appId || !item.version) return false;
+  const key = inspectKey(batch, item);
+  const entry = runner.reviews.get(key);
+  const running = entry && entry.child.exitCode === null && entry.child.signalCode === null && alive(entry.child.pid);
+  const log = readInspection(item.appId, item.version);
+  if (running && entry && !log?.done) {
+    if (Date.now() - entry.startedAt > INSPECT_MS) {
+      entry.child.kill('SIGTERM');
+      entry.output += '\n(stopped: the inspection took too long)';
+    }
+    return false;
+  }
+  // Done: a moment for Claude to end by itself and report its usage (counted with the review's), then stopped.
+  if (running && entry) {
+    entry.cleanAt ??= Date.now();
+    if (Date.now() - entry.cleanAt < 2 * 60_000) return false;
+    entry.child.kill('SIGTERM');
+  }
+  runner.reviews.delete(key);
+  recordUsage(item, entry?.stdout ?? '');
+  item.inspected = true;
+  item.inspection = {
+    fixes: log?.fixes ?? [],
+    notes: (log?.notes ?? []).map((n) => n.note),
+    ...(log?.done ? {} : { skipped: 'the inspector did not finish — what it fixed is kept, and Undo takes it back' }),
+  };
+  logLine(`${item.title}: inspector ${log?.done ? 'done' : 'ended'} — ${item.inspection.fixes.length} fix(es), ${item.inspection.notes.length} note(s)`);
+  // Its fixes are checked as the review's were: a site left with a fault in it is never counted done.
+  if (item.inspection.fixes.length) {
+    const { problems } = await checkSiteResult(item.appId, item.version).catch(() => ({ problems: [] as string[] }));
+    const blank = problems.filter((p) => /is blank/.test(p));
+    if (blank.length) {
+      item.resultProblems = blank;
+      item.stage = 'needs-you';
+      item.note = `After the inspector: ${blank[0]}`;
+      item.finishedAt = new Date().toISOString();
+      return true;
+    }
+  }
+  return completeReview(batch, item);
+}
+
+/** Agent Upload's Undo: the site as it was before the inspector's first fix. */
+export async function undoBatchInspection(id: string, itemId: string): Promise<Batch | null> {
+  load();
+  const batch = runner.batches.find((entry) => entry.id === id);
+  const item = batch?.items.find((entry) => entry.id === itemId);
+  if (!batch || !item?.appId || !item.version || !item.inspection) return batch ?? null;
+  if (await undoInspection(item.appId, item.version)) {
+    // A lesson for every inspection after it: these fixes were wrong.
+    const lessons = join(pluginRoot(), 'motvin-web', 'tools', 'site-review', 'inspector-lessons.md');
+    const what = item.inspection.fixes.map((f) => `${f.do} ${f.what} on page ${f.page} ("${f.why}")`).join('; ');
+    try {
+      appendFileSync(lessons, `\n- **Undone by the admin (${item.result?.appName ?? item.appId}, ${new Date().toISOString().slice(0, 10)}):** the inspector's fixes were wrong — ${what}. Do not make fixes like these on a site like it; when unsure, write a note instead.\n`);
+    } catch {
+      // The lessons file is the admin's to fix by hand.
+    }
+    item.inspection = { ...item.inspection, undone: true };
+    logLine(`${item.title}: inspector's fixes undone`);
+    save();
+  }
+  return batch;
+}
+
+function completeReview(batch: Batch, item: BatchItem): boolean {
+  const { platform } = batch.settings;
+  // A site's recording, kept for the inspector, goes now that it is done.
+  if (item.ownsVideo && platform === 'site') rmSync(item.video, { recursive: true, force: true });
   if (batch.settings.afterReview === 'cleanup' && item.appId && item.version) clearReviewFolder(item.appId, platform, item.version);
   item.stage = 'done';
   item.note = batch.settings.afterReview === 'cleanup' ? 'Reviewed and cleaned up' : 'Reviewed — files kept for you to check';
@@ -800,6 +1113,9 @@ function finishReview(batch: Batch, item: BatchItem): boolean {
   // Its new flows join the search's Flows groups (each gets its standard kind), and any screen left with no UI
   // elements or no type gets them, in the background, so it shows in the Screens and UI Elements tabs too.
   void tagUntaggedFlows().then(fillScreenGaps);
+  // A site's sections have their text read now, as an app's screens do during upload, so Text in Screenshot on
+  // Sites finds it at once rather than the first search waiting for it.
+  if (platform === 'site' && item.appId) void readSiteText(item.appId);
   return true;
 }
 
@@ -808,7 +1124,8 @@ function countScreens(appId: string, platform: string, version: string | null): 
   if (!version) return {};
   try {
     const dir = join(inspirationsDataDir(), 'screens', platform, appId, 'versions', version);
-    const walk = (path: string): number => readdirSync(path, { withFileTypes: true }).reduce((n, entry) => n + (entry.isDirectory() ? walk(join(path, entry.name)) : /\.(webp|png|jpe?g)$/i.test(entry.name) ? 1 : 0), 0);
+    // A long page's extra parts ("7.part2.webp") are the same page, not more pages.
+    const walk = (path: string): number => readdirSync(path, { withFileTypes: true }).reduce((n, entry) => n + (entry.isDirectory() ? walk(join(path, entry.name)) : /\.(webp|png|jpe?g)$/i.test(entry.name) && !/\.part\d+\.[a-z]+$/i.test(entry.name) ? 1 : 0), 0);
     // A website counts its pages; its sections are parts of them.
     if (platform === 'site' && existsSync(join(dir, 'pages'))) return { screens: walk(join(dir, 'pages')), sections: existsSync(join(dir, 'sections')) ? walk(join(dir, 'sections')) : 0, flows: 0 };
     const flows = (JSON.parse(readFileSync(join(inspirationsDataDir(), 'flows.json'), 'utf-8')) as { flows: Array<{ appId: string; screenIds?: string[] }> }).flows.filter((flow) => flow.appId === appId && (flow.screenIds ?? []).some((sid) => sid.includes(`-versions-${version}-`))).length;

@@ -1,21 +1,21 @@
 import { inspirationsApi } from './api';
-import { DEFAULT_FRESHNESS, freshFirst, newThisWeek } from './appFreshness';
+import { appFilterPicks } from './appFilterParams';
 import { utcDateString } from './dates';
 import { browsedPlatforms, parseFilters, withDefaultPlatform } from './filters';
 import { APP_CARDS_SEED, FEED_SEED } from './seedKeys';
-import type { Flow, Platform, Screen } from './types';
+import { appsList, firstBatch, flowsList, pagedSeedKey, patternsList, shotsList, sitesList, type ListDef } from './lists';
+import type { AppListNumbers } from './api';
+import type { App, Platform } from './types';
 
 /**
  * The first answers a library page's data hooks need, fetched on the server so the page's HTML holds its content
  * (see SeedProvider): what search engines read, and what a visitor sees before the browser has asked for anything.
  *
  * Only a section's plain address is seeded — `/inspirations/screens`, or with `?platform=web` — the one search
- * engines list (see sectionPath). A filtered or sorted view loads in the browser as before. Each key is exactly
- * the one the page's hook asks with, and its value what that hook's loader returns. Flows and Patterns are too big
- * to send whole (megabytes), so they're seeded with just what shows first; the full set replaces it once loaded.
+ * engines list (see sectionPath). A filtered or sorted view loads in the browser as before. A list is seeded with
+ * its first batch only, from the same definition its page uses (lists.ts), so the key always matches.
  *
- * Answers are kept for a few minutes: the API client's own server cache lasts seconds, and Patterns alone is
- * some thirty requests.
+ * Answers are kept for a few minutes: the API client's own server cache lasts seconds.
  */
 
 export type SeededSection = 'explore' | 'apps' | 'new' | 'screens' | 'ui-elements' | 'flows' | 'patterns' | 'screenshots' | 'sites';
@@ -48,63 +48,28 @@ function remember<T>(key: string, load: () => Promise<T>): Promise<T> {
   return value;
 }
 
-/** Flows first shown (FlowsView's PAGE) and pattern screens first shown (PatternsView's PAGE). */
-const FLOWS_SHOWN = 24;
-const PATTERN_SCREENS_SHOWN = 60;
-
-async function flowSeeds(platforms: Platform[]): Promise<Record<string, unknown>> {
-  const flows = await inspirationsApi.listFlows();
-  // FlowsView's list with no filter: this section's flows of more than one screen, in the API's order.
-  const shown = flows.filter((f) => platforms.includes(f.platform) && f.screenIds.length > 1).slice(0, FLOWS_SHOWN);
-  const full = await Promise.all(shown.map((f) => inspirationsApi.getFlow(f.id).catch(() => null)));
-  return {
-    'flows:all': shown,
-    [`flow-screens:${shown.map((f) => f.id).join(',')}`]: full
-      .filter((entry): entry is { flow: Flow; screens: Screen[]; app: null } => Boolean(entry))
-      .map(({ flow, screens }) => ({ flow, screens })),
-  };
+/** A list's first batch, under the key its page's usePagedList reads (the same definition: lists.ts). */
+async function listSeed<T, X>(def: ListDef<T, X>): Promise<Record<string, unknown>> {
+  return { [pagedSeedKey(def.key)]: await firstBatch(def) };
 }
-
-async function patternSeeds(platforms: Platform[]): Promise<Record<string, unknown>> {
-  const patterns = await inspirationsApi.listPatterns();
-  const full = await Promise.all(patterns.map((p) => inspirationsApi.getPattern(p.slug).catch(() => null)));
-  // PatternsView's grid with nothing picked: every pattern's screens on this section, in order, each once.
-  const shown = new Set<string>();
-  for (const entry of full) {
-    for (const s of entry?.screens ?? []) {
-      if (shown.size >= PATTERN_SCREENS_SHOWN) break;
-      if (platforms.includes(s.platform)) shown.add(s.id);
-    }
-  }
-  return {
-    'patterns-with-screens': patterns.map((pattern, i) => ({
-      // A pattern's own list of every screen it's on is most of its weight, and the page doesn't read it.
-      pattern: { ...pattern, screenIds: [] },
-      screens: (full[i]?.screens ?? []).filter((s) => shown.has(s.id)),
-    })),
-  };
-}
-
-/** App cards seeded: AppsGrid shows 8 at first, then 8 more as the visitor scrolls. */
-const APP_CARDS_SHOWN = 16;
 
 /**
- * An app list's page (Apps, New this week, Explore): the app list under the page's own key, and the first cards'
- * screens — AppsGrid holds every card until its screens are in. The order is the page's with nothing picked: the
- * admin's picks on New this week, else newest first. Were it ever to differ, AppsGrid asks for the cards it lacks.
+ * An app list's page (Apps, New this week, Explore): its first batch of cards, and those cards' screens — AppsGrid
+ * holds every card until its screens are in.
  */
-async function appListSeeds(section: 'explore' | 'apps' | 'new', platforms: Platform[], appsKey: string): Promise<Record<string, unknown>> {
-  const [apps, meta] = await Promise.all([inspirationsApi.listApps(), inspirationsApi.getMeta()]);
-  const inSection = apps.filter((app) => app.platforms.some((p) => platforms.includes(p)));
-  const settings = meta.settings ?? { freshness: DEFAULT_FRESHNESS };
-  const order = section === 'new' ? newThisWeek(inSection, settings.newThisWeek, platforms) : freshFirst(inSection, settings.freshness, utcDateString(), platforms);
-  const cards = await inspirationsApi.appCards(order.slice(0, APP_CARDS_SHOWN).map((app) => app.id), platforms);
-  return { [appsKey]: apps, [APP_CARDS_SEED]: { platforms: platforms.join(','), cards: Object.fromEntries(cards) } };
+async function appListSeeds(def: ListDef<App, AppListNumbers>, platforms: Platform[]): Promise<Record<string, unknown>> {
+  const batch = await firstBatch(def);
+  const cards = await inspirationsApi.appCards(batch.items.map((app) => app.id), platforms);
+  return { [pagedSeedKey(def.key)]: batch, [APP_CARDS_SEED]: { platforms: platforms.join(','), cards: Object.fromEntries(cards) } };
 }
 
 /** The seeds for one library page at this address, or none when it's filtered (or the API can't be reached). */
 export async function sectionSeeds(section: SeededSection, searchParams: SearchParams): Promise<Record<string, unknown>> {
-  if (Object.keys(searchParams).some((name) => name !== 'platform')) return {};
+  // `show` picks Web Apps or Sites on Explore and the app lists (`?show=sites`): the same page, so it's seeded too.
+  const showable = section === 'explore' || section === 'apps' || section === 'new';
+  if (Object.keys(searchParams).some((name) => name !== 'platform' && !(showable && name === 'show'))) return {};
+  const rawShow = searchParams.show;
+  const show = (Array.isArray(rawShow) ? rawShow[0] : rawShow) ?? null;
   const raw = searchParams.platform;
   const platform = (Array.isArray(raw) ? raw[0] : raw) ?? null;
   const query = new URLSearchParams(platform ? { platform } : {});
@@ -117,30 +82,44 @@ export async function sectionSeeds(section: SeededSection, searchParams: SearchP
     'meta:settings': () => inspirationsApi.getMeta(),
   };
   const bundles: (() => Promise<Record<string, unknown>>)[] = [];
+  // The plain address's lists, as each page defines them with nothing picked (lists.ts) — no colour, no words.
+  const picks = appFilterPicks(new URLSearchParams());
+  const today = utcDateString();
+  const webs = platforms.every((p) => p === 'site' || p === 'webapp');
   switch (section) {
-    case 'explore':
-      bundles.push(() => remember(`explore:${sectionKey}`, () => appListSeeds('explore', platforms, 'filtered-gallery-apps:true:curated')));
+    case 'explore': {
+      const only: Platform | null = webs ? (show === 'webapps' ? 'webapp' : 'site') : null;
+      const def = appsList({ platforms, only, industries: [], query: '', sort: 'curated', picks, colour: '', today });
+      bundles.push(() => remember(`explore:${sectionKey}:${only ?? ''}`, () => appListSeeds(def, only ? [only] : platforms)));
+      // Explore's Sites side: its columns' numbers, under ExploreView's own keys.
+      if (webs) {
+        loads['explore:site-page-numbers:true'] = () => inspirationsApi.siteList({ kind: 'page', numbers: true, limit: 1 }).then((p) => p.numbers ?? null);
+        loads['explore:site-section-numbers:true'] = () => inspirationsApi.siteList({ kind: 'section', numbers: true, limit: 1 }).then((p) => p.numbers ?? null);
+      }
       break;
+    }
     case 'apps':
-    case 'new':
-      bundles.push(() => remember(`${section}:${sectionKey}`, () => appListSeeds(section, platforms, 'apps:all:curated')));
+    case 'new': {
+      const only: Platform | null = webs ? (show === 'webapps' ? 'webapp' : show === 'sites' || show === 'webs' ? 'site' : null) : null;
+      const def = appsList({ platforms, only, week: section === 'new', industries: [], sort: 'curated', picks, colour: '', today });
+      bundles.push(() => remember(`${section}:${sectionKey}:${only ?? ''}`, () => appListSeeds(def, only ? [only] : platforms)));
       break;
+    }
     case 'screens':
     case 'ui-elements':
       loads[FEED_SEED] = () => inspirationsApi.listScreens(withDefaultPlatform(parseFilters(query)), 0, 'curated', {});
       break;
     case 'screenshots':
-      loads['apps:all'] = () => inspirationsApi.listApps();
+      bundles.push(() => remember(`screenshots:${sectionKey}`, () => listSeed(shotsList(platforms))));
       break;
     case 'sites':
-      loads['sites:page'] = () => inspirationsApi.listSiteScreens('page', '', 1000);
-      loads['sites:section'] = () => inspirationsApi.listSiteScreens('section', '', 1000);
+      bundles.push(() => remember('sites', () => listSeed(sitesList({ tab: 'full-page', types: [], industries: [], colour: '', query: '', text: '', sort: 'curated' }))));
       break;
     case 'flows':
-      bundles.push(() => remember(`flows:${sectionKey}`, () => flowSeeds(platforms)));
+      bundles.push(() => remember(`flows:${sectionKey}`, () => listSeed(flowsList({ platforms, colour: '' }))));
       break;
     case 'patterns':
-      bundles.push(() => remember(`patterns:${sectionKey}`, () => patternSeeds(platforms)));
+      bundles.push(() => remember(`patterns:${sectionKey}`, () => listSeed(patternsList({ platforms, categories: [], patterns: [], colour: '', text: '' }))));
       break;
   }
 

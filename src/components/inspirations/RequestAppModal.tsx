@@ -32,7 +32,9 @@ const PLATFORMS: { value: Platform; Icon: typeof AppleIcon }[] = [
  * beside them — "yours goes here". Switching the platform deals that platform's apps.
  */
 function RequestLogos({ platform }: { platform: Platform }) {
-  const { data: apps } = useAsync(() => inspirationsApi.listApps(), 'request-logos');
+  // Just the first few of this platform's apps, never the whole app list.
+  const { data: page } = useAsync(() => inspirationsApi.appList({ platforms: [platform], sort: 'stored', limit: 6 }), `request-logos:${platform}`);
+  const apps = page?.items;
   const shown = (apps ?? []).filter((a) => a.logo && a.platforms.includes(platform)).slice(0, 2);
   // A platform with no apps yet (once the list has loaded) keeps the stack's shape with two plain tiles
   // showing its own icon, rather than borrowing another platform's logos.

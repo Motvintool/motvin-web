@@ -13,9 +13,10 @@ function useAppLogos(): string[] {
 
   useEffect(() => {
     let cancelled = false;
+    // Just the logos shown (one small batch), never the whole app list.
     inspirationsApi
-      .listApps()
-      .then((apps) => {
+      .appList({ platforms: ['ios', 'webapp', 'site'], sort: 'stored', limit: 7 })
+      .then(({ items: apps }) => {
         if (cancelled) return;
         setLogos(
           apps

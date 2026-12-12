@@ -14,7 +14,8 @@ import { useEffect, useState } from 'react';
  * after the name's last letter.
  */
 // Opens on "Discover".
-const PHRASES = ['Discover', 'Explore', 'Find ideas', 'Get inspired', 'Browse all'];
+// Never "Explore": the pill under the heading already names the page so, and the two would read twice.
+const PHRASES = ['Discover', 'Find ideas', 'Get inspired', 'Browse all'];
 
 /** Time each phrase is on screen, including the time it takes to type in (see .ins-rotor-char). */
 const CYCLE_MS = 6500;

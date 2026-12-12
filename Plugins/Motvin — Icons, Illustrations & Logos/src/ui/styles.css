@@ -455,7 +455,7 @@ button:disabled { cursor: default; }
 @keyframes pop-in { from { transform: scale(0.6); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .paste-spinner, .paste-status.is-done .paste-status-mark { animation: none; } }
 
-/* Quick actions in the bottom bar: Select several · Shuffle · Match selection. Quiet icons with no fill, so they
+/* Quick actions in the bottom bar: Select several · Swap. Quiet icons with no fill, so they
    don't compete with Paste; a fill appears only under the pointer. A hairline sets them apart from Paste. */
 .quick { display: flex; align-items: center; gap: 2px; margin-left: 2px; }
 /* A short divider between Paste in and the quick actions: about half the bar's height. */

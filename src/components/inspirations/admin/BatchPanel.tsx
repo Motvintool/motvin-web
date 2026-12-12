@@ -42,7 +42,7 @@ type Row = { key: string; title: string; name: string; video: { kind: 'records';
 type BatchItem = {
   id: string;
   title: string;
-  stage: 'queued' | 'uploading' | 'choose' | 'review-queued' | 'reviewing' | 'review-ready' | 'done' | 'skipped' | 'needs-you';
+  stage: 'queued' | 'uploading' | 'choose' | 'review-queued' | 'reviewing' | 'checking' | 'inspecting' | 'review-ready' | 'done' | 'skipped' | 'needs-you';
   note: string | null;
   appId: string | null;
   version: string | null;
@@ -53,6 +53,12 @@ type BatchItem = {
   workMs?: number;
   usage?: { tokens: number; reviews: number };
   model?: string;
+  /** What a site's result check found wrong (sent back to the review once, then to you). */
+  resultProblems?: string[];
+  /** Where Claude thought a rule did not fit this site. */
+  doubts?: { about: string; doubt: string }[];
+  /** The site inspector's work: what it fixed (with why) and noted; Undo puts the site back. */
+  inspection?: { fixes: { do: string; key: string; page: number; what: string; why: string }[]; notes: string[]; undone?: boolean; skipped?: string };
 };
 type Batch = { id: string; cleared?: boolean; createdAt: string; settings: Settings & { platform: Platform }; items: BatchItem[]; state: 'running' | 'paused' | 'done'; finishedAt: string | null };
 
@@ -62,6 +68,8 @@ const STAGE_LABEL: Record<BatchItem['stage'], string> = {
   choose: 'Needs your clean-up choice',
   'review-queued': 'Waiting for review',
   reviewing: 'Reviewing',
+  checking: 'Checking the result',
+  inspecting: 'Inspecting',
   'review-ready': 'Ready for review',
   done: 'Done',
   skipped: 'Skipped',
@@ -285,7 +293,7 @@ export function BatchPanel({ state, onChanged }: { state: AdminState; onChanged:
     }
   };
 
-  const control = async (batch: Batch, action: 'pause' | 'resume' | 'retry' | 'skip' | 'stop' | 'stop-now' | 'clear', item?: string) => {
+  const control = async (batch: Batch, action: 'pause' | 'resume' | 'retry' | 'skip' | 'stop' | 'stop-now' | 'clear' | 'undo-inspection', item?: string) => {
     try {
       await api(`/api/crawler/batch?${new URLSearchParams({ id: batch.id, action, ...(item ? { item } : {}) })}`, { method: 'PATCH' });
       await refresh();
@@ -328,7 +336,7 @@ export function BatchPanel({ state, onChanged }: { state: AdminState; onChanged:
                 <div className="ins-batch-item-main">
                   <span className="ins-batch-item-title">{item.result?.appName ?? item.title}</span>
                   <span className="ins-batch-stage">
-                    {['uploading', 'reviewing'].includes(item.stage) && <span className="ins-spinner" aria-hidden />}
+                    {['uploading', 'reviewing', 'checking', 'inspecting'].includes(item.stage) && <span className="ins-spinner" aria-hidden />}
                     {item.stage === 'done' && <CheckIcon size={12} />}
                     {STAGE_LABEL[item.stage]}
                   </span>
@@ -350,6 +358,46 @@ export function BatchPanel({ state, onChanged }: { state: AdminState; onChanged:
                   {item.usage && <span title={`${item.usage.reviews} review run(s)`}>AI {item.usage.tokens >= 1_000_000 ? `${(item.usage.tokens / 1_000_000).toFixed(1)}M` : `${Math.round(item.usage.tokens / 1000)}k`} tokens</span>}
                   {item.workMs !== undefined ? <span title="Time spent uploading and reviewing">{clockOf(item.workMs)}</span> : item.startedAt && <span>{minutes(item.startedAt, item.finishedAt)}</span>}
                 </div>
+                {/* What the result check found (a site sent back to its review, or left for you), and Claude's doubts: where
+                    it thought a rule did not fit this site. The rules decided; these are for you to look at. */}
+                {(item.resultProblems?.length || item.doubts?.length || item.inspection?.fixes.length || item.inspection?.notes.length) ? (
+                  <div className="ins-batch-item-notes">
+                    {/* The inspector: what it fixed by itself, each with why — and Undo, which puts the site back. */}
+                    {item.inspection?.fixes.length ? (
+                      <div>
+                        <p className="ins-batch-notes-title">
+                          {item.inspection.undone ? 'Inspector\u2019s fixes — undone' : `Inspector fixed ${item.inspection.fixes.length}`}
+                          {!item.inspection.undone && item.stage !== 'inspecting' && (
+                            <button type="button" className="ins-batch-undo" onClick={() => { if (window.confirm(`Undo the inspector's ${item.inspection?.fixes.length} fix(es)? The site goes back to how it was after its review.`)) void control(last, 'undo-inspection', item.id); }}>Undo</button>
+                          )}
+                        </p>
+                        <ul className={item.inspection.undone ? 'is-undone' : ''}>
+                          {item.inspection.fixes.map((f) => (
+                            <li key={`${f.do}-${f.key}`}><strong>{f.do === 'restore' ? 'Put back' : f.do === 'remove' ? 'Removed' : f.do === 'move' ? 'Moved' : 'Changed'} {f.what}</strong> (page {f.page}): {f.why}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+                    {item.inspection?.notes.length ? (
+                      <div>
+                        <p className="ins-batch-notes-title">Inspector noticed</p>
+                        <ul>{item.inspection.notes.map((n) => <li key={n}>{n}</li>)}</ul>
+                      </div>
+                    ) : null}
+                    {item.resultProblems?.length ? (
+                      <div>
+                        <p className="ins-batch-notes-title">{item.stage === 'needs-you' ? 'Result check — still wrong' : item.stage === 'done' ? 'Result check — fixed by a second review' : 'Result check found'}</p>
+                        <ul>{item.resultProblems.map((p) => <li key={p}>{p}</li>)}</ul>
+                      </div>
+                    ) : null}
+                    {item.doubts?.length ? (
+                      <div>
+                        <p className="ins-batch-notes-title">Claude&rsquo;s doubts</p>
+                        <ul>{item.doubts.map((d) => <li key={`${d.about}-${d.doubt}`}><strong>{d.about}:</strong> {d.doubt}</li>)}</ul>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
                 <div className="ins-batch-item-actions">
                   {item.appId && ['done', 'review-ready'].includes(item.stage) && (
                     <Link className="ins-btn ins-btn--ghost ins-btn--sm ins-batch-rowbtn" href={`/inspirations/app/${item.appId}`}>Open <ExternalIcon size={11} /></Link>
@@ -362,7 +410,7 @@ export function BatchPanel({ state, onChanged }: { state: AdminState; onChanged:
                   {item.stage === 'choose' && <span className="ins-muted">Open the Motvin agent to choose</span>}
                   {['needs-you', 'skipped'].includes(item.stage) && last.state !== 'done' && <button type="button" className="ins-btn ins-btn--ghost ins-btn--sm ins-batch-rowbtn" onClick={() => void control(last, 'retry', item.id)}><RetryIcon size={11} /> Retry</button>}
                   {item.stage === 'needs-you' && last.state === 'done' && <button type="button" className="ins-btn ins-btn--ghost ins-btn--sm ins-batch-rowbtn" onClick={() => void control(last, 'retry', item.id)}><RetryIcon size={11} /> Retry</button>}
-                  {['uploading', 'choose', 'review-queued', 'reviewing'].includes(item.stage) && (
+                  {['uploading', 'choose', 'review-queued', 'reviewing', 'checking'].includes(item.stage) && (
                     <button type="button" className="ins-btn ins-btn--ghost ins-btn--sm ins-batch-rowbtn is-stop" onClick={() => { if (window.confirm(`Stop ${item.result?.appName ?? item.title} now? It stops at once and the screens it added are taken out of the library again; Retry starts it over.`)) void control(last, 'stop-now', item.id); }}><StopIcon size={11} /> Stop</button>
                   )}
                   {item.stage === 'queued' && <button type="button" className="ins-btn ins-btn--ghost ins-btn--sm ins-batch-rowbtn" onClick={() => void control(last, 'skip', item.id)}>Skip</button>}

@@ -15,7 +15,10 @@ import type { App, Platform, SectionIds } from "@/lib/inspirations/types";
 import { AppLogo } from "../AppLogo";
 import { onMenuKeyDown, useDismiss } from "../FilterToolbar";
 import { ArrowUpIcon, CheckIcon, SearchIcon } from "../Icons";
-import { useAsync } from "../useAsync";
+import { useAppsByIds } from "../useAppsByIds";
+import { usePagedList, useNearEnd } from "../usePagedList";
+import { LIST_STEP } from "@/lib/inspirations/listing";
+import { pagedDef } from "@/lib/inspirations/lists";
 
 /** The two sections the public pages keep apart, each with its own "New this week" list. */
 const WEEK_SECTIONS: {
@@ -47,10 +50,6 @@ export function WeeklyAppsPanel({
     onDone?: () => void,
   ) => Promise<boolean>;
 }) {
-  const { data: apps, loading } = useAsync(
-    () => inspirationsApi.listApps(),
-    "apps:all:curated",
-  );
   const none: Picks = { ios: [], webs: [] };
   const saved: WeekChoices = state.settings?.newThisWeek ?? {
     added: none,
@@ -58,16 +57,18 @@ export function WeeklyAppsPanel({
   };
   const [draft, setDraft] = useState<WeekChoices | null>(null);
   const choices = draft ?? saved;
+  // Only the picked apps (by id); the "+ Add apps" menu brings the others a batch at a time — never the whole list.
+  const pickedIds = [...choices.added.ios, ...choices.added.webs];
+  const pickedApps = useAppsByIds(pickedIds);
+  const apps = pickedIds.every((id) => pickedApps.has(id)) ? [...new Set(pickedApps.values())] : null;
+  const loading = !apps;
   // Each section's picks in the order being edited, and the section's other apps to pick from.
   const sections = WEEK_SECTIONS.map((section) => {
     const inSection = (apps ?? []).filter((app) =>
       app.platforms.some((p) => section.platforms.includes(p)),
     );
     const listed = newThisWeek(inSection, choices, section.platforms);
-    const others = inSection
-      .filter((app) => !listed.includes(app))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    return { ...section, apps: listed, others };
+    return { ...section, apps: listed };
   });
   const changed = draft !== null;
 
@@ -127,16 +128,14 @@ export function WeeklyAppsPanel({
                 {section.label}{" "}
                 <span className="ins-muted">· {section.apps.length}</span>
               </p>
-              {section.others.length > 0 && (
-                <AddAppMenu
-                  apps={section.others}
-                  label={section.label}
-                  platforms={section.platforms}
-                  onPick={(picked) =>
-                    setList(section.key, [...picked, ...section.apps])
-                  }
-                />
-              )}
+              <AddAppMenu
+                picked={section.apps.map((a) => a.id)}
+                label={section.label}
+                platforms={section.platforms}
+                onPick={(picked) =>
+                  setList(section.key, [...picked, ...section.apps])
+                }
+              />
               {!section.apps.length ? (
                 <p className="ins-muted">
                   No apps picked yet — the page shows nothing here.
@@ -242,12 +241,12 @@ function ageOf(
  * number, then Add.
  */
 function AddAppMenu({
-  apps,
+  picked,
   label,
   platforms,
   onPick,
 }: {
-  apps: App[];
+  picked: string[];
   label: string;
   platforms: readonly Platform[];
   onPick: (apps: App[]) => void;
@@ -255,25 +254,35 @@ function AddAppMenu({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [ticked, setTicked] = useState<string[]>([]);
+  // Ticked apps stay known while the search changes, so Add has them all.
+  const [tickedApps, setTickedApps] = useState<Map<string, App>>(new Map());
   const ref = useRef<HTMLDivElement>(null);
   const close = () => {
     setOpen(false);
     setQuery("");
     setTicked([]);
+    setTickedApps(new Map());
   };
   useDismiss(open, close, ref);
-  const dated = apps
-    .map((app) => ({ app, first: firstVersionDate(app, platforms) ?? "" }))
-    .sort(
-      (a, b) =>
-        b.first.localeCompare(a.first) || a.app.name.localeCompare(b.app.name),
-    );
   const q = query.trim().toLowerCase();
-  const shown = q
-    ? dated.filter(({ app }) => app.name.toLowerCase().includes(q))
-    : dated;
-  const toggle = (id: string) =>
+  // The section's other apps, newest to it first (sort 'first'), a batch at a time while the menu is open.
+  const list = usePagedList<App>(pagedDef(
+    open ? `week-add|${platforms.join(",")}|${picked.join(",")}|${q}` : null,
+    (offset, limit) =>
+      inspirationsApi
+        .appList({ platforms, sort: "first", not: picked, q: q || undefined, offset, limit })
+        .then((page) => ({ items: page.items, total: page.total, nextOffset: page.nextOffset })),
+    { step: LIST_STEP.cards * 3 }));
+  const endRef = useNearEnd(list.loadMore, list.hasMore);
+  const apps = list.items;
+  const shown = apps
+    .filter(({ name }) => !q || name.toLowerCase().includes(q))
+    .map((app) => ({ app, first: firstVersionDate(app, platforms) ?? "" }));
+  const toggle = (id: string) => {
+    const app = apps.find((a) => a.id === id);
+    if (app) setTickedApps((m) => new Map(m).set(id, app));
     setTicked((t) => (t.includes(id) ? t.filter((x) => x !== id) : [...t, id]));
+  };
 
   return (
     <div className="ins-popwrap ins-week-add" ref={ref}>
@@ -294,7 +303,7 @@ function AddAppMenu({
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={`Search ${apps.length} apps`}
+              placeholder={list.total === null ? "Search apps" : `Search ${list.total} apps`}
               aria-label="Search apps"
             />
           </label>
@@ -340,6 +349,7 @@ function AddAppMenu({
                 );
               })
             )}
+            {list.hasMore && <div ref={endRef} aria-hidden />}
           </div>
           <div className="ins-flowtree-menu-footer">
             <button
@@ -356,8 +366,11 @@ function AddAppMenu({
               onClick={() => {
                 // In the order they appear in the menu (newest first).
                 onPick(
-                  dated
-                    .filter(({ app }) => ticked.includes(app.id))
+                  ticked
+                    .map((id) => tickedApps.get(id))
+                    .filter((app): app is App => Boolean(app))
+                    .map((app) => ({ app, first: firstVersionDate(app, platforms) ?? "" }))
+                    .sort((a, b) => b.first.localeCompare(a.first) || a.app.name.localeCompare(b.app.name))
                     .map(({ app }) => app),
                 );
                 close();

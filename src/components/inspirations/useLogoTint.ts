@@ -14,8 +14,6 @@ const KEY = 'motvin:logo-tint:';
 const memory = new Map<string, string | null>();
 const listeners = new Set<() => void>();
 const loading = new Set<string>();
-/** Bumped whenever a logo's colour lands, for the all-apps hook to re-read. */
-let version = 0;
 
 function readCache(src: string): string | null | undefined {
   if (memory.has(src)) return memory.get(src);
@@ -32,7 +30,6 @@ function readCache(src: string): string | null | undefined {
 
 function writeCache(src: string, value: string | null) {
   memory.set(src, value);
-  version += 1;
   listeners.forEach((fn) => fn());
   try {
     localStorage.setItem(KEY + src, value ?? '');
@@ -95,43 +92,24 @@ function load(src: string) {
   image.onerror = () => {
     loading.delete(src);
     memory.set(src, null);
-    version += 1;
-    listeners.forEach((fn) => fn());
+      listeners.forEach((fn) => fn());
   };
   image.src = src;
 }
 
 export function useLogoTint(app: App): string | null {
-  const src = inspirationsApi.mediaUrl(app.logo);
+  // The server reads every logo's colour once (logo-colour.ts) and sends it with the app: used as is, so a card's
+  // tint is always the colour the filter counts it under. The logo is read here only for an app sent without it.
+  const known = app.tint !== undefined;
+  const src = known ? null : inspirationsApi.mediaUrl(app.logo);
   useEffect(() => {
     if (src) load(src);
   }, [src]);
   // Nothing on the server (no logo read there), so the page hydrates as rendered and the tint fades in after.
-  return useSyncExternalStore(
+  const read = useSyncExternalStore(
     subscribe,
     () => (src ? readCache(src) ?? null : null),
     () => null,
   );
-}
-
-/**
- * Every app's colour at once (the Palette filter), by app id: a colour, null for a colourless mark, undefined
- * while its logo is still being read. Each logo is read once, through the same store as the cards'.
- */
-export function useLogoTints(apps: App[]): Map<string, string | null | undefined> {
-  const key = apps.map((app) => app.logo ?? '').join('|');
-  useEffect(() => {
-    for (const app of apps) {
-      const src = inspirationsApi.mediaUrl(app.logo);
-      if (src) load(src);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the logos, not the array's identity
-  }, [key]);
-  useSyncExternalStore(subscribe, () => version, () => 0);
-  return new Map(
-    apps.map((app) => {
-      const src = inspirationsApi.mediaUrl(app.logo);
-      return [app.id, src ? readCache(src) ?? (loading.has(src) ? undefined : null) : null];
-    }),
-  );
+  return known ? app.tint ?? null : read;
 }

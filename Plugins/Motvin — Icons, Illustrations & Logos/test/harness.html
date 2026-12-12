@@ -40,9 +40,6 @@
       case 'swap-items':
         log(`SWAP with ${m.item.name}`);
         return send({ type: 'placed', count: Number(qs.get('selected') || 1) });
-      case 'read-selection':
-        log('READ selection');
-        return send({ type: 'selected-item', name: qs.get('layer') || 'house-line', item: qs.has('motvin') ? { library: qs.get('motvin'), name: qs.get('layer') || 'house-line' } : null });
       default: log(`${m.type}`);
     }
   });

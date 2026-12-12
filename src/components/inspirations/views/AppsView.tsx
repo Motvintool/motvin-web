@@ -2,22 +2,22 @@
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
-import { inspirationsApi } from '@/lib/inspirations/api';
-import { freshFirst, newThisWeek } from '@/lib/inspirations/appFreshness';
+import { inspirationsApi, type AppListNumbers } from '@/lib/inspirations/api';
+import { LIST_STEP } from '@/lib/inspirations/listing';
 import { browsedPlatforms, isWebsPlatforms } from '@/lib/inspirations/filters';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
-import { INDUSTRY_LABEL, WEBS_APPS_LABEL } from '@/lib/inspirations/taxonomy';
-import { hueOf, type PaletteHue } from '@/lib/inspirations/hues';
-import { isDesktopPlatform, type Industry, type Platform } from '@/lib/inspirations/types';
+import { INDUSTRY_LABEL } from '@/lib/inspirations/taxonomy';
+import { isDesktopPlatform, type App, type Industry, type Platform } from '@/lib/inspirations/types';
 import { AppsGrid } from '../AppsGrid';
 import { FilterPill, NavPill, SortPill, ToolbarRow, type SortOption } from '../FilterToolbar';
 import { APPLIED_PILLS_MAX, AppliedFilterPills, FiltersPill } from '../FiltersPanel';
 import { PageHeading } from '../PageHeading';
-import { PALETTE_PARAM, PaletteFilter, readPaletteParam } from '../PaletteFilter';
-import { APP_FILTER_PARAMS, useAppFilters } from '../useAppFilters';
-import { useAsync } from '../useAsync';
-import { useLogoTints } from '../useLogoTint';
-import { useLibrarySettings, useMeta } from '../useMeta';
+import { PALETTE_PARAM, PaletteFilter } from '../PaletteFilter';
+import { APP_FILTER_PARAMS, appFilterPicks, useAppFilters } from '../useAppFilters';
+import { usePagedList } from '../usePagedList';
+import { appsList } from '@/lib/inspirations/lists';
+import { usePaletteApps } from '../usePaletteApps';
+import { useMeta } from '../useMeta';
 import { useToday } from '../useToday';
 
 /**
@@ -51,17 +51,41 @@ export function AppsView({ week = false }: { week?: boolean }) {
   const pathname = usePathname();
   const meta = useMeta();
 
-  const industries = meta.taxonomy.industries as Industry[];
-  const rawIndustry = params.get('industry');
-  const industry = industries.includes(rawIndustry as Industry) ? (rawIndustry as Industry) : undefined;
-
   // The section being browsed: iOS by default, or Webs (websites and web apps
   // together) — the same platforms every feed and the header nav use.
   const platforms = browsedPlatforms(params);
+  // In Webs, the content menu's Web Apps (`?show=webapps`) and Webs (`?show=sites`, websites) each list their own;
+  // with neither, Webs lists both.
+  const show = isWebsPlatforms(platforms) ? params.get('show') : null;
+  const showOnly: Platform | null = show === 'webapps' ? 'webapp' : show === 'sites' || show === 'webs' ? 'site' : null;
 
+  // The list: a batch of cards at a time from the server (usePagedList) — the section (Web Apps or Sites alone), the
+  // week's picks, the category, sort, every Filters pick and the colour all worked out there. The first batch also
+  // brings the Filters' numbers, the categories this list holds and the apps the filters leave.
+  const sectionPlatforms: Platform[] = showOnly ? [showOnly] : platforms;
+  const colour = usePaletteApps(sectionPlatforms);
+  const rawIndustry = params.get('industry') ?? undefined;
   const rawSort = params.get('sort');
   const sorts = week ? WEEK_SORTS : APP_SORTS;
   const sort: AppSort = sorts.some((s) => s.value === rawSort) ? (rawSort as AppSort) : 'curated';
+  const today = useToday();
+  const picks = appFilterPicks(params);
+  const list = usePagedList(
+    colour.ready
+      ? appsList({ platforms, only: showOnly, week, industries: rawIndustry ? [rawIndustry] : [], sort, picks, colour: colour.colour, today })
+      : null,
+  );
+  const numbers = list.extra;
+  // The Categories pill's choices: the categories this list holds (Sites: the websites' own, as E-commerce), the
+  // platform's usual order first; on New this week only the week's picks' — none, and the pill is left out.
+  const held = new Set(numbers?.industries ?? []);
+  const usual = meta.taxonomy.industries as Industry[];
+  const industries: Industry[] = numbers
+    ? [...usual.filter((i) => held.has(i)), ...([...held].filter((i) => !usual.includes(i as Industry)).sort() as Industry[])]
+    : week
+      ? []
+      : usual;
+  const industry = rawIndustry && (!numbers || industries.includes(rawIndustry as Industry)) ? (rawIndustry as Industry) : undefined;
 
   const setParam = (key: string, value?: string) => {
     const sp = new URLSearchParams(params.toString());
@@ -71,38 +95,13 @@ export function AppsView({ week = false }: { week?: boolean }) {
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   };
 
-  const { data: apps, loading } = useAsync(
-    () => inspirationsApi.listApps(industry, sort === 'curated' ? undefined : sort),
-    `apps:${industry ?? 'all'}:${sort}`,
-  );
-
-  // In the default order, newly added apps lead, then updated ones; a sort the visitor picks is kept as is.
-  const settings = useLibrarySettings();
-  const freshness = settings.freshness;
-  const today = useToday();
-  // In Webs, the content menu's Web Apps (`?show=webapps`) and Webs (`?show=sites`, websites) each list their own;
-  // with neither, Webs lists both.
-  const show = isWebsPlatforms(platforms) ? params.get('show') : null;
-  const showOnly: Platform | null = show === 'webapps' ? 'webapp' : show === 'sites' || show === 'webs' ? 'site' : null;
-  const inSection = (apps ?? []).filter((app) => app.platforms.some((p) => platforms.includes(p) && (!showOnly || p === showOnly)));
-  // New this week: only the apps the admin picked — in their order in the default sort, the list's own in any other.
-  const weekApps = week ? newThisWeek(inSection, settings.newThisWeek, platforms) : [];
-  const weekIds = new Set(weekApps.map((app) => app.id));
-  const onPlatform = !week ? inSection : sort === 'curated' ? weekApps : inSection.filter((app) => weekIds.has(app.id));
-  const appFilters = useAppFilters(onPlatform);
-  // Palette, as on Explore: only the apps whose brand colour (their logo's) is one of the picked ones.
-  const palette = readPaletteParam(params.get(PALETTE_PARAM));
-  const tints = useLogoTints(appFilters.filtered);
-  const paletteApps = palette.length ? appFilters.filtered.filter((app) => palette.includes(hueOf(tints.get(app.id)))) : appFilters.filtered;
-  const paletteCounts = appFilters.filtered.reduce<Partial<Record<PaletteHue, number>>>((counts, app) => {
-    if (tints.get(app.id) === undefined) return counts;
-    const hue = hueOf(tints.get(app.id));
-    counts[hue] = (counts[hue] ?? 0) + 1;
-    return counts;
-  }, {});
+  const appFilters = useAppFilters(numbers);
+  // Each colour counted among the apps the filters leave (the server says which).
+  const paletteCounts = numbers?.colours ?? {};
+  const palette = colour.palette;
   // "+N more" beside the applied filters opens the Filters panel.
   const [openFilters, setOpenFilters] = useState(0);
-  const visible = sort === 'curated' && !week ? freshFirst(paletteApps, freshness, today, platforms) : paletteApps;
+  const loading = !list.ready;
   const narrowed = Boolean(industry || appFilters.active || palette.length);
 
   return (
@@ -111,7 +110,7 @@ export function AppsView({ week = false }: { week?: boolean }) {
         title={week ? 'New this week\u2004🎉' : showOnly === 'webapp' ? 'Web Apps' : showOnly === 'site' ? 'Sites' : isWebsPlatforms(platforms) ? 'Web Apps & Sites' : 'Apps'}
         eyebrow={
           week && !loading
-            ? `${visible.length} ${visible.length === 1 ? 'app' : 'apps'} added this week`
+            ? `${list.total ?? 0} ${list.total === 1 ? 'app' : 'apps'} added this week`
             : undefined
         }
       />
@@ -122,20 +121,22 @@ export function AppsView({ week = false }: { week?: boolean }) {
         unit="app"
         right={
           <>
-            <PaletteFilter selected={palette} onChange={(next) => setParam(PALETTE_PARAM, next.join(','))} counts={paletteCounts} />
-            <FiltersPill sections={appFilters.sections} onClearAll={appFilters.clear} total={visible.length} unit="app" atEnd onOpenChange={appFilters.onPanelOpen} openSignal={openFilters} />
+            <PaletteFilter selected={palette} onChange={colour.setPalette} counts={paletteCounts} />
+            <FiltersPill sections={appFilters.sections} onClearAll={appFilters.clear} total={list.total} unit="app" atEnd openSignal={openFilters} />
           </>
         }
       >
         <NavPill counts={meta.counts} />
-        <FilterPill
-          label="Categories"
-          options={industries.map((i) => ({ value: i, label: INDUSTRY_LABEL[i] ?? i }))}
-          selected={industry ? [industry] : []}
-          onToggle={(v) => setParam('industry', v === industry ? undefined : v)}
-          onClear={() => setParam('industry')}
-          multi={false}
-        />
+        {industries.length > 0 && (
+          <FilterPill
+            label="Categories"
+            options={industries.map((i) => ({ value: i, label: INDUSTRY_LABEL[i] ?? i }))}
+            selected={industry ? [industry] : []}
+            onToggle={(v) => setParam('industry', v === industry ? undefined : v)}
+            onClear={() => setParam('industry')}
+            multi={false}
+          />
+        )}
         <SortPill value={sort} options={sorts} onChange={(next) => setParam('sort', next === 'curated' ? undefined : next)} asPill />
         <AppliedFilterPills sections={appFilters.sections} max={APPLIED_PILLS_MAX} onMore={() => setOpenFilters((n) => n + 1)} />
       </ToolbarRow>
@@ -144,10 +145,15 @@ export function AppsView({ week = false }: { week?: boolean }) {
           or a platform actually present in the URL; the iOS default isn't a
           filter the visitor can clear. */}
       <AppsGrid
-        apps={visible}
+        // A batch at a time from the server (usePagedList), as every list.
+        apps={list.items}
+        onLoadMore={list.loadMore}
+        hasMore={list.hasMore}
+        total={list.total ?? undefined}
         loading={loading}
         webLayout={platforms.every(isDesktopPlatform)}
         platforms={platforms}
+        unit={showOnly === 'site' ? 'site' : showOnly === 'webapp' ? 'web app' : undefined}
         emptyTitle={
           narrowed || (params.get('platform') && !week) ? 'No apps match these filters' : week ? 'No new apps this week' : 'No apps here yet'
         }

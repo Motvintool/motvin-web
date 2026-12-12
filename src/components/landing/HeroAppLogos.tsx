@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { inspirationsApi } from '@/lib/inspirations/api';
+import { LIST_STEP } from '@/lib/inspirations/listing';
 
 const SLOTS = 4;
 
@@ -20,9 +21,10 @@ export function useAppLogoPicks(): { logos: string[]; picks: number[]; next: (sl
 
   useEffect(() => {
     let cancelled = false;
+    // Just the logos shown (one small batch), never the whole app list.
     inspirationsApi
-      .listApps()
-      .then((apps) => {
+      .appList({ platforms: ['ios', 'webapp', 'site'], sort: 'stored', limit: LIST_STEP.showcase })
+      .then(({ items: apps }) => {
         const srcs = apps
           .map((app) => inspirationsApi.mediaUrl(app.logo))
           .filter((src): src is string => Boolean(src));

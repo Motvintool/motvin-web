@@ -3,9 +3,8 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { adminApi, type AdminState } from '@/lib/inspirations/admin';
-import { inspirationsApi } from '@/lib/inspirations/api';
+import { inspirationsApi, type PatternCounts } from '@/lib/inspirations/api';
 import { dayLabel } from '@/lib/inspirations/dates';
-import type { Pattern } from '@/lib/inspirations/types';
 import { INDUSTRY_LABEL, PLATFORM_LABEL, screenTypeLabel, styleLabel } from '@/lib/inspirations/taxonomy';
 import { LayersIcon, SearchIcon } from '../Icons';
 
@@ -56,11 +55,11 @@ export function AnalyticsPanel({
 }) {
   const [sort, setSort] = useState<{ by: Sort; desc: boolean }>({ by: 'screens', desc: true });
   const [query, setQuery] = useState('');
-  // The patterns themselves (names and screens) come from the public library.
-  const [patterns, setPatterns] = useState<Pattern[]>([]);
+  // Each pattern's name and screen count, from the library's own numbers (never every pattern's screens).
+  const [patterns, setPatterns] = useState<PatternCounts['patterns']>([]);
   useEffect(() => {
     let live = true;
-    void inspirationsApi.listPatterns().then((list) => live && setPatterns(list), () => undefined);
+    void inspirationsApi.patternCounts(['ios', 'webapp', 'site']).then((counts) => live && setPatterns(counts.patterns), () => undefined);
     return () => {
       live = false;
     };
@@ -213,11 +212,11 @@ export function AnalyticsPanel({
         </Kpi>
         <Kpi color={HUE.aqua} value={(state.counts.patterns ?? 0).toLocaleString()} label="Patterns" note="Most common">
           <ul className="ins-kpi-list">
-            {[...patterns].sort((a, b) => b.screenIds.length - a.screenIds.length).slice(0, 2).map((pattern) => (
-              <li key={pattern.id}>
+            {[...patterns].sort((a, b) => b.count - a.count).slice(0, 2).map((pattern) => (
+              <li key={pattern.slug}>
                 <span>{pattern.name}</span>
-                <span className="ins-kpi-list-bar"><span style={{ width: `${(pattern.screenIds.length / Math.max(1, ...patterns.map((entry) => entry.screenIds.length))) * 100}%`, background: HUE.aqua }} /></span>
-                <span className="ins-muted">{pattern.screenIds.length}</span>
+                <span className="ins-kpi-list-bar"><span style={{ width: `${(pattern.count / Math.max(1, ...patterns.map((entry) => entry.count))) * 100}%`, background: HUE.aqua }} /></span>
+                <span className="ins-muted">{pattern.count}</span>
               </li>
             ))}
             {!patterns.length && <li className="ins-muted">Loading…</li>}

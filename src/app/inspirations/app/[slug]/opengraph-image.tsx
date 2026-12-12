@@ -5,7 +5,7 @@ import sharp from 'sharp';
 import { appCardScreens, coverScreen } from '@/lib/inspirations/cover';
 import { inspirationsApi } from '@/lib/inspirations/api';
 import { INDUSTRY_LABEL } from '@/lib/inspirations/taxonomy';
-import { isDesktopPlatform, PLATFORMS, type Screen } from '@/lib/inspirations/types';
+import { isDesktopPlatform, type Screen } from '@/lib/inspirations/types';
 
 /**
  * An app page's link preview: the app's logo, name and counts beside its own screens, instead of the site's one
@@ -54,7 +54,8 @@ function previewScreens(cardScreens: string[], screens: Screen[], count: number)
 
 export default async function Image({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const data = await inspirationsApi.getApp(slug).catch(() => null);
+  // The overview only (its preview pictures and counts), never the app's screens.
+  const data = await inspirationsApi.appOverview(slug).catch(() => null);
   const motvinLogo = `data:image/png;base64,${(
     await sharp(await readFile(join(process.cwd(), 'public/ASSET/Images/motvin logo (full color).svg'))).resize({ width: 64 }).png().toBuffer()
   ).toString('base64')}`;
@@ -70,9 +71,9 @@ export default async function Image({ params }: { params: Promise<{ slug: string
     );
   }
 
-  const { app, screens } = data;
-  const platform = PLATFORMS.find((p) => screens.some((s) => s.platform === p));
-  const onPlatform = screens.filter((s) => s.platform === platform);
+  const { app, platform } = data;
+  // The platform's card pictures (or its first screens), as its link on the app page shows them.
+  const onPlatform = data.platforms.find((p) => p.platform === platform)?.preview ?? [];
   const wide = isDesktopPlatform(platform);
   const shown = previewScreens(app.cardScreens, onPlatform, wide ? 1 : PHONE.count);
   const [logo, ...shots] = await Promise.all([

@@ -3,22 +3,22 @@
 import { isDesktopPlatform, type App, type Platform, type Screen, type ScreenType } from '@/lib/inspirations/types';
 
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { openSearch, type SearchSection } from '@/lib/inspirations/openSearch';
-import { elementLabel, flowCategoryLabel, INDUSTRY_LABEL, screenTypeLabel } from '@/lib/inspirations/taxonomy';
+import { elementLabel, flowCategoryLabel, INDUSTRY_LABEL, pageTypeLabel, screenTypeLabel, sectionTypeLabel } from '@/lib/inspirations/taxonomy';
 import { FilteredGallery } from '../FilteredGallery';
 import { PageHeading } from '../PageHeading';
 import { RotatingTitle } from '../RotatingTitle';
 import { usePlatformMeta } from '../useMeta';
-import { ExploreSkeleton } from '../Skeletons';
+import { ExploreSkeleton, ExploreTaxonomySkeleton } from '../Skeletons';
 import { useAsync } from '../useAsync';
 import { contentKey, useFitResults } from '../useFitResults';
 import { AppLogo } from '../AppLogo';
 import { inspirationsApi } from '@/lib/inspirations/api';
-import { EMPTY_FILTERS, browsedPlatforms } from '@/lib/inspirations/filters';
+import { EMPTY_FILTERS, browsedPlatforms, isWebsPlatforms } from '@/lib/inspirations/filters';
 import { taxonomyEmoji } from '@/lib/inspirations/emoji';
 
 type PreviewItem = { type: 'screen' | 'app'; id: string; name: string; url: string | null; app: App | null };
@@ -108,14 +108,21 @@ function previewImage(item: PreviewItem): string | null {
   return null;
 }
 
+/** The Sites side of the Webs explore lists: its column titles (also the preview keys). */
+const SITE_GROUP = { sites: 'Sites', pages: 'Pages', sections: 'Sections', navigation: 'Navigation' } as const;
+/** The site's own header, menus and footer: a column of their own, apart from the page's content sections. */
+const NAV_SECTION_TYPES = ['navigation', 'nav-menu', 'footer'];
+const NAV_LABEL: Record<string, string> = { navigation: 'Navigation', 'nav-menu': 'Menus', footer: 'Footer' };
+
 async function fetchPreview(category: { id: string; title: string }, platforms: Platform[]): Promise<PreviewItem[]> {
   const scoped = { ...EMPTY_FILTERS, platforms };
   const fromScreens = (screens: Screen[]): PreviewItem[] =>
     screens.slice(0, PREVIEW_LIMIT).map((s) => ({ type: 'screen', id: s.id, name: s.name, url: s.url, app: null }));
 
+  // Only the few shown are asked for (the app list, the flow list — a batch, never the whole library).
   if (category.title === 'Categories') {
-    const apps = (await inspirationsApi.listApps(category.id)).filter((a) => a.platforms.some((p) => platforms.includes(p)));
-    return apps.slice(0, PREVIEW_LIMIT).map((a) => ({ type: 'app', id: a.id, name: a.name, url: null, app: a }));
+    const apps = (await inspirationsApi.appList({ platforms, industry: [category.id], limit: PREVIEW_LIMIT })).items;
+    return apps.map((a) => ({ type: 'app', id: a.id, name: a.name, url: null, app: a }));
   }
   if (category.title === 'Screens') {
     return fromScreens((await inspirationsApi.listScreens({ ...scoped, screenTypes: [category.id as ScreenType] }, 0, 'curated')).items);
@@ -123,11 +130,20 @@ async function fetchPreview(category: { id: string; title: string }, platforms: 
   if (category.title === 'UI Elements') {
     return fromScreens((await inspirationsApi.listScreens(scoped, 0, 'curated', { element: category.id })).items);
   }
+  // Webs, Sites side: a website's pages, a page type's pages, a section type's sections. A whole page shows its top.
+  const siteShots = (screens: Screen[]): PreviewItem[] =>
+    screens.slice(0, PREVIEW_LIMIT).map((s) => ({ type: 'screen', id: s.id, name: s.name, url: s.site?.kind === 'page' ? `${s.url}${s.url.includes('?') ? '&' : '?'}cover=1` : s.url, app: null }));
+  // A Site category previews as an In-app one does: the logos of the websites in it.
+  if (category.title === SITE_GROUP.sites) {
+    const apps = (await inspirationsApi.appList({ platforms: ['site'], only: 'site', industry: [category.id], limit: PREVIEW_LIMIT })).items;
+    return apps.map((a) => ({ type: 'app', id: a.id, name: a.name, url: null, app: a }));
+  }
+  if (category.title === SITE_GROUP.pages) return siteShots((await inspirationsApi.siteList({ kind: 'page', type: [category.id], limit: PREVIEW_LIMIT })).items);
+  if (category.title === SITE_GROUP.sections || category.title === SITE_GROUP.navigation) return siteShots((await inspirationsApi.siteList({ kind: 'section', type: [category.id], limit: PREVIEW_LIMIT })).items);
   if (category.title === 'Flows') {
-    const flows = (await inspirationsApi.listFlows(category.id)).filter((f) => platforms.includes(f.platform));
-    if (!flows.length) return [];
-    // The top flow in this category, previewed as its actual sequence of screens.
-    return fromScreens(await inspirationsApi.getScreens(flows[0].screenIds.slice(0, PREVIEW_LIMIT).filter(Boolean)));
+    // The top flow in this category, previewed as its actual sequence of screens (it comes with them).
+    const top = (await inspirationsApi.flowList({ platforms, category: category.id, limit: 1 })).items[0];
+    return top ? fromScreens(top.screens) : [];
   }
   return [];
 }
@@ -174,7 +190,12 @@ function HoverPreview({
   platforms: Platform[];
 }) {
   const isWeb = platforms.every(isDesktopPlatform);
-  const isScreens = category.title === 'Screens' || category.title === 'Flows' || category.title === 'UI Elements';
+  // Pictures of screens (and, on Sites, of pages, sections and navigation): the picture alone, no name under it.
+  // Logos (Categories, Sites) keep their name.
+  const isScreens = ['Screens', 'Flows', 'UI Elements', SITE_GROUP.pages, SITE_GROUP.sections, SITE_GROUP.navigation].includes(category.title);
+
+  // Sections and navigation are strips of a page, any height: fill the card's width at their own height, the card hugging them.
+  const isHug = isWeb && (category.title === SITE_GROUP.sections || category.title === SITE_GROUP.navigation);
 
   const key = previewKey(category, platforms);
   const { data } = useAsync(() => loadPreview(category, platforms), `preview-${key}`);
@@ -210,7 +231,7 @@ function HoverPreview({
 
   return createPortal(
     <div 
-      className={`ins-explore-cursor-preview ${isScreens ? 'is-screen' : ''} ${isWeb ? 'is-web' : ''}`}
+      className={`ins-explore-cursor-preview ${isScreens ? 'is-screen' : ''} ${isWeb ? 'is-web' : ''} ${isHug ? 'is-hug' : ''}`}
       style={{ position: 'fixed', top, left }}
     >
       {/* Every item stays mounted, stacked in one cell, and the cycle only
@@ -223,7 +244,7 @@ function HoverPreview({
               <img
                 src={inspirationsApi.mediaUrl(item.url) ?? item.url}
                 alt=""
-                className={`ins-explore-cursor-logo is-screen ${isWeb ? 'is-web' : ''}`}
+                className={`ins-explore-cursor-logo is-screen ${isWeb ? 'is-web' : ''} ${isHug ? 'is-hug' : ''}`}
               />
             ) : item.app ? (
               <AppLogo app={item.app} size={84} className="ins-explore-cursor-logo" />
@@ -262,6 +283,27 @@ export function ExploreView() {
   const rawPlatform = params.get('platform');
   const withPlatform = (href: string) =>
     rawPlatform ? `${href}${href.includes('?') ? '&' : '?'}platform=${encodeURIComponent(rawPlatform)}` : href;
+
+  // Webs holds two kinds of library, never mixed: web apps and websites. The gallery toolbar's Web Apps | Sites tabs
+  // switch the lists between them (Web Apps: categories, screens, UI elements, flows; Sites: sites, pages, sections, navigation).
+  const inWebs = isWebsPlatforms(platforms);
+  // Sites first: the Webs tab opens on the websites; Web Apps is kept in the address (?show=webapps), so Back from an
+  // app page, a reload or a shared link comes back to the same library.
+  const router = useRouter();
+  const pathname = usePathname();
+  const browse: 'webapps' | 'sites' = params.get('show') === 'webapps' ? 'webapps' : 'sites';
+  const setBrowse = (next: 'webapps' | 'sites') => {
+    const sp = new URLSearchParams(params.toString());
+    if (next === 'webapps') sp.set('show', 'webapps');
+    else sp.delete('show');
+    const qs = sp.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
+  const showSites = inWebs && browse === 'sites';
+  // The Sites side's numbers (never the pages): categories and page types from the pages, section types from the
+  // sections — the site list's own numbers, one small answer each.
+  const { data: pageNumbers } = useAsync(() => (inWebs ? inspirationsApi.siteList({ kind: 'page', numbers: true, limit: 1 }).then((p) => p.numbers ?? null) : Promise.resolve(null)), `explore:site-page-numbers:${inWebs}`);
+  const { data: sectionNumbers } = useAsync(() => (inWebs ? inspirationsApi.siteList({ kind: 'section', numbers: true, limit: 1 }).then((p) => p.numbers ?? null) : Promise.resolve(null)), `explore:site-section-numbers:${inWebs}`);
 
   const [hoveredCategory, setHoveredCategory] = useState<{ id: string, title: string } | null>(null);
   // The link under the pointer (or keyboard focus): its name is typed into the heading.
@@ -577,6 +619,51 @@ export function ExploreView() {
     },
   ].filter((group) => group.items.length > 0);
 
+  // The Sites side: each website, then its page types, section types and navigation, the most held first.
+  const sitesHref = (query: string) => `${INSPIRATIONS_ROUTES.sites}?platform=web${query ? `&${query}` : ''}`;
+  const byCount = <T extends { count: number }>(list: T[]) => [...list].sort((a, b) => b.count - a.count);
+  // Categories of the websites held (each site's app's), counted by pages.
+  const siteCategories = new Map((pageNumbers?.categories ?? []).map((c) => [c.value, c.count]));
+  const pageTypes = byCount((pageNumbers?.types ?? []).filter((t) => t.value !== 'other').map((t) => ({ type: t.value, label: pageTypeLabel(t.value), count: t.count })));
+  const sectionTypes = byCount((sectionNumbers?.types ?? []).map((t) => ({ type: t.value, label: sectionTypeLabel(t.value), count: t.count })));
+  const siteGroups = [
+    {
+      title: SITE_GROUP.sites,
+      // Shown as "Categories", as on the Web Apps side (the website categories); "Sites" stays its key, so its
+      // preview shows websites only.
+      heading: 'Categories',
+      section: 'categories' as SearchSection,
+      items: [...siteCategories.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_TAXONOMY_ITEMS).map(([industry, count]) => ({
+        key: industry,
+        label: INDUSTRY_LABEL[industry as keyof typeof INDUSTRY_LABEL] ?? industry,
+        emoji: taxonomyEmoji('industry', industry),
+        count,
+        href: sitesHref(`industry=${encodeURIComponent(industry)}`),
+      })),
+    },
+    {
+      title: SITE_GROUP.pages,
+      section: 'screens' as SearchSection,
+      // Short, as the other columns' words are: "Home", "Pricing", not "Landing Page", "Pricing Page".
+      items: pageTypes.slice(0, MAX_TAXONOMY_ITEMS).map((t) => ({ key: t.type, label: t.type === 'landing' ? 'Home' : t.label.replace(/ Page$/, ''), emoji: taxonomyEmoji('page', t.type), count: t.count, href: sitesHref(`type=${encodeURIComponent(t.type)}`) })),
+    },
+    {
+      title: SITE_GROUP.sections,
+      section: 'elements' as SearchSection,
+      items: sectionTypes.filter((t) => !NAV_SECTION_TYPES.includes(t.type)).slice(0, MAX_TAXONOMY_ITEMS).map((t) => ({ key: t.type, label: t.label, emoji: taxonomyEmoji('section', t.type), count: t.count, href: sitesHref(`tab=sections&type=${encodeURIComponent(t.type)}`) })),
+    },
+    {
+      title: SITE_GROUP.navigation,
+      section: 'elements' as SearchSection,
+      // In the order a page has them: the bar, its menus, the footer.
+      items: NAV_SECTION_TYPES.map((type) => sectionTypes.find((t) => t.type === type)).filter((t): t is NonNullable<typeof t> => Boolean(t))
+        .map((t) => ({ key: t.type, label: NAV_LABEL[t.type] ?? t.label, emoji: taxonomyEmoji('section', t.type), count: t.count, href: sitesHref(`tab=sections&type=${encodeURIComponent(t.type)}`) })),
+    },
+  ].filter((group) => group.items.length > 0);
+  const shownGroups = showSites ? siteGroups : taxonomyGroups;
+  // Sites' lists are built from every site page and section: until those are in, their placeholders hold the place.
+  const sitesWaiting = showSites && (!pageNumbers || !sectionNumbers);
+
   // The heading stays mounted through loading (only what's below it swaps
   // from placeholder to content), so its typed phrase starts once on first
   // paint instead of restarting when the taxonomy arrives.
@@ -586,26 +673,29 @@ export function ExploreView() {
       <div className="ins-explore-head">
         <div className="ins-explore-head-inner">
       <PageHeading title={<RotatingTitle override={hoveredLabel?.text} overrideEmoji={hoveredLabel?.emoji} />} />
-      {!loading && taxonomyGroups.length > 0 && (
+      {!loading && sitesWaiting && <ExploreTaxonomySkeleton sites />}
+      {!loading && !sitesWaiting && shownGroups.length > 0 && (
         <section
-          className="ins-explore-taxonomy"
+          // Keyed by the library on show, so switching Web Apps ↔ Sites fades the new lists in.
+          key={inWebs ? browse : 'all'}
+          className={`ins-explore-taxonomy${inWebs ? ' ins-switch-in' : ''}`}
           aria-label="Explore categories"
           // Heading for a link: start every link's preview now, so the card
           // is usually ready by the time the pointer reaches one (each loads
           // once per visit; see loadPreview).
           onPointerEnter={() => {
-            for (const group of taxonomyGroups) {
+            for (const group of shownGroups) {
               for (const item of group.items) void loadPreview({ id: item.key, title: group.title }, platforms).catch(() => undefined);
             }
           }}
         >
-          {taxonomyGroups.map((group) => (
+          {shownGroups.map((group) => (
             <div key={group.title} className="ins-explore-taxonomy-group">
-              <h2 className="ins-explore-taxonomy-title">
-                <button type="button" className="ins-explore-taxonomy-titlebtn" onClick={() => openSearch(group.section)}>
-                  {group.title}
-                </button>
-              </h2>
+                <h2 className="ins-explore-taxonomy-title">
+                  <button type="button" className="ins-explore-taxonomy-titlebtn" onClick={() => openSearch(group.section)}>
+                    {(group as { heading?: string }).heading ?? group.title}
+                  </button>
+                </h2>
               <ul className="ins-explore-taxonomy-list">
                 {group.items.map((item) => (
                   <li key={item.key}>
@@ -641,11 +731,15 @@ export function ExploreView() {
         </div>
       </div>
       {loading ? (
-        <ExploreSkeleton web={platforms.every(isDesktopPlatform)} />
+        <ExploreSkeleton web={platforms.every(isDesktopPlatform)} sites={showSites} />
       ) : (
       <>
       <Suspense fallback={null}>
-        <FilteredGallery counts={meta.counts} />
+        <FilteredGallery
+          counts={meta.counts}
+          onlyPlatform={inWebs ? (showSites ? 'site' : 'webapp') : undefined}
+          websSwitch={inWebs ? { value: browse, onChange: (next) => { setBrowse(next); setHoveredCategory(null); setHoveredLabel(null); } } : undefined}
+        />
       </Suspense>
 
       {mounted && hoveredCategory && (

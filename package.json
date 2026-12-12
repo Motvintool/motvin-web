@@ -4,6 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack -p 3001",
+    "check:lists": "vitest run src/lib/inspirations/listRules.test.ts src/lib/inspirations/answerShapes.test.ts src/lib/inspirations/guideCopiesSync.test.ts src/lib/inspirations/siteWordsSync.test.ts",
+    "prebuild": "npm run check:lists",
     "build": "next build",
     "start": "next start -p 3001",
     "lint": "eslint",

@@ -5,6 +5,8 @@
    Cookies Banner
    ========================================================================== */
 .cookies-banner {
+  /* Comes in softly once the page has loaded (CookieBanner waits for it). */
+  animation: cookies-banner-in 360ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
   position: fixed;
   bottom: 30px;
   right: 30px;
@@ -307,4 +309,12 @@
 /* A 320px phone: even at 20px the title ran into the close button; at 18px it clears it. */
 @media (max-width: 359px) {
   .cookies-title { font-size: 18px; line-height: 26px; }
+}
+
+@keyframes cookies-banner-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cookies-banner { animation: none; }
 }

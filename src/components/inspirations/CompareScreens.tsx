@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { inspirationsApi } from '@/lib/inspirations/api';
+import { inspirationsApi, type Counted } from '@/lib/inspirations/api';
 import { CloseIcon } from './Icons';
 import { ExpandButton, useExpandedPreview } from './PreviewExpand';
 import { focusOnOpen } from '@/lib/inspirations/focusOnOpen';
@@ -16,6 +16,10 @@ import { useAppPalette } from './AppPalette';
 import { SCREEN_PARAM } from './ScreenPreviewModal';
 import { Screenshot } from './Screenshot';
 import { useAsync } from './useAsync';
+import { useAppsByIds } from './useAppsByIds';
+import { useNearEnd, usePagedList } from './usePagedList';
+import { pagedDef } from '@/lib/inspirations/lists';
+import { LIST_STEP } from '@/lib/inspirations/listing';
 import { useScreenContextMenu } from './useScreenContextMenu';
 import { useSheet } from './useSheet';
 import { screenTitle } from '@/lib/inspirations/screenNaming';
@@ -26,6 +30,8 @@ export const COMPARE_WITH_PARAM = 'with';
 /** `&of=<app slug>`: the compare view opened from a screen preview, as its own modal over it on whatever page
  *  is showing (StackedCompare), rather than on that app's page. */
 export const COMPARE_OF_PARAM = 'of';
+/** The platform of the screen a stacked compare was opened from (an app on several compares that one). */
+export const COMPARE_ON_PARAM = 'on';
 
 /** The type the compare view opens on when none is asked for: login if the app has any, else its most common. */
 export function defaultCompareType(screens: Screen[]): string | null {
@@ -51,12 +57,12 @@ function subscribeNever() {
  * page, opened by `?compare=` (the "…" menus link to it), so it's linkable and
  * Back closes it.
  */
-export function CompareScreens({ app, screens }: { app: App; screens: Screen[] }) {
+export function CompareScreens({ app, types, version }: { app: App; types: Counted[]; version: string }) {
   const params = useSearchParams();
   const type = params.get(COMPARE_PARAM);
   // Opened from a screen preview: StackedCompare draws it, over the preview.
   if (!type || params.get(COMPARE_OF_PARAM)) return null;
-  return <CompareModal app={app} screens={screens} type={type} withSlug={params.get(COMPARE_WITH_PARAM)} />;
+  return <CompareModal app={app} types={types} version={version} type={type} withSlug={params.get(COMPARE_WITH_PARAM)} />;
 }
 
 /**
@@ -69,25 +75,30 @@ export function StackedCompare() {
   const type = params.get(COMPARE_PARAM);
   const slug = params.get(COMPARE_OF_PARAM);
   if (!type || !slug) return null;
-  return <StackedCompareFor slug={slug} type={type} withSlug={params.get(COMPARE_WITH_PARAM)} />;
+  return <StackedCompareFor slug={slug} type={type} withSlug={params.get(COMPARE_WITH_PARAM)} on={params.get(COMPARE_ON_PARAM)} />;
 }
 
-function StackedCompareFor({ slug, type, withSlug }: { slug: string; type: string; withSlug: string | null }) {
-  const { data } = useAsync(() => inspirationsApi.getApp(slug), `compare-of:${slug}`);
-  if (!data) return null;
+function StackedCompareFor({ slug, type, withSlug, on }: { slug: string; type: string; withSlug: string | null; on: string | null }) {
+  // The app's overview on the platform of the screen it was opened from (never its screens).
+  const { data } = useAsync(() => inspirationsApi.appOverview(slug, on), `compare-of:${slug}:${on ?? ''}`);
   // App screens only: a website's pages and sections are never compared as screens.
-  return <CompareModal app={data.app} screens={data.screens.filter((s) => !s.site)} type={type} withSlug={withSlug} stacked />;
+  if (!data || data.platform === 'site') return null;
+  return <CompareModal app={data.app} types={data.types} version={data.version} type={type} withSlug={withSlug} stacked />;
 }
 
 function CompareModal({
   app,
-  screens,
+  types,
+  version,
   type,
   withSlug,
   stacked = false,
 }: {
+  /** The app on one platform (its page, or its overview): its own side. */
   app: App;
-  screens: Screen[];
+  /** Its screen types with how many each (the type picker), in the version shown. */
+  types: Counted[];
+  version: string;
   type: string;
   withSlug: string | null;
   stacked?: boolean;
@@ -109,29 +120,48 @@ function CompareModal({
   const setLeftBrand = useCallback((hex: string | null) => setBrands((b) => (b.left === hex ? b : { ...b, left: hex })), []);
   const setRightBrand = useCallback((hex: string | null) => setBrands((b) => (b.right === hex ? b : { ...b, right: hex })), []);
 
-  const { data: ofType, loading } = useAsync(() => inspirationsApi.listScreensOfType(type), `compare-type:${type}`);
-  const { data: apps } = useAsync(() => inspirationsApi.listApps(), 'compare-apps');
 
-  // This app's types (the type picker), and every other app's screens of this type.
-  const ownTypes = useMemo(() => [...typeCounts(screens).entries()].sort((a, b) => b[1] - a[1]), [screens]);
-  const ownScreens = useMemo(() => screens.filter((s) => s.screenType === type), [screens, type]);
+  // This app's types (the type picker), and the other apps with screens of this type (only how many each).
+  const ownTypes = useMemo(() => types.map((t) => [t.value, t.count] as const), [types]);
+  const ownPlatform = app.platforms[0];
+  // Its own screens of this type only (the server's), in the version shown.
+  const { data: ownList } = useAsync(
+    () => inspirationsApi.typeScreens(type, app.id, [ownPlatform], version || undefined),
+    `compare-own:${type}:${app.id}:${ownPlatform}:${version}`,
+  );
+  const ownScreens = useMemo(() => ownList ?? [], [ownList]);
   // Phone screens are compared with phone screens, a web page with web pages: never across.
-  const ownFamily = familyOf(ownScreens[0]?.platform ?? screens[0]?.platform ?? app.platforms[0]);
+  const ownFamily = familyOf(ownPlatform);
+  const familyPlatforms = FAMILY_PLATFORMS[ownFamily];
+  // The apps with this type, most first (the asked-for one leading), a batch at a time — the menu loads more as it
+  // scrolls; never every app at once.
+  const typeList = usePagedList(
+    pagedDef(
+      `compare-type-apps:${type}:${ownFamily}:${app.id}:${withSlug ?? ''}`,
+      (offset, limit) => inspirationsApi.typeApps(type, familyPlatforms, app.id, { offset, limit, first: withSlug ?? undefined }).then((p) => ({ items: p.items, total: p.total, nextOffset: p.nextOffset })),
+      { step: LIST_STEP.showcase },
+    ),
+  );
+  const typeApps = typeList.ready ? typeList.items : null;
+  const appsLoading = !typeList.ready;
+  const menuEnd = useNearEnd(typeList.loadMore, typeList.hasMore);
+  // Only the apps that have this type (by id), never the whole app list.
+  const typeIds = useMemo(() => (typeApps ?? []).map((t) => t.appId), [typeApps]);
+  const appById = useAppsByIds(typeIds);
+  const appsKnown = typeIds.every((id) => appById.has(id));
   const others = useMemo(() => {
-    const byApp = new Map<string, Screen[]>();
-    for (const s of ofType ?? []) {
-      if (s.appId === app.id || familyOf(s.platform) !== ownFamily) continue;
-      byApp.set(s.appId, [...(byApp.get(s.appId) ?? []), s]);
-    }
-    const appById = new Map((apps ?? []).map((a) => [a.id, a]));
-    return [...byApp.entries()]
-      .map(([id, list]) => ({ app: appById.get(id), screens: list }))
-      .filter((o): o is { app: App; screens: Screen[] } => Boolean(o.app))
-      .sort((a, b) => b.screens.length - a.screens.length);
-  }, [ofType, apps, app.id, ownFamily]);
-  // The asked-for app if it has this type, else the one with the most.
+    return (typeApps ?? [])
+      .map(({ appId, count }) => ({ app: appById.get(appId), count }))
+      .filter((o): o is { app: App; count: number } => Boolean(o.app));
+  }, [typeApps, appById]);
+  // The asked-for app if it has this type, else the one with the most — and only its screens of this type.
   const other = others.find((o) => o.app.slug === withSlug) ?? others[0] ?? null;
-  const otherScreens = useMemo(() => other?.screens ?? [], [other]);
+  const { data: otherList, loading: otherLoading } = useAsync(
+    () => (other ? inspirationsApi.typeScreens(type, other.app.id, familyPlatforms) : Promise.resolve([] as Screen[])),
+    `compare-type-screens:${type}:${ownFamily}:${other?.app.id ?? ''}`,
+  );
+  const otherScreens = useMemo(() => otherList ?? [], [otherList]);
+  const loading = appsLoading || !appsKnown || otherLoading;
 
   // Where each side is. A different type or app starts both from the first.
   const [pos, setPos] = useState({ key: '', left: 0, right: 0 });
@@ -433,9 +463,10 @@ function CompareModal({
                             <AppLogo app={o.app} size={22} />
                             <span className="ins-context-menu-text">{o.app.name}</span>
                           </span>
-                          <span className="ins-compare-menu-count">{o.screens.length}</span>
+                          <span className="ins-compare-menu-count">{o.count}</span>
                         </button>
                       ))}
+                      {typeList.hasMore && <span ref={menuEnd} aria-hidden />}
                     </div>
                   )}
                 </div>
@@ -448,8 +479,8 @@ function CompareModal({
             </button>
           </div>
 
-          <BrandProbe app={app} screens={screens} version={app.currentVersion ?? ''} onBrand={setLeftBrand} />
-          {other ? <OtherBrandProbe key={other.app.id} app={other.app} family={ownFamily} onBrand={setRightBrand} /> : null}
+          <OverviewBrandProbe app={app} platform={ownPlatform} onBrand={setLeftBrand} />
+          {other ? <OverviewBrandProbe key={other.app.id} app={other.app} platform={ownPlatform} onBrand={setRightBrand} /> : null}
 
           <div className="ins-screen-preview-filmstrip-wrap ins-compare-stage" ref={stageRef}>
             <CompareSide
@@ -940,28 +971,22 @@ function BrandProbe({ app, screens, version, onBrand }: { app: App; screens: Scr
 }
 
 /**
- * The other app's colour from all its screens (its current capture), not
- * just this type's, which can be dominated by one screen's photo; it then
- * matches that app's own Palette button, and shares its cache.
+ * An app's colour from an even sample of its screens on this platform's newest capture (its overview, never all its
+ * screens) — the same sample as that app's own Palette button, so the two always agree and share the cache.
  */
-function OtherBrandProbe({ app, family, onBrand }: { app: App; family: PlatformFamily; onBrand: (hex: string | null) => void }) {
-  const { data } = useAsync(() => inspirationsApi.getApp(app.slug), `compare-app:${app.slug}`);
-  // Its screens on the platform being compared, from that platform's newest capture.
-  const onFamily = useMemo(() => (data ? data.screens.filter((s) => familyOf(s.platform) === family) : []), [data, family]);
-  const version = useMemo(() => {
-    const own = (data?.app.versions ?? []).filter((v) => onFamily.some((s) => s.version === v.id));
-    return own.reduce<(typeof own)[number] | null>((best, v) => (!best || v.capturedAt > best.capturedAt ? v : best), null)?.id ?? '';
-  }, [data, onFamily]);
-  const screens = useMemo(() => onFamily.filter((s) => !version || s.version === version), [onFamily, version]);
+function OverviewBrandProbe({ app, platform, onBrand }: { app: App; platform: string; onBrand: (hex: string | null) => void }) {
+  const { data } = useAsync(() => inspirationsApi.appOverview(app.slug, platform), `compare-brand:${app.slug}:${platform}`);
   useEffect(() => {
     if (!data) onBrand(null);
   }, [data, onBrand]);
-  return data ? <BrandProbe app={data.app} screens={screens} version={version} onBrand={onBrand} /> : null;
+  return data ? <BrandProbe app={data.app} screens={data.paletteSample} version={data.version} onBrand={onBrand} /> : null;
 }
 
 /** Phone or browser: screens are only compared within one. */
 type PlatformFamily = 'mobile' | 'browser';
 const familyOf = (platform: string | undefined): PlatformFamily => (platform === 'ios' ? 'mobile' : 'browser');
+/** The platforms each family covers, as the server is asked for them. */
+const FAMILY_PLATFORMS: Record<PlatformFamily, string[]> = { mobile: ['ios'], browser: ['webapp', 'site'] };
 
 /** A padlock, shut when locked, its shackle open when not. */
 function LockIcon({ locked }: { locked: boolean }) {

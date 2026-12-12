@@ -8,7 +8,7 @@ import { inspirationsApi } from '@/lib/inspirations/api';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { splitScreenItemId } from '@/lib/inspirations/savedItems';
 import { isDesktopPlatform, type App, type CollectionItem, type Platform, type Screen } from '@/lib/inspirations/types';
-import { inSection, isWebsiteItem, itemPlatforms, readSavedAppId } from '@/lib/inspirations/savedApps';
+import { inSection, isWebsiteItem, itemPlatforms, readSavedAppId, savedAppCandidates } from '@/lib/inspirations/savedApps';
 import { browsedPlatforms } from '@/lib/inspirations/filters';
 import { AppCard } from '../AppCard';
 import { CollectionCard } from '../CollectionCard';
@@ -24,10 +24,10 @@ import { PatternCard } from '../PatternCard';
 import { ScreenGrid } from '../ScreenGrid';
 import { isSitePage, isSiteSection, SiteGrid } from '../SitePages';
 import { StoreShotsCard } from '../StoreShotsCard';
-import { useApps } from '../useApps';
+import { useAppsByIds } from '../useAppsByIds';
 import { useAsync } from '../useAsync';
 import { useToast } from '../Toast';
-import { useDeleteCollection } from '../useDeleteCollection';
+import { useAskDeleteCollection } from '../useDeleteCollection';
 import { useLibrary } from '../useLibrary';
 import { sameItem, useRemoveWithUndo } from '../useRemoveWithUndo';
 import { useScreensByIds } from '../useScreensByIds';
@@ -45,6 +45,8 @@ const COLLECTION_TABS: { id: SavedTab; label: string }[] = [
   { id: 'flows', label: 'Flows' },
   { id: 'patterns', label: 'Patterns' },
 ];
+/** Webs' Web Apps side: the same, its first tab named for what it holds, as the Sites side names its own. */
+const WEB_APP_TABS: { id: SavedTab; label: string }[] = COLLECTION_TABS.map((t) => (t.id === 'apps' ? { ...t, label: 'Web Apps' } : t));
 /** Sites: the sites saved, and their whole pages and sections — as a site's own page has them. */
 const SITE_TABS: { id: SavedTab; label: string }[] = [
   { id: 'apps', label: 'Sites' },
@@ -73,8 +75,9 @@ export function SavedView() {
   const router = useRouter();
   const pathname = usePathname();
   const { collections, createCollection, renameCollection } = useLibrary();
-  const deleteWithUndo = useDeleteCollection();
-  const apps = useApps();
+  const askDelete = useAskDeleteCollection();
+  // Only the apps the saved things are of (every collection's, for the cards) — never the whole app list.
+  const apps = useAppsByIds(savedAppCandidates(collections.flatMap((c) => c.items)));
   const { show } = useToast();
   // Takes one thing out, and says so.
   const removeWithUndo = useRemoveWithUndo();
@@ -140,7 +143,7 @@ export function SavedView() {
         ? 'sites'
         : 'webapps';
   const items = websShow ? sectionItems.filter((item) => isSiteItem(item) === (websShow === 'sites')) : sectionItems;
-  const tabs = websShow === 'sites' ? SITE_TABS : COLLECTION_TABS;
+  const tabs = websShow === 'sites' ? SITE_TABS : websShow === 'webapps' ? WEB_APP_TABS : COLLECTION_TABS;
 
   // App screens, and a website's pages and sections apart from them (their own tab, never "screens").
   const screenIds = items.filter((i) => i.type === 'screen' && !isWebsiteItem(i, appPlatforms)).map((i) => i.id);
@@ -173,17 +176,15 @@ export function SavedView() {
 
   const flowIds = items.filter((i) => i.type === 'flow').map((i) => i.id);
   const { data: flows, loading: flowsLoading } = useAsync(
-    async () => {
-      const found = await Promise.all(flowIds.map((id) => inspirationsApi.getFlow(id)));
-      return found.filter(Boolean).map((f) => f!);
-    },
+    // The saved flows with their screens, in one request (never one per flow).
+    () => (flowIds.length ? inspirationsApi.flowsByIds(flowIds) : Promise.resolve([])),
     `saved-flows:${flowIds.join(',')}`,
   );
 
   const patternIds = items.filter((i) => i.type === 'pattern').map((i) => i.id);
-  const { data: allPatterns } = useAsync(() => inspirationsApi.listPatterns(), 'patterns');
-  // Patterns saved from their own page, by the pattern's plain id.
-  const patterns = (allPatterns ?? []).filter((p) => patternIds.includes(p.id));
+  // Patterns saved from their own page, by the pattern's plain id — only those asked for.
+  const { data: savedPatterns } = useAsync(() => inspirationsApi.patternsByIds(patternIds), `saved-patterns:${patternIds.join(',')}`);
+  const patterns = savedPatterns ?? [];
 
   const savedAppIds = items.filter((i) => i.type === 'app').map((i) => i.id);
   // Each saved app on the platform it was saved on ("claude@webapp" is Claude as a web app); one saved
@@ -436,14 +437,12 @@ export function SavedView() {
             aria-label="Delete collection"
             title="Delete collection"
             onClick={() => {
-              void askConfirm({
-                title: `Delete “${collection.name}”?`,
-                description: 'This will delete the collection and everything saved in it.',
-                confirmLabel: 'Delete collection',
+              // From the side being looked at (Apps, Web Apps or Sites): the other sides' items stay.
+              void askDelete(collection, {
+                label: websShow === 'sites' ? 'Sites' : websShow === 'webapps' ? 'Web Apps' : 'Apps',
+                holds: (item) => inSection(item, section, appPlatforms) && (!websShow || isSiteItem(item) === (websShow === 'sites')),
               }).then((ok) => {
-                if (!ok) return;
-                deleteWithUndo(collection.id);
-                router.push(INSPIRATIONS_ROUTES.collections);
+                if (ok) router.push(`${INSPIRATIONS_ROUTES.collections}${webSection ? '?platform=web' : ''}`);
               });
             }}
           >
@@ -588,6 +587,7 @@ export function SavedView() {
                 <FlowList
                   entries={flows ?? []}
                   apps={apps}
+                  stepped
                   onRemove={(flow) => {
                     void askConfirm({ title: `Remove “${flow.name}”?`, description: `It will be removed from “${collection.name}”.` }).then((ok) => {
                       if (ok) removeItem(collection.id, { type: 'flow', id: flow.id });
@@ -686,9 +686,9 @@ export function SavedView() {
                 ) : (
                   <EmptyState
                     play
-                    title="No saved apps"
-                    description="Hover any app and press Save to keep it here."
-                    action={{ label: 'Explore apps', href: inSectionHref(webSection ? `${INSPIRATIONS_ROUTES.apps}?show=webapps` : INSPIRATIONS_ROUTES.apps) }}
+                    title={webSection ? 'No saved web apps' : 'No saved apps'}
+                    description={webSection ? 'Hover any web app and press Save to keep it here.' : 'Hover any app and press Save to keep it here.'}
+                    action={{ label: webSection ? 'Explore web apps' : 'Explore apps', href: inSectionHref(webSection ? `${INSPIRATIONS_ROUTES.apps}?show=webapps` : INSPIRATIONS_ROUTES.apps) }}
                   />
                 )
               ) : appPreviewsLoading ? (

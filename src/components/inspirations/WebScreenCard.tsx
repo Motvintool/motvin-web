@@ -8,6 +8,7 @@ import { AppLogo } from './AppLogo';
 import { Screenshot } from './Screenshot';
 import { SCREEN_PARAM } from './ScreenPreviewModal';
 import { screenTitle } from '@/lib/inspirations/screenNaming';
+import { useAppName } from './AppNames';
 
 function isPlainClick(event: React.MouseEvent) {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
@@ -31,6 +32,8 @@ export function WebScreenCard({
   showApp?: boolean;
   showMeta?: boolean;
 }) {
+  // What a screen reader says for the select circle: the app and the screen ("Uxcel Splash"), not the screen alone.
+  const ringName = [useAppName(screen.appId) ?? app?.name, screenTitle(screen)].filter(Boolean).join(' ');
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -46,7 +49,7 @@ export function WebScreenCard({
           <button
             type="button"
             className={`ins-card-select-ring ${selected ? 'is-selected' : ''}`}
-            aria-label={selected ? `Deselect ${screenTitle(screen)}` : `Select ${screenTitle(screen)}`}
+            aria-label={selected ? `Deselect ${ringName}` : `Select ${ringName}`}
             aria-pressed={selected}
             onClick={(event) => {
               event.preventDefault();

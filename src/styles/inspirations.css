@@ -813,24 +813,32 @@ body {
 .ins-search-modal.is-searching .ins-search-modal-results { flex: 0 1 auto; min-height: 0; height: auto; }
 .ins-search-modal-nav { display: flex; flex-direction: column; gap: 4px; padding: 20px; background: linear-gradient(90deg, #fff, rgba(255,255,255,0)); }
 .ins-search-modal-nav button { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 24px; border-radius: 999px; color: #1d1d1d; font-size: 16px; text-align: left; }
-.ins-search-modal-nav button img { display: block; flex: none; width: auto; height: 20px; max-width: 20px; object-fit: contain; }
+.ins-search-modal-nav button img { display: block; flex: none; box-sizing: border-box; width: 20px; height: 20px; object-fit: contain; }
+/* Most of the modal's icons are drawn ~15px inside a 20px square; Screens (grid) and UI Elements (list) are drawn
+   edge to edge. Inset to match, so every icon looks the same size and every label starts at the same place. */
+.ins-search-modal img[src$="/search-modal/icons/grid.svg"] { box-sizing: border-box; padding: 2.5px; object-fit: contain; }
+.ins-search-modal img[src$="/search-modal/icons/list.svg"] { box-sizing: border-box; padding: 1.5px; object-fit: contain; }
 .ins-search-modal-nav button.is-active, .ins-search-modal-nav button:hover { background: #e6e6e6; }
+/* The icons are drawn in fixed colours (Top rated's dark, the rest grey); here each is grey, and dark on the
+   picked section only (hovering keeps it grey), so the dark icon follows the selection. */
+.ins-search-modal-nav button img { filter: brightness(0); opacity: 0.32; transition: opacity 120ms ease; }
+.ins-search-modal-nav button.is-active img { opacity: 0.72; }
 .ins-search-modal-results { height: 100%; min-width: 0; padding: 16px 24px 16px; overflow-y: auto; }
 /* The column's foot fades out, so what scrolls on below reads as continuing rather than cut off at the edge.
    A mask on the scroller itself: it stays at the bottom of the view as the list moves under it. */
 .ins-search-modal-results {
   /* Long and eased in and out (a cosine curve in fine stops): the fade starts and ends without a visible edge,
      so the list melts away rather than ending at a line. The fade is short, so only the last row or so dims. */
-  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1.000) calc(100% - 112px), rgba(0, 0, 0, 0.983) calc(100% - 103px), rgba(0, 0, 0, 0.933) calc(100% - 93px), rgba(0, 0, 0, 0.854) calc(100% - 84px), rgba(0, 0, 0, 0.750) calc(100% - 75px), rgba(0, 0, 0, 0.629) calc(100% - 65px), rgba(0, 0, 0, 0.500) calc(100% - 56px), rgba(0, 0, 0, 0.371) calc(100% - 47px), rgba(0, 0, 0, 0.250) calc(100% - 37px), rgba(0, 0, 0, 0.146) calc(100% - 28px), rgba(0, 0, 0, 0.067) calc(100% - 19px), rgba(0, 0, 0, 0.017) calc(100% - 9px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1.000) calc(100% - 112px), rgba(0, 0, 0, 0.983) calc(100% - 103px), rgba(0, 0, 0, 0.933) calc(100% - 93px), rgba(0, 0, 0, 0.854) calc(100% - 84px), rgba(0, 0, 0, 0.750) calc(100% - 75px), rgba(0, 0, 0, 0.629) calc(100% - 65px), rgba(0, 0, 0, 0.500) calc(100% - 56px), rgba(0, 0, 0, 0.371) calc(100% - 47px), rgba(0, 0, 0, 0.250) calc(100% - 37px), rgba(0, 0, 0, 0.146) calc(100% - 28px), rgba(0, 0, 0, 0.067) calc(100% - 19px), rgba(0, 0, 0, 0.017) calc(100% - 9px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1.000) calc(100% - 56px), rgba(0, 0, 0, 0.983) calc(100% - 52px), rgba(0, 0, 0, 0.933) calc(100% - 46px), rgba(0, 0, 0, 0.854) calc(100% - 42px), rgba(0, 0, 0, 0.750) calc(100% - 38px), rgba(0, 0, 0, 0.629) calc(100% - 32px), rgba(0, 0, 0, 0.500) calc(100% - 28px), rgba(0, 0, 0, 0.371) calc(100% - 24px), rgba(0, 0, 0, 0.250) calc(100% - 18px), rgba(0, 0, 0, 0.146) calc(100% - 14px), rgba(0, 0, 0, 0.067) calc(100% - 10px), rgba(0, 0, 0, 0.017) calc(100% - 4px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1.000) calc(100% - 56px), rgba(0, 0, 0, 0.983) calc(100% - 52px), rgba(0, 0, 0, 0.933) calc(100% - 46px), rgba(0, 0, 0, 0.854) calc(100% - 42px), rgba(0, 0, 0, 0.750) calc(100% - 38px), rgba(0, 0, 0, 0.629) calc(100% - 32px), rgba(0, 0, 0, 0.500) calc(100% - 28px), rgba(0, 0, 0, 0.371) calc(100% - 24px), rgba(0, 0, 0, 0.250) calc(100% - 18px), rgba(0, 0, 0, 0.146) calc(100% - 14px), rgba(0, 0, 0, 0.067) calc(100% - 10px), rgba(0, 0, 0, 0.017) calc(100% - 4px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
   /* The fade ends a little above the panel's foot, not against it. */
   margin-bottom: 16px;
 }
 .ins-search-modal-body.has-nav > .ins-search-modal-results { height: calc(100% - 16px); }
 /* Scrolled down, the top fades too, so the list reads as running on above as well as below. */
 .ins-search-modal-results.is-scrolled {
-  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.000) 0px, rgba(0, 0, 0, 0.017) 5px, rgba(0, 0, 0, 0.067) 11px, rgba(0, 0, 0, 0.146) 16px, rgba(0, 0, 0, 0.250) 21px, rgba(0, 0, 0, 0.371) 27px, rgba(0, 0, 0, 0.500) 32px, rgba(0, 0, 0, 0.629) 37px, rgba(0, 0, 0, 0.750) 43px, rgba(0, 0, 0, 0.854) 48px, rgba(0, 0, 0, 0.933) 53px, rgba(0, 0, 0, 0.983) 59px, rgba(0, 0, 0, 1.000) 64px, rgba(0, 0, 0, 1.000) calc(100% - 112px), rgba(0, 0, 0, 0.983) calc(100% - 103px), rgba(0, 0, 0, 0.933) calc(100% - 93px), rgba(0, 0, 0, 0.854) calc(100% - 84px), rgba(0, 0, 0, 0.750) calc(100% - 75px), rgba(0, 0, 0, 0.629) calc(100% - 65px), rgba(0, 0, 0, 0.500) calc(100% - 56px), rgba(0, 0, 0, 0.371) calc(100% - 47px), rgba(0, 0, 0, 0.250) calc(100% - 37px), rgba(0, 0, 0, 0.146) calc(100% - 28px), rgba(0, 0, 0, 0.067) calc(100% - 19px), rgba(0, 0, 0, 0.017) calc(100% - 9px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.000) 0px, rgba(0, 0, 0, 0.017) 5px, rgba(0, 0, 0, 0.067) 11px, rgba(0, 0, 0, 0.146) 16px, rgba(0, 0, 0, 0.250) 21px, rgba(0, 0, 0, 0.371) 27px, rgba(0, 0, 0, 0.500) 32px, rgba(0, 0, 0, 0.629) 37px, rgba(0, 0, 0, 0.750) 43px, rgba(0, 0, 0, 0.854) 48px, rgba(0, 0, 0, 0.933) 53px, rgba(0, 0, 0, 0.983) 59px, rgba(0, 0, 0, 1.000) 64px, rgba(0, 0, 0, 1.000) calc(100% - 112px), rgba(0, 0, 0, 0.983) calc(100% - 103px), rgba(0, 0, 0, 0.933) calc(100% - 93px), rgba(0, 0, 0, 0.854) calc(100% - 84px), rgba(0, 0, 0, 0.750) calc(100% - 75px), rgba(0, 0, 0, 0.629) calc(100% - 65px), rgba(0, 0, 0, 0.500) calc(100% - 56px), rgba(0, 0, 0, 0.371) calc(100% - 47px), rgba(0, 0, 0, 0.250) calc(100% - 37px), rgba(0, 0, 0, 0.146) calc(100% - 28px), rgba(0, 0, 0, 0.067) calc(100% - 19px), rgba(0, 0, 0, 0.017) calc(100% - 9px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.000) 0px, rgba(0, 0, 0, 0.017) 5px, rgba(0, 0, 0, 0.067) 11px, rgba(0, 0, 0, 0.146) 16px, rgba(0, 0, 0, 0.250) 21px, rgba(0, 0, 0, 0.371) 27px, rgba(0, 0, 0, 0.500) 32px, rgba(0, 0, 0, 0.629) 37px, rgba(0, 0, 0, 0.750) 43px, rgba(0, 0, 0, 0.854) 48px, rgba(0, 0, 0, 0.933) 53px, rgba(0, 0, 0, 0.983) 59px, rgba(0, 0, 0, 1.000) 64px, rgba(0, 0, 0, 1.000) calc(100% - 56px), rgba(0, 0, 0, 0.983) calc(100% - 52px), rgba(0, 0, 0, 0.933) calc(100% - 46px), rgba(0, 0, 0, 0.854) calc(100% - 42px), rgba(0, 0, 0, 0.750) calc(100% - 38px), rgba(0, 0, 0, 0.629) calc(100% - 32px), rgba(0, 0, 0, 0.500) calc(100% - 28px), rgba(0, 0, 0, 0.371) calc(100% - 24px), rgba(0, 0, 0, 0.250) calc(100% - 18px), rgba(0, 0, 0, 0.146) calc(100% - 14px), rgba(0, 0, 0, 0.067) calc(100% - 10px), rgba(0, 0, 0, 0.017) calc(100% - 4px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.000) 0px, rgba(0, 0, 0, 0.017) 5px, rgba(0, 0, 0, 0.067) 11px, rgba(0, 0, 0, 0.146) 16px, rgba(0, 0, 0, 0.250) 21px, rgba(0, 0, 0, 0.371) 27px, rgba(0, 0, 0, 0.500) 32px, rgba(0, 0, 0, 0.629) 37px, rgba(0, 0, 0, 0.750) 43px, rgba(0, 0, 0, 0.854) 48px, rgba(0, 0, 0, 0.933) 53px, rgba(0, 0, 0, 0.983) 59px, rgba(0, 0, 0, 1.000) 64px, rgba(0, 0, 0, 1.000) calc(100% - 56px), rgba(0, 0, 0, 0.983) calc(100% - 52px), rgba(0, 0, 0, 0.933) calc(100% - 46px), rgba(0, 0, 0, 0.854) calc(100% - 42px), rgba(0, 0, 0, 0.750) calc(100% - 38px), rgba(0, 0, 0, 0.629) calc(100% - 32px), rgba(0, 0, 0, 0.500) calc(100% - 28px), rgba(0, 0, 0, 0.371) calc(100% - 24px), rgba(0, 0, 0, 0.250) calc(100% - 18px), rgba(0, 0, 0, 0.146) calc(100% - 14px), rgba(0, 0, 0, 0.067) calc(100% - 10px), rgba(0, 0, 0, 0.017) calc(100% - 4px), rgba(0, 0, 0, 0.000) calc(100% - 0px));
 }
 /* Typed results hug their list, so there's nothing running on below to fade into: shown whole. */
 .ins-search-modal.is-searching .ins-search-modal-results { -webkit-mask-image: none; mask-image: none; }
@@ -848,11 +856,34 @@ body {
 .ins-search-modal-item:hover, .ins-search-modal-item.is-active { background: #e9e9e9; }
 .ins-search-modal-item-mark { display: grid; place-items: center; flex: none; width: 38px; height: 38px; overflow: hidden; border-radius: 8px; background: #e6e6e6; color: #121212; font-size: 16px; font-weight: 600; }
 .ins-search-modal-item-mark img { width: 38px; height: 38px; object-fit: cover; }
+/* On a highlighted row the icon's box goes a shade darker grey: the same grey as the highlight, it would melt into it. */
+.ins-search-modal-item:hover .ins-search-modal-item-mark, .ins-search-modal-item.is-active .ins-search-modal-item-mark,
+.ins-search-search-action:hover > span, .ins-search-search-action:focus-visible > span, .ins-search-search-action.is-active > span { background: #dcdcdc; }
+.ins-search-modal-item-mark img.is-kind { width: 20px; height: 20px; object-fit: contain; filter: brightness(0); opacity: 0.9; }
 .ins-search-modal-item span:last-child { display: grid; gap: 0; min-width: 0; }
 .ins-search-modal-item strong, .ins-search-modal-item small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ins-search-modal-item strong { font-size: 16px; font-weight: 400; }
 .ins-search-modal-item small { color: #626262; font-size: 14px; }
 .ins-search-modal-empty { padding: 16px 20px; color: #777; font-size: 16px; }
+/* "+ N more": the suggestion rows cut for room, opened in place — a small grey chip lined up with the rows' names,
+   apart from the rows themselves; darker on hover or the arrow keys. Scoped as .ins-search-modal's own button reset is
+   (".ins-search-modal button { background: none }"), which would otherwise wipe its fill. */
+.ins-search-modal .ins-search-show-all { display: block; width: fit-content; margin: 4px 0 10px 66px; padding: 5px 12px; border-radius: 8px; background: #e8e8e8; color: #444; font: inherit; font-size: 14px; font-weight: 500; line-height: 1.2; text-align: left; }
+.ins-search-modal .ins-search-show-all:hover, .ins-search-modal .ins-search-show-all:focus-visible, .ins-search-modal .ins-search-show-all.is-active { background: #dcdcdc; color: #121212; outline: none; }
+/* A row's number while counted: a quiet bar holding its place; and none found, greyed. */
+.ins-search-search-action-count.is-waiting { display: block; width: 64px; height: 12px; border-radius: 6px; background: #e4e4e4; animation: ins-count-wait 1.2s ease-in-out infinite; }
+@keyframes ins-count-wait { 50% { opacity: 0.5; } }
+@media (prefers-reduced-motion: reduce) { .ins-search-search-action-count.is-waiting { animation: none; } }
+.ins-search-search-action-count.is-none { color: #aaa; }
+.ins-search-search-action.is-empty { color: #aaa; cursor: default; }
+.ins-search-search-action.is-empty:hover { background: none; }
+.ins-search-search-action.is-empty > span { opacity: 0.5; }
+/* The typed letters in a row's name: bold, in indigo (the text itself, no background). */
+.ins-search-hit { background: none; color: #4f46e5; font-weight: 600; }
+/* A UI element's count beside its name, quiet. */
+.ins-search-element-count { margin-left: 6px; color: #777; font-size: 14px; }
+/* Text in Screenshot's count, at the row's end, as quiet as the other rows' hints. */
+.ins-search-search-action-count { margin-left: auto; color: #777; font-size: 14px; white-space: nowrap; }
 .ins-search-suggestion-elements { padding-top: 16px; }
 .ins-search-suggestion-footer { margin: 0; padding: 20px 8px 0; color: rgba(18, 18, 18, 0.5); font-size: 16px; }
 .ins-search-suggestion-footer a { padding: 0; color: inherit; font: inherit; text-decoration: underline; }
@@ -985,6 +1016,11 @@ body {
 .ins-search-top-screens button.is-featured .ins-search-top-screen-preview .is-front { box-shadow: 8px 0 20px rgba(0, 0, 0, 0.12); }
 .ins-search-top-screen-fade { position: absolute; right: 0; bottom: 0; left: 0; z-index: 2; height: 63px; background: linear-gradient(to bottom, rgba(230, 230, 230, 0), #e6e6e6); pointer-events: none; transition: background 160ms ease; }
 .ins-search-top-screens button.is-active .ins-search-top-screen-fade, .ins-search-top-screens button:hover .ins-search-top-screen-fade { background: linear-gradient(to bottom, rgba(221, 221, 221, 0), #dddddd); }
+/* Web pages are short and wide: a phone-tall fade would cover the whole page picture, so theirs only softens the
+   bottom edge, and the small cards' pages are drawn a little larger. */
+.ins-search-top-screens button.is-web .ins-search-top-screen-fade { height: 6px; }
+.ins-search-top-screens button.is-web:not(.is-featured) .ins-search-top-screen-preview { right: 10px; width: 112px; height: 72px; }
+.ins-search-top-screens button.is-web:not(.is-featured) .ins-search-top-screen-preview img { width: 100px; height: 66px; }
 .ins-search-top-elements { display: flex; flex-wrap: wrap; gap: 12px; }
 .ins-search-top-elements button { display: inline-flex; align-items: center; gap: 4px; height: 42px; padding: 0 16px 0 12px; border-radius: 999px; background: #e6e6e6; color: #000; font-size: 15px; font-weight: 500; white-space: nowrap; transition: background 160ms ease; }
 .ins-search-top-elements button.is-active, .ins-search-top-elements button:hover { background: #dddddd; }
@@ -1102,6 +1138,8 @@ body {
   margin-top: 16px;
   margin-bottom: 38px;
 }
+/* Explore: the categories columns sit closer under the big title. */
+.ins-explore-head .ins-pagehead { margin-bottom: 24px; }
 
 /* The search page's "Results for “…”" heading gets a little more room above its toolbar. */
 .ins-pagehead:has(.ins-title-query) {
@@ -1371,6 +1409,32 @@ html:has(.ins-explore-view) {
   width: 240px;
   aspect-ratio: 16 / 10;
   object-position: top center;
+}
+
+/* Sections and navigation: the full picture at the card's width, its own
+   height — nothing cropped. The card hugs the picture showing: the others
+   sit over it out of flow instead of setting the height. */
+.ins-explore-cursor-logo.is-screen.is-web.is-hug {
+  aspect-ratio: auto;
+  height: auto;
+  /* No taller than the old 16:10 card (240 × 10/16); a taller section shows its top. */
+  max-height: 150px;
+  object-fit: cover;
+}
+/* Every web picture card (pages, sections, navigation, screens) has gentler
+   corners: with the full 24px curve a thin strip reads as a pill. */
+.ins-explore-cursor-preview.is-screen.is-web {
+  border-radius: 12px;
+}
+.ins-explore-cursor-logo.is-screen.is-web {
+  border-radius: 4px;
+}
+.ins-explore-cursor-preview.is-hug .ins-explore-cursor-stack {
+  position: relative;
+}
+.ins-explore-cursor-preview.is-hug .ins-explore-cursor-slide:not(.is-active) {
+  position: absolute;
+  inset: 0 0 auto 0;
 }
 
 .ins-explore-cursor-title {
@@ -1922,6 +1986,80 @@ body.ins-toolbar-was-docked:not(.ins-toolbar-docked) .ins-header-content > :not(
 .ins-fpill:hover {
   border-color: var(--ins-border-strong);
 }
+
+/* Explore on Webs: one pill holding the Explore menu and the library on show (Web Apps or Sites) on a faint tint
+   that switches it — same size and weight as the pill's own words, so the two read as one calm control. The
+   pill's border is the wrapper's. */
+.ins-fpill-joined {
+  /* Above the gallery, so the chip's tooltip (which hangs over the first row of cards) is never drawn under a
+     card — also while the chip is pressed, when its press effect puts it on a layer of its own. */
+  position: relative;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  height: 44px;
+  padding-right: 4px;
+  border: 1px solid var(--ins-border);
+  border-radius: var(--ins-radius-pill);
+  background: var(--ins-card);
+  box-sizing: border-box;
+  transition: border-color var(--ins-fast) var(--ins-ease);
+}
+.ins-fpill-joined:hover { border-color: var(--ins-border-strong); }
+.ins-fpill-joined > .ins-fpill {
+  height: 42px;
+  padding-right: 14px;
+  border-color: transparent;
+  background: transparent;
+}
+.ins-fpill-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px 0 14px;
+  border: 0;
+  border-radius: var(--ins-radius-pill);
+  background: var(--ins-hover);
+  color: var(--ins-text);
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: background var(--ins-fast) var(--ins-ease), scale 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ins-fpill-chip:hover { background: var(--ins-input); }
+.ins-fpill-chip:active { scale: 0.96; }
+.ins-fpill-chip:focus-visible { outline: 2px solid var(--ins-text); outline-offset: 2px; }
+.ins-fpill-chip-icon { flex: none; color: var(--ins-muted); }
+/* On a phone the toolbar pills are 38px (see the 759px block): the joined pill matches them. */
+@media (max-width: 759px) {
+  .ins-fpill-joined { height: 38px; }
+  .ins-fpill-joined > .ins-fpill { height: 36px; }
+  .ins-fpill-chip { height: 30px; font-size: 15px; }
+}
+/* "Switch to Sites": the black tooltip, under the chip, on hover or keyboard focus. */
+.ins-flow-tip.ins-flow-tip--below { top: calc(100% + 10px); bottom: auto; transform: translate(-50%, -4px); }
+.ins-flow-tip.ins-flow-tip--below::before { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: #111; }
+.ins-fpill-chip:hover .ins-flow-tip--below,
+.ins-fpill-chip:focus-visible .ins-flow-tip--below { opacity: 1; transform: translate(-50%, 0); }
+/* Pressed: the tooltip has done its job; it waits for the next hover. */
+.ins-fpill-chip[data-tip-off] .ins-flow-tip--below { opacity: 0; transform: translate(-50%, -4px); transition-duration: 0s; }
+.ins-fpill-chip-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  animation: ins-fpill-chip-in 180ms var(--ins-ease);
+}
+@keyframes ins-fpill-chip-in {
+  from { opacity: 0; translate: 0 3px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ins-fpill-chip-word { animation: none; }
+}
+
 
 /* Applied reads as the strongest element in the row: the 1px border thickens
    via an inset shadow so the pill's height never shifts. */
@@ -2808,6 +2946,159 @@ select.ins-input {
 
 .ins-web-card-controls {
   background: linear-gradient(to bottom, transparent, #fafafa);
+}
+
+/* Explore on Webs: the first card, a door to the other library (LibraryDoorCard), drawn as a flow card: a white
+   card as tall as its row, that library's pictures across the top (the one in focus whole in the middle, its
+   neighbours cut by the card's edges), its apps listed under them, and "See all" to switch over. */
+.ins-door-card { display: flex; align-self: stretch; }
+.ins-door-card-box {
+  position: relative;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: scale 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color var(--ins-fast) var(--ins-ease);
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #efefef;
+  border-radius: 40px;
+  background: #fff;
+}
+/* Pressed (anywhere but a name or "See all"): the card gives a little, as the app cards' screenshots do, and
+   springs back. */
+@media (hover: hover) {
+  .ins-door-card-box:hover { border-color: #e4e4e4; }
+}
+.ins-door-card-box:active:not(:has(a:active, button:active)) { scale: 0.97; transition-duration: 120ms; }
+@media (prefers-reduced-motion: reduce) {
+  .ins-door-card-box { transition: none; }
+  .ins-door-card-box:active:not(:has(a:active, button:active)) { scale: 1; }
+}
+.ins-door-card-strip {
+  position: relative;
+  flex: none;
+  /* Its size is the frames' measure (cqw, cqh): they keep a page's shape whatever room it has. */
+  container-type: size;
+  /* The middle frame (62% of the card) at a web page's 16:10. */
+  aspect-ratio: 100 / 38.75;
+  margin-top: 28px;
+}
+.ins-door-card-frame {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  /* A web page's 16:10, always: as big as fits — the strip's full height, unless that would be wider than 66% of
+     the card — and centred in the strip. */
+  width: min(66cqw, 160cqh);
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border: 1px solid #ececec;
+  border-radius: 10px;
+  background: #f6f6f6;
+  box-shadow: 0 12px 28px -22px rgba(0, 0, 0, 0.14);
+  translate: -50% -50%;
+  transition: translate 700ms cubic-bezier(0.65, 0, 0.35, 1), opacity 500ms var(--ins-ease), scale 700ms cubic-bezier(0.65, 0, 0.35, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ins-door-card-frame { transition: none; }
+}
+.ins-door-card-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+/* The neighbours, the same size as the one in focus, sit a gap away from it, so the card's edges cut them. */
+.ins-door-card-frame.is-left { translate: calc(-150% - 14px) -50%; }
+.ins-door-card-frame.is-right { translate: calc(50% + 14px) -50%; }
+.ins-door-card-frame.is-gone-left { translate: calc(-250% - 28px) -50%; opacity: 0; }
+.ins-door-card-frame.is-gone-right { translate: calc(150% + 28px) -50%; opacity: 0; }
+.ins-door-card-foot {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 26px 32px 28px;
+}
+.ins-door-card-list {
+  display: flex;
+  flex-direction: column;
+  /* Fewer names leave the pictures more room: two names, bigger pictures. */
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* Each row exactly one name line tall (an inline link in a plain list item gets a taller line box). */
+.ins-door-card-list li { display: flex; min-width: 0; }
+.ins-door-card-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+  max-width: 100%;
+  color: #8a8a8a;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--ins-fast) var(--ins-ease);
+}
+.ins-door-card-item.is-active,
+.ins-door-card-item:hover { color: #121212; }
+.ins-door-card-name { overflow: hidden; text-overflow: ellipsis; }
+/* The logos: sharp on the app in focus, faded on the others. */
+.ins-door-card-logo {
+  flex: none;
+  /* As tall as the name's line (24px type), so the two read as one row. */
+  border-radius: 8px;
+  opacity: 0.45;
+  filter: grayscale(1);
+  transition: opacity var(--ins-fast) var(--ins-ease), filter var(--ins-fast) var(--ins-ease);
+}
+.ins-door-card-item.is-active .ins-door-card-logo,
+.ins-door-card-item:hover .ins-door-card-logo { opacity: 1; filter: none; }
+.ins-door-card-item:focus-visible { outline: 2px solid var(--ins-text); outline-offset: 2px; border-radius: 6px; }
+.ins-door-card-all {
+  flex: none;
+  /* On the last name's line: lifted to sit on its baseline (the names are larger). */
+  margin: 0 0 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #626262;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: color var(--ins-fast) var(--ins-ease);
+}
+.ins-door-card-all:hover { color: #121212; }
+.ins-door-card-all:focus-visible { outline: 2px solid var(--ins-text); outline-offset: 2px; border-radius: 6px; }
+/* Wide screens: the app cards beside it set the row's height (the card's own content counts as no height), and
+   the card fills it — the pictures take what the list (three names at most) leaves. */
+@media (min-width: 760px) {
+  .ins-door-card { contain: size; }
+  .ins-door-card-strip { flex: 1 1 0; min-height: 90px; aspect-ratio: auto; margin-top: 24px; }
+  .ins-door-card-foot { padding: 18px 32px 24px; }
+}
+@media (max-width: 759px) {
+  .ins-door-card-strip { height: 190px; aspect-ratio: auto; }
+  .ins-door-card-box { border-radius: 28px; }
+  .ins-door-card-strip { margin-top: 20px; }
+  .ins-door-card-foot { padding: 20px 22px 22px; }
+  .ins-door-card-item { font-size: 20px; }
+  .ins-door-card-all { font-size: 15px; margin-bottom: 3px; }
+  /* The names are 20px here: the logos follow (the size is set inline, hence the weight). */
+  .ins-door-card-logo { width: 26px !important; height: 26px !important; border-radius: 7px; }
 }
 
 .ins-explore-view .ins-web-card .ins-card-select-ring,
@@ -5956,6 +6247,12 @@ select.ins-input {
   border-radius: 24px;
   margin-bottom: var(--ins-space-5);
 }
+/* A faint outline for a white-edged logo (Apple's tile, Uxcel's icon), so it doesn't melt into the page.
+   Drawn just inside the logo's own rounded edge: nothing outside it to be cut off, and no second box. */
+.ins-app-logo.ins-app-logo--light {
+  outline: 1px solid rgba(0, 0, 0, 0.1);
+  outline-offset: -1px;
+}
 
 .ins-masthead-title {
   margin: 0;
@@ -6951,8 +7248,11 @@ select.ins-input {
    something to press rather than part of the message. */
 .ins-toast-card .ins-toast-action {
   flex: none;
-  margin-right: -14px;
-  padding: 9px 16px;
+  /* The same pill as the guest notice's Sign in: 38px tall, 20px from the pill's edge. */
+  height: 38px;
+  margin-left: 6px;
+  margin-right: -10px;
+  padding: 0 18px;
   border: 0;
   border-radius: 100px;
   background: #0b0c0e;
@@ -6987,6 +7287,15 @@ select.ins-input {
   gap: 16px;
   font-family: var(--font-outfit), var(--font-inter), -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   animation: insFloatCollectionIn 220ms var(--ins-ease);
+  transition: opacity 180ms var(--ins-ease), visibility 180ms;
+}
+
+/* A message ("2 screens copied!", "Sign in to download screens") takes the bar's place while it shows: the
+   selection bar fades out under it and comes back, still selected, when the message goes. */
+body:has(.ins-toast-card:not(.is-leaving), .ins-guest-download-host) .ins-float-collection:not(.ins-toast-host) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* Over a preview (a screen's, or a set of store screenshots), the collection picker takes the footer's place:
@@ -7009,6 +7318,10 @@ select.ins-input {
   .ins-screen-preview-foot-primary:has(.ins-float-collection-bar) > :not(.ins-float-collection) { opacity: 0; pointer-events: none; }
 }
 
+/* Over the zoomed-out screen view (Similar screens / Other sites), the bar rises clear of the window's bottom edge,
+   which would otherwise cut its lower part off. */
+.ins-screen-preview-modal.is-zoomed-out .ins-float-collection:not(.ins-toast-deck) { bottom: 60px; }
+
 @keyframes insFloatCollectionIn {
   from { opacity: 0; transform: translateY(24px); }
   to { opacity: 1; transform: translateY(0); }
@@ -7026,6 +7339,13 @@ select.ins-input {
   box-shadow: 0 12px 80px rgba(0, 0, 0, 0.12);
   width: 525px;
   transition: all 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* With Back and the chip beside it (picked screens, pages or flows), 80px more so the Collections picker has room
+   (never past the window, beside ✕). */
+.ins-float-collection-bar:has(.ins-float-back) {
+  width: 605px;
+  max-width: calc(100vw - 132px);
 }
 
 .ins-float-collection-bar.is-expanded {
@@ -7342,7 +7662,8 @@ select.ins-input {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 17px 20px;
+  gap: 4px;
+  padding: 17px 12px 17px 18px;
   border-radius: 100px;
   background: #f0f0f0;
   color: #0b0c0e;
@@ -7421,6 +7742,99 @@ select.ins-input {
   transition: background var(--ins-fast) var(--ins-ease), transform var(--ins-fast) var(--ins-ease);
 }
 .ins-float-collection-figma:hover { background: #e6e6ea; transform: translateY(-1px); }
+
+/* Screens picked (a screen grid, Similar screens, a site's pages): their action bar — how many, Download, Copy to
+   Figma, Save — before the collection bar (Save opens it). It hugs what it holds; the round × beside it clears. */
+.ins-float-collection-bar.ins-float-actions {
+  width: auto;
+  max-width: calc(100vw - 132px);
+}
+.ins-float-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  height: 50px;
+  /* 5px round the logo on every side: 50px chip, 40px logo (its 3px ring included). */
+  padding: 0 18px 0 5px;
+  border-radius: 9999px;
+  background: #e9e9ec;
+  color: #0b0c0e;
+  font: 600 16px/1 var(--font-outfit), var(--font-inter), sans-serif;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ins-float-chip-logos { display: inline-flex; }
+.ins-float-chip-logo {
+  display: inline-flex;
+  flex: none;
+  box-sizing: border-box;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  overflow: hidden;
+  /* The gap where two logos meet: the chip's own grey, so the front one reads cut out of the back one. */
+  border: 3px solid #e9e9ec;
+}
+.ins-float-chip-logo + .ins-float-chip-logo { margin-left: -12px; }
+.ins-float-chip-logo .ins-app-logo { width: 100% !important; height: 100% !important; border-radius: 0; }
+/* Copy to Figma and its divider, grouped only so a phone can hide them; no box of its own. */
+.ins-float-figma { display: contents; }
+/* Save is its word alone; the bookmark shows only on a phone, where it stands in for the word. */
+.ins-float-actions-save .ins-float-save-icon { display: none; }
+.ins-float-pick-short { display: none; }
+
+.ins-float-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 50px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: #e9e9ec;
+}
+.ins-float-capsule-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #0b0c0e;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: background var(--ins-fast) var(--ins-ease);
+}
+.ins-float-capsule-btn:hover:not(:disabled) { background: #dcdce1; }
+.ins-float-capsule-btn:disabled { opacity: 0.5; cursor: var(--ins-cursor-progress, progress); }
+.ins-float-capsule-divider { width: 1px; height: 20px; background: #c9c9cf; }
+.ins-float-back {
+  justify-content: center;
+  width: 50px;
+  padding: 0;
+  border: none;
+  color: #0b0c0e;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: background var(--ins-fast) var(--ins-ease), transform var(--ins-fast) var(--ins-ease);
+}
+.ins-float-back:hover { background: #dcdce1; transform: translateY(-1px); }
+/* Moving between the screens' action bar and the collection bar: the bar's width slides (FloatCollectionBar) while
+   its new row fades in — the bar itself never jumps or bounces. */
+@keyframes insFloatRowIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.ins-float-swapped .ins-float-collection-main { animation: insFloatRowIn 260ms ease 80ms both; }
+@media (prefers-reduced-motion: reduce) { .ins-float-swapped .ins-float-collection-main { animation: none; } }
+/* Our save.svg is drawn black; on the black Save it shows white. */
+.ins-float-save-icon { filter: invert(1); }
+.ins-float-actions-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 
 .ins-float-collection-close {
   display: flex;
@@ -7579,6 +7993,24 @@ select.ins-input {
     gap: 4px;
     padding: 17px 12px 17px 16px;
   }
+
+  /* The screens' action bar on a phone: the number alone and icon buttons, so all of it fits on one line. */
+  /* Its own width (no white run after Save), centred with ✕. */
+  .ins-float-collection-bar.ins-float-actions { max-width: none; flex: 0 1 auto; }
+  .ins-float-collection:has(> .ins-float-actions) { justify-content: center; }
+  .ins-float-chip-word { display: none; }
+  .ins-float-chip { padding: 0 14px 0 5px; gap: 8px; }
+  /* The collection bar on a phone keeps its room for the picker: no chip (as its logos before). */
+  .ins-float-collection-bar:not(.ins-float-actions) .ins-float-chip { display: none; }
+  /* Still too wide for a phone with all of it, so: one logo, Save as its round bookmark, and no Copy to Figma
+     (the Figma plugin runs only on a computer). */
+  .ins-float-chip-logo + .ins-float-chip-logo { display: none; }
+  .ins-float-figma { display: none; }
+  .ins-float-save-word { display: none; }
+  .ins-float-actions-save .ins-float-save-icon { display: block; }
+  .ins-float-pick-long { display: none; }
+  .ins-float-pick-short { display: inline; }
+  .ins-float-actions-save { width: 50px; height: 50px; padding: 0; justify-content: center; flex: none; }
 }
 
 /* =========================================================
@@ -14677,8 +15109,9 @@ body:has(aside.ins-dock.is-wide:not(.ins-dock-user)) .ins-dock-user.is-beside-ad
   height: 14px;
   background: currentColor;
   transform: rotate(90deg);
-  -webkit-mask: url(/ASSET/Icons/Motvin/chevron-dark.svg) center / contain no-repeat;
-  mask: url(/ASSET/Icons/Motvin/chevron-dark.svg) center / contain no-repeat;
+  /* The chevron drawn in place (chevron-dark.svg's shape), so it shows with the pill, not after a file loads. */
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath fill-rule='evenodd' d='M5.70695 0.871094L11.832 6.99609L5.70695 13.1211L4.17188 11.5898L8.76945 6.99609L4.17188 2.40234L5.70695 0.871094Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath fill-rule='evenodd' d='M5.70695 0.871094L11.832 6.99609L5.70695 13.1211L4.17188 11.5898L8.76945 6.99609L4.17188 2.40234L5.70695 0.871094Z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 /* On wide screens the header's Apps / Webs tabs choose the section, so the iOS / Webs switch is
@@ -18475,7 +18908,15 @@ html.ins-bat-on .ins-search-bat { display: block; }
 }
 /* The pills' pale grey outline vanishes on frosted glass over dark screens; a see-through dark one reads the
    same on white and stays visible over anything. Hover and applied keep their own, darker outlines. */
-:is(.ins-ftoolbar, .ins-tabbar-row).is-docked :is(.ins-fpill, .ins-fsort):not(.is-applied):not(:hover) {
+:is(.ins-ftoolbar, .ins-tabbar-row).is-docked :is(.ins-fpill, .ins-fsort):not(.is-applied):not(:hover):not(.ins-fpill-joined > *) {
+  border-color: rgba(11, 12, 14, 0.1);
+}
+/* Explore joined with the Web Apps / Sites chip: one outline, the wrapper's — the Explore pill inside it gets none
+   (else a second ring sits inside the first). Docked, the wrapper turns see-through like the other pills. */
+:is(.ins-ftoolbar, .ins-tabbar-row).is-docked .ins-fpill-joined {
+  background: transparent;
+}
+:is(.ins-ftoolbar, .ins-tabbar-row).is-docked .ins-fpill-joined:not(:hover) {
   border-color: rgba(11, 12, 14, 0.1);
 }
 
@@ -18809,6 +19250,13 @@ html:has(aside.ins-dock:not(.ins-dock-user)) {
 .ins-batch-item.is-skipped { opacity: .6; }
 .ins-batch-item-sub { grid-column: 1 / 2; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--ins-sub); font-variant-numeric: tabular-nums; }
 .ins-batch-item-actions { grid-column: 2 / 3; grid-row: 1 / 3; display: flex; align-items: center; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+.ins-batch-item-notes { grid-column: 1 / -1; display: grid; gap: 8px; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--ins-bg, #fff); font-size: 12px; color: var(--ins-text); }
+.ins-batch-item-notes ul { margin: 2px 0 0; padding-left: 16px; display: grid; gap: 2px; }
+.ins-batch-notes-title { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 600; }
+.ins-batch-undo { padding: 0 8px; border: 1px solid var(--ins-line, rgba(0,0,0,.15)); border-radius: 999px; background: transparent; font: inherit; font-weight: 500; font-size: 11px; line-height: 20px; cursor: pointer; }
+.ins-batch-undo:hover { background: var(--ins-chip, rgba(0,0,0,.06)); }
+.ins-batch-item-notes ul.is-undone { opacity: .55; text-decoration: line-through; }
+.ins-batch-item.is-needs-you .ins-batch-notes-title { color: #b35900; }
 .ins-batch-picker { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .ins-batch-pick { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--ins-line, rgba(0,0,0,.1)); background: transparent; cursor: pointer; font-size: 13px; }
 .ins-batch-pick.is-added { opacity: .55; cursor: default; }
@@ -20082,6 +20530,8 @@ div.ins-version { cursor: default; flex-wrap: wrap; }
    (32px in, so the same few px over the corner as on the app cards). */
 .ins-web-card-shot > .ins-card-fresh-badge,
 .ins-site-card-shot > .ins-card-fresh-badge { top: 24px; right: 24px; }
+/* The first card's "New": the same tag, in the same corner, over its loop of pictures. */
+.ins-door-card-box > .ins-card-fresh-badge.ins-door-card-new { top: 24px; right: 24px; z-index: 3; }
 
 /* Hovering the other platform's link on an app page ("Web Apps" on Claude's iOS page): a dark preview card
    below it — a few of that platform's screens over "Claude on Web Apps". */
@@ -20190,6 +20640,10 @@ div.ins-version { cursor: default; flex-wrap: wrap; }
 .ins-similar.is-web .ins-similar-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
+/* Other sites: this page and 3 other sites, in one row. */
+.ins-similar.is-site .ins-similar-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .ins-similar-cell {
   display: flex;
   flex-direction: column;
@@ -20215,7 +20669,11 @@ div.ins-version { cursor: default; flex-wrap: wrap; }
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06);
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.ins-similar.is-web .ins-similar-shot { border-radius: 1.67% / 2.7%; }
+/* A web page: one even 16px corner whatever its height (a share of a tall page's height made long, uneven ones). */
+.ins-similar.is-web .ins-similar-shot { border-radius: 16px; }
+/* Web pages, Pinterest-style: columns, each page under the one above it — no holes beside a short page. */
+.ins-similar-grid.is-masonry { display: flex; align-items: flex-start; }
+.ins-similar-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 .ins-similar-shot .ins-shot-img,
 .ins-similar-shot .ins-shot-missing { display: block; width: 100%; height: auto; border: 0; border-radius: 0; }
 /* Hover lifts it a touch, no shadow. */
@@ -20231,7 +20689,7 @@ div.ins-version { cursor: default; flex-wrap: wrap; }
 @keyframes insSimilarCurrentIn { from { opacity: 0.4; transform: scale(1.6); } }
 /* While the other apps' screens load: soft blanks in their places (a phone's shape, or a web page's), pulsing. */
 .ins-similar-blank { display: block; aspect-ratio: 1179 / 2556; border-radius: 12.41% / 5.65%; background: #f3f3f2; animation: insSimilarBlank 1.2s ease-in-out infinite alternate; }
-.ins-similar.is-web .ins-similar-blank { aspect-ratio: 16 / 10; border-radius: 1.67% / 2.7%; }
+.ins-similar.is-web .ins-similar-blank { aspect-ratio: 16 / 10; border-radius: 16px; }
 @keyframes insSimilarBlank { to { opacity: 0.5; } }
 @media (max-width: 640px) {
   .ins-similar-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px 10px; }
@@ -20332,6 +20790,14 @@ div.ins-version { cursor: default; flex-wrap: wrap; }
   cursor: var(--ins-cursor-hand, pointer);
   animation: insSimilarPillIn 0.3s cubic-bezier(0.22, 1, 0.36, 1) 0.15s backwards;
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
+}
+/* While the Save bar is open in the footer (where the pill sits), the pill slides down out of its way and fades;
+   it comes back as the bar closes. */
+.ins-similar-pill { transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, opacity 0.2s ease, translate 0.25s cubic-bezier(0.22, 1, 0.36, 1); }
+.ins-screen-preview-modal:has(.ins-screen-preview-foot .ins-float-collection-bar) .ins-similar-pill {
+  opacity: 0;
+  translate: -50% 12px;
+  pointer-events: none;
 }
 .ins-similar-pill:hover { transform: translateY(-2px); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.06); }
 .ins-similar-pill svg { width: 13px; height: 13px; }
@@ -20904,7 +21370,7 @@ body:has(aside.ins-guide) .ins-assist-switch {
     width: 44px !important;
     height: 44px !important;
     border-radius: 11px;
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.07);
+    box-shadow: none;
   }
   .ins-app-grid:not(.ins-shot-panel *) .ins-card-app { font-size: 18px; line-height: 1.35; }
   .ins-app-grid:not(.ins-shot-panel *) .ins-card-tagline { font-weight: 500; color: #7a7a7e; }
@@ -21033,9 +21499,11 @@ body:has(aside.ins-guide) .ins-assist-switch {
     width: 44px !important;
     height: 44px !important;
     border-radius: 11px;
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.07);
+    box-shadow: none;
   }
-  .ins-web-card-app { font-size: 18px; line-height: 1.35; }
+  .ins-web-card-app,
+  .ins-web-card-name,
+  .ins-site-card-name { font-size: 18px; line-height: 1.35; }
   .ins-web-card-tagline,
   .ins-site-card-tagline { font-weight: 500; color: #7a7a7e; }
 }
@@ -21065,7 +21533,11 @@ body:has(aside.ins-guide) .ins-assist-switch {
   visibility: hidden;
 }
 .ins-app-grid .ins-card--skeleton .ins-card-shot::after,
-.ins-web-card--skeleton .ins-web-card-shot::after {
+.ins-web-card--skeleton .ins-web-card-shot::after,
+/* A loaded card whose picture is still on its way (slow network): the same shimmer over its frame until the
+   picture is in, so the grey box reads as loading, not empty. */
+.ins-app-grid:not(.ins-shot-panel *) .ins-card:not(.ins-card--skeleton) .ins-card-shot:has(.ins-card-inset .ins-shot-img:not(.is-loaded))::after,
+.ins-web-card:not(.ins-web-card--skeleton) .ins-web-card-shot:has(> .ins-web-card-inset .ins-shot-img:not(.is-loaded))::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -21087,7 +21559,9 @@ body:has(aside.ins-guide) .ins-assist-switch {
 }
 @media (prefers-reduced-motion: reduce) {
   .ins-app-grid .ins-card--skeleton .ins-card-shot::after,
-  .ins-web-card--skeleton .ins-web-card-shot::after { animation: none; background-image: none; }
+  .ins-web-card--skeleton .ins-web-card-shot::after,
+  .ins-app-grid .ins-card .ins-card-shot::after,
+  .ins-web-card .ins-web-card-shot::after { animation: none; background-image: none; }
 }
 
 /* Colour filter (Explore, before Filters): its dot and a chevron, like the Curated pill, opening a small card: a colour field (its square and hex — type
@@ -21491,10 +21965,12 @@ body:has(aside.ins-guide) .ins-assist-switch {
     width: 40px !important;
     height: 40px !important;
     border-radius: 10px;
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.07);
+    box-shadow: none;
   }
   .ins-grid.ins-app-grid:not(.ins-shot-panel *) .ins-card-app,
-  .ins-web-card-app { font-size: 16px; line-height: 1.3; }
+  .ins-web-card-app,
+  .ins-web-card-name,
+  .ins-site-card-name { font-size: 16px; line-height: 1.3; }
   .ins-grid.ins-app-grid:not(.ins-shot-panel *) .ins-card-tagline,
   .ins-web-card-tagline,
   .ins-site-card-tagline { font-size: 13px; line-height: 1.4; font-weight: 500; color: #7a7a7e; }
@@ -21545,7 +22021,9 @@ body:has(aside.ins-guide) .ins-assist-switch {
 }
 @media (max-width: 640px) {
   .ins-web-card-logo { width: 44px !important; height: 44px !important; }
-  .ins-web-card-app { font-size: 17px; }
+  .ins-web-card-app,
+  .ins-web-card-name,
+  .ins-site-card-name { font-size: 17px; }
   .ins-web-card-tagline,
   .ins-site-card-tagline { font-size: 14px; }
 }
@@ -21847,10 +22325,21 @@ body:has(aside.ins-guide) .ins-assist-switch {
 /* A page card shows the top of the page, as Mobbin does; the whole of it is one click away. */
 .ins-site-card--full-page .ins-site-card-inset .ins-shot-img { object-position: top center; }
 
-/* A section card is one surface: the section, at the size a page card's preview has (the frame's 8% sides, and its
-   12% top shared equally above and below, so it sits in the middle), straight on the card's own grey — without the
-   inset card a whole page's preview sits in. */
-.ins-site-card.ins-site-card--sections .ins-site-card-shot { padding: 6% 8%; }
+/* A section card is one surface, as on Mobbin: the section edge to edge across the card, in the middle of it, straight
+   on the card's own grey — without the inset card a whole page's preview sits in. A tall one fits the card's height. */
+.ins-site-card.ins-site-card--sections .ins-site-card-shot { padding: 0; }
+/* A white section can fill the whole card and hide its grey: a hairline drawn over the section keeps the card's
+   rounded edge, so it never reads as a loose picture on the white page. */
+.ins-site-card.ins-site-card--sections .ins-site-card-shot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.035);
+  pointer-events: none;
+  /* Over the section (z-index 1, earlier in the card), under the hover controls (2 and up). */
+  z-index: 1;
+}
 .ins-site-card.ins-site-card--sections .ins-site-card-inset {
   display: grid;
   height: 100%;
@@ -21931,6 +22420,10 @@ body:has(aside.ins-guide) .ins-assist-switch {
   border-radius: 12px;
   border: 1px solid var(--ins-border);
   background: #fff;
+  /* A white page on the white sheet needs an edge (the border above is reset by the base styles): a faint ring
+     drawn just inside, so the scrolling frame can't clip it and it follows the corners. */
+  outline: 1px solid rgba(11, 12, 14, 0.1);
+  outline-offset: -1px;
 }
 /* Details: the page's sections, each a small picture and its name; a click shows it in the page. */
 /* One card per section, the panel's own card style (.ins-details-group); its name is the card's title. */
@@ -22006,6 +22499,9 @@ body:has(aside.ins-guide) .ins-assist-switch {
   max-height: 94%;
   object-fit: contain;
   border-radius: 8px;
+  /* A white section on the white sheet needs an edge: the same faint inside ring as the whole page's. */
+  outline: 1px solid rgba(11, 12, 14, 0.1);
+  outline-offset: -1px;
   /* The site turns transitions off on every image (theme switching); this one is the screen's own smooth lift. */
   transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
@@ -22095,3 +22591,184 @@ body:has(aside.ins-guide) .ins-assist-switch {
    gets its mark back when the list closes. */
 .ins-fmenu:has(.ins-fmenu-item.is-open) .ins-fmenu-item.is-selected:not(.is-open) { background: transparent; }
 .ins-fmenu:has(.ins-fmenu-item.is-open) .ins-fmenu-item.is-selected:not(.is-open):hover { background: rgba(0, 0, 0, 0.04); }
+
+/* A website page saved in parts (taller than WebP holds): the parts stacked into one picture, no seam between them. */
+.ins-page-parts { display: flex; flex-direction: column; overflow: hidden; }
+.ins-page-parts > img { display: block; width: 100%; flex: none; object-fit: fill; }
+/* Each part's height lands on a half pixel, which leaves a hairline seam between parts: each part tucks 1px under
+   the one above. */
+.ins-page-parts > img + img { margin-top: -1px; }
+
+/* Admin → Apps: tick apps for an AI review of several at once. */
+.ins-admin-pick { flex: none; width: 16px; height: 16px; margin: 0 2px 0 0; accent-color: #111; cursor: pointer; }
+.ins-admin-pickall { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ins-sub); white-space: nowrap; cursor: pointer; }
+.ins-admin-pickall input { width: 16px; height: 16px; margin: 0; accent-color: #111; }
+
+/* Explore on Webs: the first column's title switches the lists between Web Apps and Sites. It looks like the other
+   titles; its chevron is the sort pill's, pointing up while the menu (the sort pill's own) is open. */
+.ins-explore-browse-btn { display: inline-flex; align-items: center; gap: 4px; }
+.ins-explore-browse-chev { width: 12px; height: 12px; transition: transform 160ms; }
+.ins-explore-browse-btn[aria-expanded='true'] .ins-explore-browse-chev { transform: rotate(-90deg); }
+/* Its arrow sits on the middle of the capitals, not the line's (1px lower). */
+.ins-explore-browse-chev { position: relative; top: -1px; }
+/* The heading clips what spills out of it (it folds away on scroll); while this menu is open, its shadow is let out. */
+.ins-explore-view:not(.is-head-collapsed) .ins-explore-head-inner:has(.ins-explore-browse .ins-fmenu) { overflow: visible; }
+/* The switch is a small chip: the filter pills' own border, card background and hover, sized to the titles' row
+   (its extra height taken back by negative margins, so the column's lists stay level with the others). */
+.ins-explore-browse-btn {
+  height: 26px;
+  margin: -5px 0;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--ins-border);
+  border-radius: var(--ins-radius-pill);
+  background: var(--ins-card);
+  color: var(--ins-text);
+  transition: border-color var(--ins-fast) var(--ins-ease), background var(--ins-fast) var(--ins-ease);
+}
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] {
+  border-color: var(--ins-border-strong);
+  color: var(--ins-text);
+  text-decoration: none;
+}
+.ins-explore-browse-btn:focus-visible { outline: 2px solid #141414; outline-offset: 2px; border-radius: var(--ins-radius-pill); }
+/* The chip's row stays the titles' height (the chip centred in it), so this column's list lines up with the rest. */
+.ins-explore-browse .ins-explore-taxonomy-title { display: flex; align-items: center; height: 16px; }
+.ins-explore-browse-btn { margin: 0; flex: none; }
+/* The menu's wrapper is an inline box elsewhere; here a block, so it adds no line space above the chip. */
+.ins-popwrap.ins-explore-browse { display: block; }
+/* The menu opens just under the chip (which reaches 5px below the titles' row), with the sort menu's own gap. */
+.ins-explore-browse > .ins-popover { top: calc(100% + 13px); }
+/* The chip's words keep the column titles' own grey. */
+.ins-explore-browse-btn,
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] { color: #8a8a88; }
+/* A little more room inside the chip, either side. */
+.ins-explore-browse-btn { padding: 0 11px 0 13px; }
+/* The chip's words and arrow a step darker than the plain titles, so they read as a control. */
+.ins-explore-browse-btn,
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] { color: #4a4a48; }
+/* The switch reads like a title on hover, always: dark, with the titles' dotted underline under its words — no chip. */
+.ins-explore-browse-btn,
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] {
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: #141414;
+  text-decoration: none;
+}
+.ins-explore-browse-label {
+  text-decoration: underline dotted 1.5px;
+  text-underline-offset: 4px;
+}
+/* With no chip, the menu opens at the sort menu's own distance below the words. */
+.ins-explore-browse > .ins-popover { top: calc(100% + 8px); }
+/* The switch is a chip with a dotted outline (the titles' dotted underline, drawn round it). */
+.ins-explore-browse-btn,
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] {
+  height: 26px;
+  padding: 0 11px 0 13px;
+  border: 1.5px dotted #b8b8b5;
+  border-radius: var(--ins-radius-pill);
+  background: var(--ins-card);
+  color: #4a4a48;
+}
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] { border-color: #141414; color: #141414; }
+.ins-explore-browse-label { text-decoration: none; }
+.ins-explore-browse > .ins-popover { top: calc(100% + 13px); }
+/* The chip's outline: round dots with wider gaps, drawn by the ring instead of a dotted border. */
+.ins-explore-browse-btn,
+.ins-explore-browse-btn:hover,
+.ins-explore-browse-btn:focus-visible,
+.ins-explore-browse-btn[aria-expanded='true'] { position: relative; border: 0; }
+.ins-explore-browse-ring { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.ins-explore-browse-ring rect {
+  x: 0.75px; y: 0.75px;
+  width: calc(100% - 1.5px); height: calc(100% - 1.5px);
+  rx: 12.25px;
+  fill: none;
+  stroke: #b8b8b5;
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+  stroke-dasharray: 0 4.5;
+  transition: stroke var(--ins-fast) var(--ins-ease);
+}
+.ins-explore-browse-btn:hover .ins-explore-browse-ring rect,
+.ins-explore-browse-btn:focus-visible .ins-explore-browse-ring rect,
+.ins-explore-browse-btn[aria-expanded='true'] .ins-explore-browse-ring rect { stroke: #141414; }
+/* The chip's dots a little darker. */
+.ins-explore-browse-ring rect { stroke: #8f8f8c; }
+.ins-explore-browse-btn:hover .ins-explore-browse-ring rect,
+.ins-explore-browse-btn:focus-visible .ins-explore-browse-ring rect,
+.ins-explore-browse-btn[aria-expanded='true'] .ins-explore-browse-ring rect { stroke: #141414; }
+/* The chip's arrow: its own line drawing (no mask), rotated up while the menu is open. */
+.ins-explore-browse-chev { flex: none; width: 12px; height: 12px; top: 0; transform: none; background: none; -webkit-mask: none; mask: none; transition: transform 160ms; }
+.ins-explore-browse-btn[aria-expanded='true'] .ins-explore-browse-chev { transform: rotate(180deg); }
+/* The chip's arrow a little larger. */
+.ins-explore-browse-chev { width: 14px; height: 14px; }
+/* Two short words: the menu only as wide as they need, not the sort menu's 220px. */
+.ins-explore-browse .ins-popover.ins-fmenu { min-width: 150px; width: max-content; }
+
+/* Explore on Webs: switching Web Apps ↔ Sites. The new lists and cards fade in and rise a few px, the cards a
+   moment after the lists, so the change reads as one smooth step rather than a jump. */
+@keyframes ins-switch-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+/* Backwards, not both: a transform kept after the end (even "none") makes this box the frame of anything
+   position: fixed inside it, and the cards' save bar then sat down the page instead of at the window's bottom. */
+.ins-switch-in { animation: ins-switch-in 320ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards; }
+.ins-switch-in--late { animation-delay: 70ms; }
+@media (prefers-reduced-motion: reduce) {
+  .ins-switch-in { animation: none; }
+}
+
+/* Text in Screenshot on Sites: the found words marked over the section picture (laid where it is drawn). */
+.ins-site-card-link { position: relative; }
+.ins-site-card-highlights { position: absolute; z-index: 2; pointer-events: none; }
+
+/* Search: a row to another platform shows that platform's icon in its mark (in the text colour, like the switch). */
+.ins-search-modal-item-mark.is-platform { color: var(--ins-text); }
+/* An app's or site's logo on another platform: the logo, with that platform's icon on its corner. */
+.ins-search-modal-item-logo { position: relative; flex: none; width: 38px; height: 38px; }
+.ins-search-modal-item-badge { position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: #fff; color: #121212; box-shadow: 0 0 0 1.5px #f4f4f4, 0 1px 2px rgba(0, 0, 0, 0.18); font-style: normal; }
+
+/* A recent search's platform icon, in the chip's icon spot: muted, as the magnifier it stands in for. */
+.ins-search-chip-platform { display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; color: var(--ins-muted); }
+/* A picked row's icon (Screens, UI Elements, Categories), as dark as the platform icons beside it. */
+.ins-search-chip-icon.is-kind { width: 20px; filter: brightness(0); opacity: 0.92; }
+
+/* An empty search: where the same words find something on another platform, as the search box's rows look. */
+.ins-other-platforms { display: grid; gap: 12px; width: min(100%, 480px); margin: 8px auto 32px; text-align: left; }
+.ins-other-platforms-title { margin: 0; color: var(--ins-muted); font-size: 15px; text-align: center; }
+.ins-other-platforms-list { display: grid; gap: 4px; }
+.ins-other-platforms-item { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 16px; color: var(--ins-text); background: var(--ins-hover); transition: background 120ms ease; }
+.ins-other-platforms-item:hover { background: var(--ins-input); }
+.ins-other-platforms-mark { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 8px; background: #e6e6e6; color: #121212; }
+.ins-other-platforms-item span:last-child { display: grid; min-width: 0; }
+.ins-other-platforms-item strong { font-size: 16px; font-weight: 500; }
+.ins-other-platforms-item small { color: var(--ins-muted); font-size: 14px; }
+
+/* A recent app chip's platform, when the app is on several: "Duolingo (iOS)". */
+/* Where a recent search was made ("· iOS"): quieter than its words, close to them — the chip's own gap is enough.
+   A plain grey, as the search box sits outside the page's colour scope. */
+.ins-search-chip-where { margin-left: -2px; color: #8a8a8a; font-size: 0.9em; }
+
+/* Search: the words name an app on another platform — where it is, under the title. */
+.ins-search-elsewhere { margin: -12px 0 24px; color: var(--ins-muted); font-size: 16px; line-height: 1.4; }
+.ins-search-elsewhere a { color: var(--ins-text); text-decoration: underline; text-underline-offset: 3px; }
+
+/* Under every list not all shown yet: "Showing 12 of 1,912 screens" (listing.ts), quiet and centred. */
+.ins-list-showing { margin: 18px 0 8px; color: var(--ins-muted, #8a8a8a); font-size: 14px; text-align: center; }

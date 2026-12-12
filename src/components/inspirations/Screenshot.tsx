@@ -66,11 +66,14 @@ export function Screenshot({
   className = '',
   priority = false,
   sizes,
+  atWidth,
 }: {
   screen: Screen;
   className?: string;
   priority?: boolean;
   sizes?: string;
+  /** A website page shown whole but narrow (Other sites' grid): fetch it at this width (480 / 960 / 1440). */
+  atWidth?: number;
 }) {
   // Its alt text: app, screen and platform (screenLabel) — what search engines index the picture under.
   const label = screenLabel(screen, useAppName(screen.appId));
@@ -86,7 +89,7 @@ export function Screenshot({
   // A website's whole page in a card: only its top (the server cuts it once). Resizing alone keeps a 16,000px page
   // ~9,000px tall at card width, and a few of those make the grid lag.
   const pageCover = Boolean(sizes) && screen.site?.kind === 'page';
-  const full = inspirationsApi.mediaUrl(screen.url);
+  const full = withWidth(inspirationsApi.mediaUrl(screen.url), screen, atWidth);
   const src = full && pageCover ? `${full}${full.includes('?') ? '&' : '?'}cover=1` : full;
   const shotHeight = pageCover && screen.width ? Math.min(screen.height || Infinity, Math.round(screen.width * 0.8)) : screen.height;
   const deferred = Boolean(sizes) && !priority && !(src && shown.has(src));
@@ -111,6 +114,11 @@ export function Screenshot({
   }
 
   const direct = src && attempt === 2 ? `${src}${src.includes('?') ? '&' : '?'}retry=1` : src;
+
+  // A whole page saved in parts (taller than WebP holds), shown at full size: its parts stacked into one picture.
+  if (!pageCover && screen.parts && screen.parts.length > 1) {
+    return <PageParts screen={screen} atWidth={atWidth} className={`ins-shot-img is-loaded is-site-page ${className}`} alt={label} />;
+  }
 
   return (
     <img
@@ -143,5 +151,65 @@ export function Screenshot({
         else setFailed(true);
       }}
     />
+  );
+}
+
+/** A website page's picture at a narrower width (the server resizes it once, for `w`); anything else as it is. */
+export function withWidth(url: string | null, screen: Screen, width?: number): string | null {
+  if (!url || !width || screen.site?.kind !== 'page') return url;
+  return `${url}${url.includes('?') ? '&' : '?'}w=${width}`;
+}
+
+/**
+ * A website page saved in parts, as one picture: the parts stacked top to bottom in a box with the whole page's
+ * shape, so its height is right before any part has loaded (the page view scrolls to a section by its share of it).
+ */
+export function PageParts({
+  screen,
+  className = '',
+  alt,
+  onClick,
+  onLoad,
+  boxRef,
+  atWidth,
+}: {
+  screen: Screen;
+  className?: string;
+  alt: string;
+  /** Shown narrow: each part at this width (480 / 960 / 1440) instead of its full 2,880 px. */
+  atWidth?: number;
+  onClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
+  onLoad?: () => void;
+  boxRef?: React.Ref<HTMLDivElement>;
+}) {
+  const parts = screen.parts ?? [];
+  const left = useRef(parts.length);
+  return (
+    <div
+      ref={boxRef}
+      role="img"
+      aria-label={alt}
+      className={`ins-page-parts ${className}`}
+      style={{ aspectRatio: `${screen.width} / ${screen.height}` }}
+      onClick={onClick}
+    >
+      {parts.map((part, i) => (
+        // eslint-disable-next-line @next/next/no-img-element -- a page's part at full size, never resized
+        <img
+          key={part.url}
+          src={withWidth(inspirationsApi.mediaUrl(part.url), screen, atWidth) ?? undefined}
+          alt=""
+          width={part.width}
+          height={part.height}
+          loading={i === 0 ? 'eager' : 'lazy'}
+          decoding="async"
+          style={{ height: `${(part.height / screen.height) * 100}%` }}
+          onLoad={() => {
+            left.current -= 1;
+            if (left.current === 0) onLoad?.();
+          }}
+        />
+      ))}
+    </div>
   );
 }

@@ -18,6 +18,7 @@ export function PlatformPeek({
   label,
   href,
   screens,
+  counts: countsText,
   children,
 }: {
   app: App;
@@ -26,6 +27,8 @@ export function PlatformPeek({
   href: string;
   /** Up to four of that platform's screens: its card pictures, else its first ones. */
   screens: Screen[];
+  /** Its counts as they are worded for it ("5 pages · 52 sections" for a site); else screens and flows. */
+  counts?: string;
   children: ReactNode;
 }) {
   const web = isDesktopPlatform(platform);
@@ -59,7 +62,9 @@ export function PlatformPeek({
             <span>
               {app.name} <span className="ins-platform-peek-on">on</span> {label}
             </span>
-            {counts.screens > 0 && (
+            {countsText ? (
+              <span className="ins-platform-peek-counts">{countsText}</span>
+            ) : counts.screens > 0 && (
               <span className="ins-platform-peek-counts">
                 {plural(counts.screens, 'screen')}
                 {counts.flows > 0 && ` · ${plural(counts.flows, 'flow')}`}

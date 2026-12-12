@@ -9,14 +9,14 @@ import { focusOnOpen } from '@/lib/inspirations/focusOnOpen';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { storeAction, type StoreAction } from '@/lib/inspirations/storeAction';
 import { useStoreHref } from './StoreMenuItem';
-import { INDUSTRY_LABEL, pageTypeLabel, PLATFORM_LABEL, sitePageName, SCREEN_STATE_LABEL, SCREEN_TYPE_LABEL, screenTypeLabel, sectionTypeLabel, styleLabel } from '@/lib/inspirations/taxonomy';
-import { isDesktopPlatform, type Flow, type Platform, type Screen } from '@/lib/inspirations/types';
+import { INDUSTRY_LABEL, PAGE_TYPE_LABEL, pageTypeLabel, PLATFORM_LABEL, SECTION_TYPE_LABEL, sitePageName, SCREEN_STATE_LABEL, SCREEN_TYPE_LABEL, screenTypeLabel, sectionTypeLabel, styleLabel } from '@/lib/inspirations/taxonomy';
+import { isDesktopPlatform, type Platform, type Screen } from '@/lib/inspirations/types';
 import { AppLogo } from './AppLogo';
 import { CompareShortcut, ScreenColours } from './ScreenDetailsExtras';
 import { CloseIcon } from './Icons';
 import { ExpandButton, useExpandedPreview } from './PreviewExpand';
 import { SaveButton } from './SaveButton';
-import { SITE_AT_PARAM, SitePageShot, SiteSectionsList, siteSectionName, type ZoomAt } from './SitePages';
+import { SITE_AT_PARAM, SitePageShot, SiteSectionsList, siteSectionName, withSharedParts, type ZoomAt } from './SitePages';
 import { saveItemFor } from './previewSaveAs';
 import { Screenshot } from './Screenshot';
 import { ScreenLightbox } from './ScreenLightbox';
@@ -92,7 +92,17 @@ export function ScreenPreviewOverlay() {
  * "modal" would add type and state filters together and find almost
  * nothing); a word from the tag list opens a search for it.
  */
-function tagHref(tag: string, section: string): string {
+function tagHref(tag: string, section: string, site?: boolean): string {
+  // A site's page or section: its tags open Sites — its page or section type, its category's sites, every site, or
+  // the sites' pages with that word — never app screens.
+  if (site) {
+    const sites = `${INSPIRATIONS_ROUTES.sites}?platform=web`;
+    if (Object.hasOwn(PAGE_TYPE_LABEL, tag)) return `${sites}&type=${tag}`;
+    if (Object.hasOwn(SECTION_TYPE_LABEL, tag)) return `${sites}&tab=sections&type=${tag}`;
+    if (Object.hasOwn(INDUSTRY_LABEL, tag)) return `${INSPIRATIONS_ROUTES.apps}?industry=${tag}&platform=web&show=sites`;
+    if (tag === 'site' || tag === 'web') return sites;
+    return `${sites}&q=${encodeURIComponent(tag.replace(/-/g, ' '))}`;
+  }
   const screens = INSPIRATIONS_ROUTES.screens;
   if (Object.hasOwn(SCREEN_TYPE_LABEL, tag)) return `${screens}?type=${tag}&platform=${section}`;
   if (Object.hasOwn(SCREEN_STATE_LABEL, tag)) return `${screens}?state=${tag}&platform=${section}`;
@@ -129,7 +139,11 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
     setSiteFocus(atParam ? { id: atParam, n: (siteFocus?.n ?? 0) + 1 } : null);
   }
 
-  const [siblingScreens, setSiblingScreens] = useState<Screen[]>([]);
+  // The screens around the one on show (its app and platform, capture order) — a window from the server, grown as
+  // the visitor steps near either end; never the whole app. `offset` is where the window starts in the app's list.
+  const [siblings, setSiblings] = useState<{ items: Screen[]; offset: number; total: number }>({ items: [], offset: 0, total: 0 });
+  const siblingScreens = siblings.items;
+  const setSiblingScreens = (items: Screen[]) => setSiblings({ items, offset: 0, total: items.length });
   // Moving within one website (Full Page ⇄ Section, a page from the title) opens another screen of an app already
   // here: its copy in the app's list stands in while its own details load, so the preview never drops back to
   // the empty loading frame between the two.
@@ -139,8 +153,7 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
   const screen = data?.screen ?? standIn ?? null;
   const app = data?.app ?? (standIn ? held?.app : null) ?? null;
   const openedPatterns = data?.patterns ?? [];
-  // The app's flows, from the same getApp call, for the foot's Flow button.
-  const [appFlows, setAppFlows] = useState<Flow[]>([]);
+
   const [atStart, setAtStart] = useState(true);
   const [atEnd, setAtEnd] = useState(true);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -217,8 +230,9 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
   const [seenId, setSeenId] = useState(screenId);
   if (seenId !== screenId) {
     setSeenId(screenId);
-    // Another screen of the same website keeps its list (its pages, its sections) rather than starting empty.
-    if (!siblingScreens.some((s) => s.id === screenId && s.site)) setSiblingScreens([]);
+    // A screen already in the window (stepped to, or another page of the same website) keeps it rather than
+    // starting empty.
+    if (!siblingScreens.some((s) => s.id === screenId)) setSiblingScreens([]);
     setActiveId(screenId);
     setMultiScreen(false);
     setZoomedOut(params.get(SIMILAR_PARAM) === '1');
@@ -244,6 +258,34 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
     return screen && onPlatform.length === 0 ? [screen] : onPlatform;
   }, [screen, siblingScreens]);
   const activeIndex = Math.max(0, screens.findIndex((s) => s.id === activeId));
+  // Near either end of the window (and the app has more that way), the next part comes from the server.
+  const growing = useRef(false);
+  useEffect(() => {
+    if (growing.current || !siblingScreens.length || screen?.site) return;
+    const anchor = siblingScreens[0]?.id;
+    const before = siblings.offset > 0 && activeIndex < 6;
+    const after = siblings.offset + siblingScreens.length < siblings.total && activeIndex > screens.length - 7;
+    if (!before && !after) return;
+    growing.current = true;
+    const part = before
+      ? { offset: Math.max(0, siblings.offset - 30), limit: siblings.offset - Math.max(0, siblings.offset - 30) }
+      : { offset: siblings.offset + siblingScreens.length, limit: 30 };
+    void inspirationsApi
+      .nearby(anchor, part)
+      .then((near) => {
+        if (!near) return;
+        setSiblings((prev) =>
+          prev.items[0]?.id !== anchor
+            ? prev
+            : before
+              ? { items: [...near.items, ...prev.items], offset: near.offset, total: near.total }
+              : { items: [...prev.items, ...near.items], offset: prev.offset, total: near.total },
+        );
+      })
+      .finally(() => {
+        growing.current = false;
+      });
+  }, [activeIndex, siblingScreens, siblings.offset, siblings.total, screens.length, screen?.site]);
   // The patterns of the screen on show, not only the one the preview opened
   // on: stepping to the next screen reads its own (cached once read).
   const viewId = screens[activeIndex]?.id ?? screenId;
@@ -252,6 +294,16 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
     `screen-preview-patterns:${viewId}`,
   );
   const shownScreen = screens[activeIndex];
+  // The address follows the screen on show — stepping with ← / → or picking one from the title — on every platform
+  // (iOS, Web Apps, Sites), so a copied link, a reload or Back opens that one, not the screen the preview was first
+  // opened on. A preview opened on a flow (?flow=&step=) keeps its own address.
+  useEffect(() => {
+    if (!screenId || !activeId || activeId === screenId || shownScreen?.id !== activeId) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set(SCREEN_PARAM, activeId);
+    url.searchParams.delete(SITE_AT_PARAM);
+    window.history.replaceState(window.history.state, '', url);
+  }, [activeId, screenId, shownScreen]);
   useEffect(() => {
     // A website page or section is matched by its own type (SimilarScreens), so "other" screen type doesn't stop it.
     if (!shownScreen || (!shownScreen.site && (!shownScreen.screenType || shownScreen.screenType === 'other'))) return;
@@ -342,24 +394,18 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
     [params, pathname, router],
   );
 
+  // The window of screens around the opened one, in the app's capture order (the order its page shows them).
+  const windowEmpty = siblingScreens.length === 0;
   useEffect(() => {
+    if (!windowEmpty) return;
     let cancelled = false;
-    if (app) {
-      // inspirationsApi.listScreens's own "curated" sort (what fetchSiblings
-      // calls) isn't the same ordering as the app's own manifest — it's the
-      // one .ins-tabpanel.ins-shot-panel's "Screens" tab uses, fetched via
-      // getApp, which is why that tab starts at the splash screen and this
-      // modal didn't. Matching that call gets the same true flow order.
-      void inspirationsApi.getApp(app.slug).then((data) => {
-        if (cancelled || !data) return;
-        if (data.screens.length) setSiblingScreens(data.screens);
-        setAppFlows(data.flows);
-      });
-    }
+    void inspirationsApi.nearby(screenId).then((near) => {
+      if (!cancelled && near && near.items.length) setSiblings({ items: near.items, offset: near.offset, total: near.total });
+    });
     return () => {
       cancelled = true;
     };
-  }, [app]);
+  }, [screenId, windowEmpty]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -630,7 +676,11 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
   // The site's pages of this capture (the title's picker), and the one on show — this page, or this section's page.
   const sitePages = isWeb ? siblingScreens.filter((s) => s.site?.kind === 'page' && s.version === view.version) : [];
   const shownPage = isSite ? view : sectionPage;
-  const siteSections = isSite ? siblingScreens.filter((s) => s.site?.kind === 'section' && s.site.parentId === view.id) : [];
+  // A page's own sections, and the site's header, its menus and its footer when the page doesn't carry its own: the
+  // library keeps those once (on the first page of their address — usually Home) so search and the grids never show
+  // them again and again, but every page has them, so each page lists them where they are on it — the bar and its
+  // menus first, the footer last.
+  const siteSections = isSite ? withSharedParts(view, sitePages, siblingScreens) : [];
   // The section this screen is in — iOS, or Webs (web apps and websites) —
   // so a tag or type opened from it stays in that section.
   const viewSection = isDesktopPlatform(view.platform) ? 'web' : view.platform;
@@ -639,7 +689,8 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
   // The flow this screen is a step of (a top-level one first, over a detour),
   // opened in FlowPreview on this screen's step, in place of this preview.
   // `flow` / `step` are FlowPreview's params, written out: it imports this file.
-  const viewFlow = flowOfScreen(appFlows, view.id);
+  // The flows come with the screen itself (its own details), never the app's whole list.
+  const viewFlow = flowOfScreen(viewId === screenId ? data?.flows ?? [] : viewData?.flows ?? [], view.id);
   const flowHref = (() => {
     if (!viewFlow) return null;
     const sp = new URLSearchParams(params.toString());
@@ -1054,6 +1105,7 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
                   id={saveItemFor(view).id}
                   variant="button"
                   app={app ?? undefined}
+                  screen={view}
                   className="ins-screen-preview-foot-btn ins-screen-preview-foot-btn--save"
                 />
                 {/* Copy to Figma: the screen goes to the Figma plugin as a code pasted there with ⌘V. The store
@@ -1329,7 +1381,7 @@ function ScreenPreviewModal({ screenId }: { screenId: string }) {
                   </h3>
                   <div className="ins-details-pills">
                     {view.tags.map((t) => (
-                      <Link key={t} href={tagHref(t, viewSection)} className="ins-details-pill ins-details-pill--tag">
+                      <Link key={t} href={tagHref(t, viewSection, Boolean(view.site))} className="ins-details-pill ins-details-pill--tag">
                         <span aria-hidden="true">#</span>
                         {t}
                       </Link>

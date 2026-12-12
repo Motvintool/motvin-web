@@ -110,7 +110,6 @@ export type ToMain =
   | { type: 'place-screens'; screens: PlacedScreen[]; captions: boolean; placement: Placement; layout: Layout }
   | { type: 'place-flow'; flow: Flow; steps: { step: Step; parts: Uint8Array[] }[]; captions: boolean; placement: Placement; layout: Layout }
   | { type: 'notify'; message: string; error?: boolean }
-  | { type: 'read-selection' }
   /** "Reset plugin": the panel back to its first size (the saved size is forgotten). */
   | { type: 'reset-size' }
   /**
@@ -128,15 +127,7 @@ export type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 export type ToUi =
   | { type: 'session'; session: Session | null; prefs: Prefs }
   | { type: 'placed'; count: number }
-  | { type: 'place-failed'; message: string }
-  | { type: 'selection'; selection: CanvasSelection | null };
-
-/** What is selected on the canvas, for "Match selection": its layer names, some of its text and its width. */
-export interface CanvasSelection {
-  names: string[];
-  texts: string[];
-  width: number;
-}
+  | { type: 'place-failed'; message: string };
 
 /** Screens arrive in parts of at most this many pixels tall (Figma's image size limit). */
 export const PART_HEIGHT = 4096;

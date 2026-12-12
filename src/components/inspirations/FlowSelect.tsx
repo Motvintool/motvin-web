@@ -1,5 +1,6 @@
 'use client';
 
+import { useAppName } from './AppNames';
 import { useState } from 'react';
 import type { App, Flow } from '@/lib/inspirations/types';
 import { FloatCollectionBar } from './FloatCollectionBar';
@@ -9,11 +10,13 @@ import { FloatCollectionBar } from './FloatCollectionBar';
  * shows on the row's hover, stays filled once picked.
  */
 export function FlowSelectRing({ flow, selected, onToggle }: { flow: Flow; selected: boolean; onToggle: () => void }) {
+  // The app with the flow's name ("Duolingo Onboarding"): many apps have an "Onboarding".
+  const ringName = [useAppName(flow.appId), flow.name].filter(Boolean).join(' ');
   return (
     <button
       type="button"
       className={`ins-card-select-ring ins-flows-row-select ${selected ? 'is-selected' : ''}`}
-      aria-label={selected ? `Deselect ${flow.name}` : `Select ${flow.name}`}
+      aria-label={selected ? `Deselect ${ringName}` : `Select ${ringName}`}
       aria-pressed={selected}
       onClick={(event) => {
         event.preventDefault();
@@ -50,6 +53,8 @@ export function useFlowSelection(flows: Flow[], apps: Map<string, App>) {
     picked.length > 0 ? (
       <FloatCollectionBar
         items={picked.map((f) => ({ type: 'flow' as const, id: f.id }))}
+        flows={picked}
+        actions
         apps={pickedApps}
         onClose={clear}
         onSaved={clear}

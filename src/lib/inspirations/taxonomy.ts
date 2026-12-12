@@ -65,7 +65,9 @@ export const SECTION_TYPE_LABEL: Record<string, string> = {
 const titleCase = (id: string) => id.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 export const pageTypeLabel = (id: string) => PAGE_TYPE_LABEL[id] ?? titleCase(id);
 /** What a site's page is called: its own name when it was given one ("Integrations Hub"), else its type's ("Pricing Page"). */
-export const sitePageName = (site?: { pageType?: string | null; customName?: string | null } | null) => site?.customName || pageTypeLabel(site?.pageType ?? 'other');
+// A landing page is the site's home page, so it is called Home (its type, in filters, stays Landing Page).
+export const sitePageName = (site?: { pageType?: string | null; customName?: string | null } | null) =>
+  site?.customName || (site?.pageType === 'landing' ? 'Home' : pageTypeLabel(site?.pageType ?? 'other'));
 export const sectionTypeLabel = (id: string) => SECTION_TYPE_LABEL[id] ?? titleCase(id);
 
 export const PLATFORM_LABEL: Record<Platform, string> = {
@@ -301,9 +303,4 @@ export const CONTENT_KINDS: { kind: ContentKind; label: string; href: string }[]
 export const WEBS_APPS_LABEL = 'Webs';
 
 /** Compact "116K" style counts — never dominant, always readable. */
-export function formatCount(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (n >= 10_000) return `${Math.round(n / 1000)}K`;
-  if (n >= 1_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
-  return String(n);
-}
+export { formatCount } from './listing';

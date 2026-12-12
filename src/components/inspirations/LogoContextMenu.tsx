@@ -91,7 +91,7 @@ export function LogoContextMenu() {
 
   // The app's name, for the downloaded file's name; its slug if the list can't be had.
   const appName = useCallback(async (slug: string) => {
-    const apps = await inspirationsApi.listApps().catch(() => []);
+    const apps = await inspirationsApi.appsByIds([slug]).catch(() => []);
     return apps.find((a) => a.slug === slug || a.id === slug)?.name ?? slug;
   }, []);
 

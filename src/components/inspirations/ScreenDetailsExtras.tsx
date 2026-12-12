@@ -10,6 +10,7 @@ import { isDesktopPlatform, type App, type Screen } from '@/lib/inspirations/typ
 import { AppLogo } from './AppLogo';
 import { useToast } from './Toast';
 import { useAsync } from './useAsync';
+import { useAppsByIds } from './useAppsByIds';
 
 /** How many other apps the compare shortcut offers. */
 const COMPARE_PICKS = 3;
@@ -122,24 +123,26 @@ export function CompareShortcut({ app, screen }: { app: App; screen: Screen }) {
   const type = screen.screenType;
   const pathname = usePathname();
   const params = useSearchParams();
-  // Same keys as the compare view's own lists, so they share the fetch.
-  const { data: ofType } = useAsync(() => inspirationsApi.listScreensOfType(type), `compare-type:${type}`);
-  const { data: apps } = useAsync(() => inspirationsApi.listApps(), 'compare-apps');
+  // Only apps in the same section — an iPhone screen beside iPhone apps, a web screen beside web ones — as the rest
+  // of the site keeps them. The server says which apps have this type and how many (never the screens themselves);
+  // same key as the compare view's own list, so they share the fetch.
+  const family = isDesktopPlatform(screen.platform) ? 'browser' : 'mobile';
+  const { data: typeApps } = useAsync(
+    // Only the few shown (most first), never every app with this type.
+    () => inspirationsApi.typeApps(type, family === 'browser' ? ['webapp', 'site'] : ['ios'], app.id, { limit: COMPARE_PICKS }).then((page) => page.items),
+    `compare-type-apps:${type}:${family}:${app.id}`,
+  );
+  // Only the few apps shown (by id), never the whole app list.
+  const pickIds = (typeApps ?? []).slice(0, COMPARE_PICKS).map((t) => t.appId);
+  const byId = useAppsByIds(pickIds);
 
   const picks = useMemo(() => {
-    if (!ofType || !apps) return null;
-    // Only apps in the same section — an iPhone screen beside iPhone apps,
-    // a web screen beside web ones — as the rest of the site keeps them.
-    const sameSection = (s: Screen) => isDesktopPlatform(s.platform) === isDesktopPlatform(screen.platform);
-    const counts = new Map<string, number>();
-    for (const s of ofType) if (s.appId !== app.id && sameSection(s)) counts.set(s.appId, (counts.get(s.appId) ?? 0) + 1);
-    const byId = new Map(apps.map((a) => [a.id, a]));
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([id]) => byId.get(id))
+    if (!typeApps || !pickIds.every((id) => byId.has(id))) return null;
+    return typeApps
+      .map(({ appId }) => byId.get(appId))
       .filter((a): a is App => Boolean(a))
       .slice(0, COMPARE_PICKS);
-  }, [ofType, apps, app.id, screen.platform]);
+  }, [typeApps, byId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!type || type === 'other') return null;
   const label = screenTypeLabel(type).toLowerCase();
@@ -177,7 +180,7 @@ export function CompareShortcut({ app, screen }: { app: App; screen: Screen }) {
             key={other.id}
             // CompareScreens' ?compare= / &with= / &of= (written out: CompareScreens imports the preview): the
             // compare view opens as a new modal over this preview, on this page, and closing it comes back here.
-            href={`${pathname}?${withParams(params, { compare: type, with: other.slug, of: app.slug })}`}
+            href={`${pathname}?${withParams(params, { compare: type, with: other.slug, of: app.slug, on: screen.platform })}`}
             scroll={false}
             className="ins-details-pill ins-details-pill--app"
             aria-label={`Compare ${app.name}'s ${label} screens with ${other.name}'s`}

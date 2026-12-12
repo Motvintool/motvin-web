@@ -1,9 +1,10 @@
 'use client';
 
+import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { inspirationsApi } from '@/lib/inspirations/api';
-import { browsedPlatforms, matchesFilters, parseFilters, serializeFilters, toggleValue, type ScreenFilters } from '@/lib/inspirations/filters';
+import { browsedPlatforms, parseFilters, serializeFilters, toggleValue, type ScreenFilters } from '@/lib/inspirations/filters';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
 import { screenItemId } from '@/lib/inspirations/savedItems';
 import { elementLabel, formatCount, INDUSTRY_LABEL, screenStateLabel, screenTypeLabel, styleLabel } from '@/lib/inspirations/taxonomy';
@@ -15,15 +16,19 @@ import { MenuLayer, onMenuKeyDown, onTriggerKeyDown, ToolbarRow, useAutoFocusMen
 import { APPLIED_PILLS_MAX, AppliedFilterPills, FiltersPill, type FilterSection } from '../FiltersPanel';
 import { FlowList } from '../FlowList';
 import { ScreenshotTextSearch } from '../ScreenshotTextSearch';
+import { OtherPlatforms } from '../OtherPlatforms';
 import { SearchEmpty } from '../SearchEmpty';
 import { CloseIcon, SearchIcon } from '../Icons';
 import { PageHeading } from '../PageHeading';
 import { ScreenGrid } from '../ScreenGrid';
+import { intentParams, openingKind } from '@/lib/inspirations/searchResults';
+import { LIST_STEP, showingLine } from '@/lib/inspirations/listing';
 import { ScreenGridSkeleton } from '../Skeletons';
-import { useApps } from '../useApps';
+import { useAppsByIds } from '../useAppsByIds';
+import { useNearEnd, usePagedList } from '../usePagedList';
+import { searchAppsList, searchFlowsList, searchPatternsList, searchResultAppsList } from '@/lib/inspirations/lists';
 import { useAsync } from '../useAsync';
 import { useMeta } from '../useMeta';
-import { useScreensByIds } from '../useScreensByIds';
 import { CheckboxFilterPill } from './AppDetailView';
 
 type ResultKind = 'apps' | 'screens' | 'ui-elements' | 'patterns' | 'flows';
@@ -44,12 +49,12 @@ const SCREEN_KINDS: ResultKind[] = ['screens', 'ui-elements', 'patterns'];
  * result type (with counts), the screen filters, and the app picker and screenshot-text search on the right.
  * Filters are applied by the server, so paging ("Load more") always brings filtered screens.
  */
+
 export function SearchView() {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const meta = useMeta();
-  const apps = useApps();
 
   const query = params.get('q')?.trim() ?? '';
   const textSearch = params.get('mode') === 'text';
@@ -78,12 +83,12 @@ export function SearchView() {
     // Once the words' meaning is in the filters (see below), the server reads them as plain text.
     literal: literal ? '1' : '',
   };
-  // With the screenshot-text box on, the first request brings every result (up to the server's 200) so the text
-  // match covers all of them, not just the first page.
+  // The screenshot-text box narrows the results on the server (`text`): a batch at a time, every match counted.
   const textQuery = params.get('text')?.trim() ?? '';
-  const searchKey = `${query}:${textSearch ? 'text' : 'all'}:${textQuery ? 'wide' : 'page'}:${JSON.stringify(serverFilters)}`;
+  const pageFilters = { ...serverFilters, text: textQuery, brief: '1' };
+  const searchKey = `${query}:${textSearch ? 'text' : 'all'}:${JSON.stringify(pageFilters)}`;
   const { data: first, loading } = useAsync(
-    () => inspirationsApi.search(query, textSearch ? 'text' : undefined, undefined, textQuery ? { limit: 200 } : undefined, serverFilters),
+    () => inspirationsApi.search(query, textSearch ? 'text' : undefined, undefined, { limit: LIST_STEP.screens }, pageFilters),
     `search:${searchKey}`,
   );
 
@@ -108,7 +113,7 @@ export function SearchView() {
     if (!raw || loadingMore || !hasMoreScreens) return;
     setLoadingMore(true);
     try {
-      const next = await inspirationsApi.search(query, textSearch ? 'text' : undefined, undefined, { offset: raw.screens.length, limit: 50 }, serverFilters);
+      const next = await inspirationsApi.search(query, textSearch ? 'text' : undefined, undefined, { offset: raw.screens.length, limit: LIST_STEP.screens }, pageFilters);
       setPages((cur) => {
         const base = cur.key === searchKey ? cur : { key: searchKey, screens: [], highlights: {} };
         return { key: searchKey, screens: [...base.screens, ...next.screens], highlights: { ...base.highlights, ...next.textHighlights } };
@@ -118,61 +123,31 @@ export function SearchView() {
     }
   };
 
-  // The "Search text in screenshot" box only narrows this page's screens: it matches its own text against the
-  // screenshots and keeps the result screens that contain it. The main query (q) is untouched.
-  const { data: textHits, loading: textLoading } = useAsync(
-    () => (textQuery ? inspirationsApi.search(textQuery, 'text', undefined, { limit: 200 }) : Promise.resolve(null)),
-    `search-text:${textQuery}`,
+  // The words as text in this platform's screenshots, counted: an empty search offers them (as the search box does).
+  const { data: inTextCount } = useAsync(
+    () => (query && !textSearch ? inspirationsApi.search(query, 'text', undefined, { limit: 1 }, { platform: filters.platforms.join(',') }).then((r) => r.total).catch(() => 0) : Promise.resolve(0)),
+    `search-in-text:${query}:${filters.platforms.join(',')}`,
   );
-  // Only once the text matches are in — until then the results stay as they are, rather than dropping to 0.
-  const textIds = textQuery && textHits ? new Set(textHits.screens.map((s) => s.id)) : null;
-  const data = raw && textIds ? { ...raw, screens: raw.screens.filter((s) => textIds.has(s.id)), textHighlights: textHits?.textHighlights } : raw;
+  const inText = inTextCount ? { count: inTextCount, href: `${INSPIRATIONS_ROUTES.searchFor(query, 'text')}&platform=${filters.platforms.includes('ios') ? 'ios' : 'web'}` } : null;
+  // Until the words' meaning is in the filters (the `literal` step below), the first answer is only a stepping stone:
+  // its numbers are not this page's ("dark" read loosely is 7,519 screens, then 140), so the page waits, as loading.
+  const settled = literal || textSearch;
+  const data = !settled ? null : raw;
 
-  // Every app in the results (before the app filter, so ticked apps stay in the list), for the app picker.
-  const { data: appPool } = useAsync(
-    () => inspirationsApi.search(query, undefined, undefined, { limit: 200 }, { ...serverFilters, app: '' }),
-    `search-apps:${query}:${JSON.stringify({ ...serverFilters, app: '' })}`,
-  );
-  const resultApps = (() => {
-    const pool = appPool ?? raw;
-    if (!pool) return [];
-    const ids = new Set<string>([...pool.apps.map((a) => a.id), ...pool.screens.map((s) => s.appId), ...pool.flows.map((f) => f.appId)]);
-    return Array.from(ids)
-      .map((id) => apps.get(id) ?? pool.apps.find((a) => a.id === id))
-      .filter((a): a is App => Boolean(a));
-  })();
+  // The App filter's choices: the apps in the results, a batch at a time (by name) while its menu is open, with the
+  // words typed in its search — plus the apps already ticked, so their names show on the pill.
+  const [appMenu, setAppMenu] = useState<{ open: boolean; q: string }>({ open: false, q: '' });
+  const onAppMenu = useCallback((q: string, isOpen: boolean) => setAppMenu((cur) => (cur.open === isOpen && cur.q === q ? cur : { open: isOpen, q })), []);
+  const appMenuList = usePagedList(settled && query && appMenu.open ? searchResultAppsList(query, serverFilters, appMenu.q) : null);
+  const tickedApps = useAppsByIds(appFilter);
+  const appChoices = [...new Map([...appFilter.map((id) => tickedApps.get(id)).filter((a): a is App => Boolean(a)), ...appMenuList.items].map((a) => [a.id, a])).values()];
 
   // UI Elements: the result screens that have recorded components.
   const componentScreens = (data?.screens ?? []).filter((s) => s.elements.length > 0);
 
-  // Flow results show as rows of their screens (same as the Flows page), so their screens are fetched in one go.
-  const shownFlows = data?.flows ?? [];
-  const { screens: flowScreens } = useScreensByIds(shownFlows.flatMap((f) => f.screenIds));
-
-  // Pattern results show the screens those patterns were found on, narrowed by the pattern-category pill and by
-  // the same filters as every other screen result (patterns themselves aren't tied to one app or platform).
   const patternFilter = (params.get('pattern') ?? '').split(',').filter(Boolean);
-  const pickedPatterns = (data?.patterns ?? []).filter((p) => !patternFilter.length || patternFilter.includes(p.category));
-  const patternScreenIds = Array.from(new Set(pickedPatterns.flatMap((p) => p.screenIds)));
-  const patternCategoryCounts = (() => {
-    const counts = new Map<string, Set<string>>();
-    for (const p of data?.patterns ?? []) {
-      const ids = counts.get(p.category) ?? new Set<string>();
-      p.screenIds.forEach((id) => ids.add(id));
-      counts.set(p.category, ids);
-    }
-    return Array.from(counts.entries())
-      .map(([category, ids]) => ({ value: category, label: category, count: ids.size }))
-      .sort((a, b) => b.count - a.count);
-  })();
-  const { screens: patternScreenMap, loading: patternScreensLoading } = useScreensByIds(patternScreenIds);
-  const patternScreens = patternScreenIds
-    .map((id) => patternScreenMap.get(id))
-    .filter((s): s is Screen => Boolean(s))
-    .filter((s) => matchesFilters(s, filters))
-    .filter((s) => !elementFilter.length || s.elements.some((k) => elementFilter.includes(k)))
-    .filter((s) => !appFilter.length || appFilter.includes(s.appId))
-    .filter((s) => !textIds || textIds.has(s.id));
+  // The Patterns tab's own total once its first batch is in (set below, where the tab's list is).
+  let patternTabTotal: number | null = null;
 
   // Each pill lists the values the results actually hold, with how many screens picking one would show (the
   // server counts each dimension with the other filters applied), most first. A new screen type appears here as
@@ -199,23 +174,34 @@ export function SearchView() {
 
   const countFor = (k: ResultKind) => {
     if (!data) return undefined;
-    if (k === 'apps') return data.apps.length;
-    if (k === 'screens') return textIds ? data.screens.length : screenTotalAll;
-    if (k === 'ui-elements') return componentScreens.length;
-    if (k === 'flows') return data.flows.length;
-    return patternScreens.length;
+    if (k === 'apps') return data.appTotal ?? data.apps.length;
+    if (k === 'screens') return screenTotalAll;
+    // Every result screen with elements (the backend counts them), not only those on the pages loaded so far.
+    if (k === 'ui-elements') return first?.elementScreenTotal ?? componentScreens.length;
+    if (k === 'flows') return data.flowTotal ?? data.flows.length;
+    // A category picked: the tab's own total; else the backend's count of every pattern screen.
+    return patternFilter.length ? (patternTabTotal ?? undefined) : (first?.patternScreenTotal ?? 0);
   };
 
   // With no type in the URL, open on the first type (in menu order) that has results.
   // A search that names a kind of screen (a type, state or style) is after screens, so it opens there.
   const asksForScreens = filters.screenTypes.length + filters.states.length + filters.styles.length > 0;
-  const kind: ResultKind =
-    pickedKind ??
-    (data
-      ? asksForScreens && countFor('screens')
-        ? 'screens'
-        : (KINDS.find(({ id }) => countFor(id))?.id ?? 'screens')
-      : 'screens');
+  // The opening tab's rule is shared with the search box's "Search" row (searchResults.ts), which shows its number.
+  const kind: ResultKind = pickedKind ?? (data ? openingKind(countFor, asksForScreens) : 'screens');
+
+  // The Apps, Flows and Patterns tabs: each a batch at a time from the server (search-list, as every list loads),
+  // with its exact total — only the tab on view is asked for. The search answer itself only counts them (`brief`).
+  const appsTab = usePagedList(settled && query && kind === 'apps' ? searchAppsList(query, serverFilters) : null);
+  const flowsTab = usePagedList(settled && query && kind === 'flows' ? searchFlowsList(query, serverFilters) : null);
+  const patternsTab = usePagedList(settled && query && (kind === 'patterns' || patternFilter.length > 0) ? searchPatternsList(query, serverFilters, patternFilter) : null);
+  const flowsEnd = useNearEnd(flowsTab.loadMore, flowsTab.hasMore);
+  // Only the apps of the flows loaded, by id.
+  const flowApps = useAppsByIds(flowsTab.items.map((e) => e.flow.appId));
+  // The pattern-category pill: each category's screens on this platform (the first batch brings them).
+  const patternCategoryCounts = (patternsTab.extra?.numbers ?? [])
+    .filter(({ value, count }) => count > 0 || patternFilter.includes(value))
+    .map(({ value, count }) => ({ value, label: value, count }));
+  patternTabTotal = patternsTab.total;
 
   // ── URL writes ───────────────────────────────────────────────────────────
   // Changing a filter keeps the type on view, even when it was only the default, so the page doesn't jump to
@@ -243,26 +229,24 @@ export function SearchView() {
 
   useEffect(() => {
     if (literal || textSearch || !first?.intent) return;
-    const { screenTypes, industries, styles, platforms } = first.intent;
-    const states = first.intent.states ?? [];
-    const sp = new URLSearchParams(params.toString());
-    const take = (key: string, values: string[]) => {
-      if (!values.length || sp.get(key)) return;
-      sp.set(key, values.join(','));
-    };
-    take('type', screenTypes);
-    take('industry', industries.filter((v) => (meta.taxonomy.industries as string[]).includes(v)));
-    take('style', styles);
-    // A word that is a screen type and a state too ("modal") is the type:
-    // asking for both at once would leave only the few screens that are both.
-    take('state', states.filter((state) => !screenTypes.includes(state as never)));
-    if (platforms.length === 1 && !sp.get('platform') && platforms[0] !== 'ios') sp.set('platform', platforms[0]);
-    sp.set('literal', '1');
+    // The words' meaning into the filters (searchResults.ts: the search box counts its rows with the same step).
+    const sp = intentParams(first.intent, meta.taxonomy.industries as string[], new URLSearchParams(params.toString()));
     router.replace(`${pathname}?${sp.toString()}`, { scroll: false });
   }, [first, literal, textSearch, params, pathname, router, meta.taxonomy.industries]);
 
   // Screenshot-text box (ScreenshotTextSearch): prefilled with the query; it writes ?text=, closing drops it.
   const closeText = () => setParam('text', undefined);
+
+  // The words name an app that isn't on this platform ("canva" on iOS): say where it is, with a link to it, so the
+  // screens that only mention it are not taken for it.
+  const here: 'ios' | 'webapp' = filters.platforms.includes('ios') ? 'ios' : 'webapp';
+  const elsewherePlatforms = here === 'ios' ? ['webapp', 'site'] : ['ios'];
+  const { data: elsewhere } = useAsync(
+    () => (!textSearch && query ? inspirationsApi.appList({ platforms: elsewherePlatforms, q: query, limit: 8 }) : Promise.resolve(null)),
+    `search-elsewhere:${here}:${textSearch ? '' : query}`,
+  );
+  const namedElsewhere = !textSearch && query ? elsewhere?.items.find((app) => app.name.toLowerCase() === query.toLowerCase() && !app.platforms.includes(here)) : undefined;
+  const elsewhereOn = namedElsewhere ? (namedElsewhere.platforms.find((p) => p !== 'site') ?? namedElsewhere.platforms[0]) : undefined;
 
   if (!query) {
     // Starting points come from what the store holds, so nothing here promises content that is not in the library.
@@ -293,7 +277,7 @@ export function SearchView() {
   type Chip = { key: string; label: string; onRemove: () => void };
   const chips: Chip[] = [];
   if (appFilter.length) {
-    const names = appFilter.map((id) => resultApps.find((a) => a.id === id)?.name ?? id);
+    const names = appFilter.map((id) => tickedApps.get(id)?.name ?? id);
     chips.push({ key: 'app', label: names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', '), onRemove: () => setParam('app', undefined) });
   }
   if (textQuery && SCREEN_KINDS.includes(kind)) chips.push({ key: 'text', label: `Text “${textQuery}”`, onRemove: closeText });
@@ -343,6 +327,15 @@ export function SearchView() {
           </>
         }
       />
+      {namedElsewhere && elsewhereOn && (
+        <p className="ins-search-elsewhere">
+          {namedElsewhere.name} isn’t on {here === 'ios' ? 'iOS' : 'Web Apps'}.{' '}
+          <Link href={INSPIRATIONS_ROUTES.app(namedElsewhere, elsewhereOn)}>
+            Open {namedElsewhere.name} on {elsewhereOn === 'ios' ? 'iOS' : elsewhereOn === 'webapp' ? 'Web Apps' : 'Sites'}
+            <span aria-hidden="true"> →</span>
+          </Link>
+        </p>
+      )}
 
       <ToolbarRow
         total={null}
@@ -351,11 +344,19 @@ export function SearchView() {
           <>
             {screenFiltersOn && textControl}
             {screenFiltersOn && <span className="ins-ftoolbar-divider" aria-hidden="true" />}
-            <AppTreePill apps={resultApps} selected={appFilter} onApply={(ids) => setParam('app', ids.length ? ids.join(',') : undefined)} />
+            <AppTreePill
+              apps={appChoices}
+              selected={appFilter}
+              onApply={(ids) => setParam('app', ids.length ? ids.join(',') : undefined)}
+              onQuery={onAppMenu}
+              hasMore={appMenuList.hasMore}
+              onLoadMore={appMenuList.loadMore}
+            />
           </>
         }
       >
-        <KindPill kind={kind} counts={KINDS.map((k) => ({ ...k, count: countFor(k.id) }))} onPick={setKind} />
+        {/* A kind with no results is left out (the one on view stays): a choice that opens an empty page is never offered. */}
+        <KindPill kind={kind} counts={KINDS.map((k) => ({ ...k, count: countFor(k.id) })).filter((k) => k.count !== 0 || k.id === kind)} onPick={setKind} />
         {filterSections.length > 0 && <FiltersPill sections={filterSections} onClearAll={clearDimensionFilters} total={shownTotal} unit={unit} openSignal={openFilters} />}
         <AppliedFilterPills sections={filterSections} max={APPLIED_PILLS_MAX} onMore={() => setOpenFilters((n) => n + 1)} />
         {kind === 'patterns' && patternCategoryCounts.length > 0 && (
@@ -385,26 +386,47 @@ export function SearchView() {
         </div>
       )}
 
-      {loading || (textQuery && (textLoading || !textHits)) || !data ? (
+      {loading || !data ? (
         // Screen results load in the frameless app-page cards with no app line, so their skeleton matches that.
         <div className={kind === 'apps' || kind === 'flows' ? '' : 'ins-shot-panel'}>
           <ScreenGridSkeleton count={kind === 'apps' ? 4 : 10} meta={kind === 'apps'} web={webGrid} />
         </div>
       ) : (first?.total ?? 0) === 0 && !anyFilter ? (
-        <SearchEmpty query={query} platform={filters.platforms[0] ?? 'ios'} />
+        // Nothing here: where the same words do find something (Web Apps, Sites…), so it is never a dead end.
+        <SearchEmpty query={query} platform={filters.platforms[0] ?? 'ios'} inText={inText}>
+          <OtherPlatforms query={query} on={filters.platforms.includes('ios') ? 'ios' : 'webapp'} text={textSearch} />
+        </SearchEmpty>
       ) : (
         <div className="ins-results">
-          {kind === 'apps' && data.apps.length > 0 && (
+          {kind === 'apps' && (countFor('apps') ?? 0) > 0 && (
             <section className="ins-result-section">
               {/* Same cards as the Apps page: each app's own screens, with the hover carousel and selection. */}
-              <AppsGrid apps={data.apps} webLayout={data.apps.every((app) => app.platforms.every(isDesktopPlatform))} platforms={filters.platforms} />
+              <AppsGrid
+                apps={appsTab.items}
+                loading={!appsTab.ready}
+                onLoadMore={appsTab.loadMore}
+                hasMore={appsTab.hasMore}
+                total={appsTab.total ?? undefined}
+                webLayout={filters.platforms.every(isDesktopPlatform)}
+                platforms={filters.platforms}
+              />
             </section>
           )}
 
           {kind === 'screens' && data.screens.length > 0 && (
             <section className="ins-result-section ins-shot-panel">
-              <ScreenGrid screens={data.screens} webGrid={webGrid} showMeta={false} selectable textHighlights={textSearch || textQuery ? data.textHighlights : undefined} />
-              {hasMoreScreens && <LoadMore loading={loadingMore} shown={raw?.screens.length ?? 0} total={screenTotalAll} onMore={loadMoreScreens} />}
+              {/* Each batch from the server, as every list loads (ScreenGrid, listing.ts). */}
+              <ScreenGrid
+                screens={data.screens}
+                webGrid={webGrid}
+                showMeta={false}
+                selectable
+                textHighlights={textSearch || textQuery ? data.textHighlights : undefined}
+                hasMore={hasMoreScreens}
+                loading={loadingMore}
+                onLoadMore={loadMoreScreens}
+                total={screenTotalAll}
+              />
             </section>
           )}
 
@@ -417,44 +439,56 @@ export function SearchView() {
                 selectable
                 saveItem={(s) => ({ type: 'component', id: screenItemId(s.id, s.elements.find((e) => elementFilter.includes(e)) ?? s.elements[0] ?? '') })}
                 textHighlights={textSearch || textQuery ? data.textHighlights : undefined}
+                hasMore={hasMoreScreens}
+                loading={loadingMore}
+                onLoadMore={loadMoreScreens}
+                // Counted in UI-element screens, as the tab is: "Showing 12 of 412".
+                total={countFor('ui-elements') ?? componentScreens.length}
               />
-              {hasMoreScreens && <LoadMore loading={loadingMore} shown={raw?.screens.length ?? 0} total={screenTotalAll} onMore={loadMoreScreens} />}
             </section>
           )}
 
-          {kind === 'flows' && data.flows.length > 0 && (
+          {kind === 'flows' && (countFor('flows') ?? 0) > 0 && (
             <section className="ins-result-section">
-              <FlowList
-                entries={shownFlows.map((flow) => ({
-                  flow,
-                  screens: flow.screenIds.map((id) => flowScreens.get(id)).filter((s): s is Screen => Boolean(s)),
-                }))}
-                apps={apps}
-              />
+              {!flowsTab.ready ? (
+                <ScreenGridSkeleton count={4} meta={false} web={webGrid} />
+              ) : (
+                <FlowList entries={flowsTab.items} apps={flowApps} />
+              )}
+              {flowsTab.hasMore && <div ref={flowsEnd} className="ins-flows-more" aria-hidden />}
+              {flowsTab.hasMore && <p className="ins-list-showing">{showingLine(flowsTab.items.length, flowsTab.total ?? flowsTab.items.length, 'flow')}</p>}
             </section>
           )}
 
-          {kind === 'patterns' && data.patterns.length > 0 && (
+          {kind === 'patterns' && ((first?.patternTotal ?? 0) > 0 || patternFilter.length > 0) && (
             <section className="ins-result-section ins-shot-panel">
-              {patternScreensLoading ? (
-                <ScreenGridSkeleton count={Math.min(patternScreenIds.length, 10) || 5} meta={false} web={webGrid} />
+              {!patternsTab.ready ? (
+                <ScreenGridSkeleton count={10} meta={false} web={webGrid} />
               ) : (
                 <ScreenGrid
-                  screens={patternScreens}
+                  screens={patternsTab.items}
                   webGrid={webGrid}
                   showMeta={false}
                   selectable
-                  saveItem={(s) => ({ type: 'pattern', id: screenItemId(s.id, pickedPatterns.find((p) => p.screenIds.includes(s.id))?.category ?? '') })}
-                  textHighlights={textQuery ? data.textHighlights : undefined}
+                  saveItem={(s) => ({ type: 'pattern', id: screenItemId(s.id, patternsTab.extra?.categories[s.id] ?? '') })}
                   empty={anyFilter ? filteredEmpty : <EmptyState play title="No pattern screens matched" />}
+                  hasMore={patternsTab.hasMore}
+                  loading={patternsTab.loading}
+                  onLoadMore={patternsTab.loadMore}
+                  total={patternsTab.total ?? 0}
                 />
               )}
             </section>
           )}
 
           {countFor(kind) === 0 &&
-            !(kind === 'patterns' && data.patterns.length > 0) &&
-            (kindFiltered ? filteredEmpty : <EmptyState play title={`No ${KINDS.find((x) => x.id === kind)?.label.toLowerCase()} matched “${query}”`} />)}
+            !(kind === 'patterns' && (first?.patternTotal ?? 0) > 0) &&
+            (kindFiltered ? filteredEmpty : (
+              <>
+                <EmptyState play title={`No ${KINDS.find((x) => x.id === kind)?.label.toLowerCase()} matched “${query}”`} />
+                <OtherPlatforms query={query} on={filters.platforms.includes('ios') ? 'ios' : 'webapp'} text={textSearch} />
+              </>
+            ))}
         </div>
       )}
     </>
@@ -521,31 +555,3 @@ function KindPill({
   );
 }
 
-/**
- * "Load more" under a screen grid: loads the next page on click, and on its own when it scrolls into view so
- * the grid keeps going as you scroll.
- */
-function LoadMore({ loading, shown, total, onMore }: { loading: boolean; shown: number; total: number; onMore: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const onMoreRef = useRef(onMore);
-  useEffect(() => {
-    onMoreRef.current = onMore;
-  });
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && onMoreRef.current(), { rootMargin: '600px 0px' });
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-  return (
-    <div ref={ref} className="ins-loadmore">
-      <span className="ins-loadmore-count">
-        Showing {shown.toLocaleString()} of {total.toLocaleString()} screens
-      </span>
-      <button type="button" className="ins-loadmore-btn" onClick={onMore} disabled={loading}>
-        {loading ? 'Loading…' : 'Load more'}
-      </button>
-    </div>
-  );
-}

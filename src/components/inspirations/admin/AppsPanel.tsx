@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { inspirationsApi } from '@/lib/inspirations/api';
 import { adminApi, type AdminAppRecord, type AdminScreenFile, type AdminState } from '@/lib/inspirations/admin';
+import { authHeaders } from '@/lib/inspirations/admin-chatbot/ingestJobs';
 import { INDUSTRY_LABEL, PLATFORM_LABEL } from '@/lib/inspirations/taxonomy';
 import { PICKABLE_INDUSTRIES, PLATFORMS, type Industry, type Platform } from '@/lib/inspirations/types';
-import { CheckIcon, ChevronRightIcon, CloseIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon, UploadIcon } from '../Icons';
+import { CheckIcon, ChevronRightIcon, CloseIcon, PencilIcon, PlusIcon, SearchIcon, SparklesIcon, TrashIcon, UploadIcon } from '../Icons';
 import { AppCardScreens } from './AppCardScreens';
 import { AppVersionScreens } from './AppVersionScreens';
 import { FlowsPanel } from './FlowsPanel';
@@ -57,10 +58,16 @@ export function AppsPanel({
   state,
   busy,
   run,
+  onReviewed,
 }: {
   state: AdminState;
   busy: boolean;
   run: (action: () => Promise<unknown>, onDone?: () => void) => Promise<boolean>;
+  /**
+   * On this computer only (reviews run with Claude Code here): the AI review button is shown, and once a review
+   * has started this opens Agent Upload, where it is followed.
+   */
+  onReviewed?: () => void;
 }) {
   const [draft, setDraft] = useState<AdminAppRecord>(EMPTY);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -69,6 +76,30 @@ export function AppsPanel({
   const [query, setQuery] = useState('');
   const [platform, setPlatform] = useState<Platform>('ios');
   const [section, setSection] = useState<EditorSection>('details');
+  // AI review: apps already in the library, looked at again by the AI and fixed (one batch in Agent Upload).
+  // Several at once: tick them (or Select all) and review the selection.
+  // One selection per platform tab, so switching tabs never carries ticks over.
+  const [pickedBy, setPickedBy] = useState<Partial<Record<Platform, string[]>>>({});
+  const picked = pickedBy[platform] ?? [];
+  const setPicked = (next: string[] | ((now: string[]) => string[])) =>
+    setPickedBy((all) => ({ ...all, [platform]: typeof next === 'function' ? next(all[platform] ?? []) : next }));
+  const review = (apps: AdminAppRecord[]) => {
+    if (!apps.length) return;
+    // Several apps cost several reviews: say how many and roughly what, first.
+    if (apps.length > 1 && !window.confirm(`AI review ${apps.length} apps? Each is looked at again and fixed, one after another in Agent Upload — about $${apps.length}–${apps.length * 2} in all.`)) return;
+    void run(async () => {
+      const res = await fetch('/api/crawler/batch/review', {
+        method: 'POST',
+        headers: await authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ platform, apps: apps.map((app) => ({ appId: app.id, title: app.name })) }),
+        cache: 'no-store',
+      });
+      const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string; skipped?: string[] };
+      if (!res.ok) throw new Error(body.message ?? body.error ?? `AI review could not start (${res.status})`);
+      if (body.skipped?.length) window.alert(`Left out: ${body.skipped.join('; ')}.`);
+      setPicked([]);
+    }, onReviewed);
+  };
   const editorRef = useRef<HTMLDivElement>(null);
   // Opening an app's page starts at its top.
   useEffect(() => {
@@ -460,6 +491,34 @@ export function AppsPanel({
           <SearchIcon size={14} />
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${state.apps.filter((app) => onPlatform(app, platform)).length} ${listNoun(platform, state.apps.filter((app) => onPlatform(app, platform)).length)}`} aria-label="Search apps" />
         </label>
+        {onReviewed && (() => {
+          // Apps on this tab with something to review, as the list shows them (search applied).
+          const reviewable = state.apps
+            .filter((app) => onPlatform(app, platform))
+            .filter((app) => !query.trim() || app.name.toLowerCase().includes(query.trim().toLowerCase()) || app.id.includes(query.trim().toLowerCase()))
+            .filter((app) => state.files.some((f) => f.appId === app.id && f.platform === platform));
+          const chosen = reviewable.filter((app) => picked.includes(app.id));
+          const all = reviewable.length > 0 && chosen.length === reviewable.length;
+          return (
+            <>
+              <label className="ins-admin-pickall">
+                <input
+                  type="checkbox"
+                  checked={all}
+                  ref={(el) => { if (el) el.indeterminate = chosen.length > 0 && !all; }}
+                  onChange={() => setPicked(all ? [] : reviewable.map((app) => app.id))}
+                  disabled={busy || !reviewable.length}
+                />
+                Select all
+              </label>
+              {chosen.length > 0 && (
+                <button type="button" className="ins-btn ins-btn--sm" onClick={() => review(chosen)} disabled={busy}>
+                  <SparklesIcon size={13} /> AI review {chosen.length} {chosen.length === 1 ? 'app' : 'apps'}
+                </button>
+              )}
+            </>
+          );
+        })()}
         <span className="ins-toolbar-note">Edit an app to manage its details, screens, card and flows.</span>
         {!adding && (
           <button type="button" className="ins-btn ins-btn--primary ins-btn--sm" onClick={() => {
@@ -486,6 +545,16 @@ export function AppsPanel({
           return (
             <div key={app.id} className="ins-admin-item">
               <div className="ins-admin-item-head">
+                {onReviewed && (
+                  <input
+                    type="checkbox"
+                    className="ins-admin-pick"
+                    aria-label={`Select ${app.name} for AI review`}
+                    checked={picked.includes(app.id)}
+                    disabled={busy || screens.length === 0}
+                    onChange={() => setPicked((now) => (now.includes(app.id) ? now.filter((id) => id !== app.id) : [...now, app.id]))}
+                  />
+                )}
                 {logoUrl ? (
                   <img src={logoUrl} alt="" className="ins-admin-logo" />
                 ) : (
@@ -515,6 +584,17 @@ export function AppsPanel({
                   {app.tagline && <p className="ins-admin-item-sub">{app.tagline}</p>}
                 </div>
                 <div className="ins-admin-item-actions">
+                  {onReviewed && (screens.length > 0) && (
+                    <button
+                      type="button"
+                      className="ins-btn ins-btn--sm"
+                      onClick={() => review([app])}
+                      disabled={busy}
+                      title={`The AI looks at every ${platform === 'site' ? 'page and section' : 'screen and flow'} of ${app.name} again and fixes names, types and repeats — about $1–2`}
+                    >
+                      <SparklesIcon size={13} /> AI review
+                    </button>
+                  )}
                   <button type="button" className="ins-btn ins-btn--sm" onClick={() => edit(app)} disabled={busy}>
                     <PencilIcon size={13} /> Edit
                   </button>

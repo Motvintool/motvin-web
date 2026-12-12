@@ -20,7 +20,7 @@ const STEPS: Step[] = [
   { target: ['.row-controls > .pill.dropdown', '.row-controls .color-pill', '.row-controls > button.pill'], title: 'Filter', text: 'Narrow by type, app colour, industry, style and more.' },
   { target: ['.grid .card'], title: 'Add to your canvas', text: 'Click a screen to put it on your canvas. Browsing is free; adding asks you to sign in once.' },
   { target: ['.paste-button'], title: 'Paste in', text: 'Used “Copy to Figma” on motvin.com? Press ⌘V here to add it.' },
-  { target: ['.quick'], title: 'Quick actions', text: 'Select several at once, shuffle for fresh ideas, or match the frame selected on your canvas.' },
+  { target: ['.quick'], title: 'Quick actions', text: 'Select several at once, or shuffle for fresh ideas.' },
   { target: ['.settings'], title: 'Settings', text: 'Captions, where screens land, theme, and the tour again.' },
 ];
 

@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { forwardRef, type MouseEvent, useState } from 'react';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
-import type { App, SavedItemType } from '@/lib/inspirations/types';
+import type { App, SavedItemType, Screen } from '@/lib/inspirations/types';
 import { useLibrary } from './useLibrary';
 import { sameItem, useRemoveWithUndo } from './useRemoveWithUndo';
 import { FloatCollectionBar } from './FloatCollectionBar';
@@ -27,6 +27,9 @@ export const SaveButton = forwardRef<HTMLButtonElement, {
   className?: string;
   label?: string;
   app?: App;
+  /** The screen this Save is for (a screen's view): its float opens on the screen's actions — Download, Copy to
+   *  Figma, Save — as a grid's selection does. */
+  screen?: Screen;
 }>(function SaveButton({
   type,
   id,
@@ -34,6 +37,7 @@ export const SaveButton = forwardRef<HTMLButtonElement, {
   className = '',
   label,
   app,
+  screen,
 }, ref) {
   const { collectionsContaining } = useLibrary();
   const router = useRouter();
@@ -61,7 +65,9 @@ export const SaveButton = forwardRef<HTMLButtonElement, {
       {floatOpen && (
         <FloatCollectionBar
           items={[{ type, id }]}
-          apps={app ? [app] : undefined}
+          screens={screen ? [screen] : undefined}
+          screenApp={screen ? app : undefined}
+          apps={app && !screen ? [app] : undefined}
           onClose={() => setFloatOpen(false)}
           onSaved={() => setFloatOpen(false)}
         />
