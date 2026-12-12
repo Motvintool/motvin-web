@@ -48,9 +48,19 @@ function remember<T>(key: string, load: () => Promise<T>): Promise<T> {
   return value;
 }
 
+/**
+ * A plain address's list that comes back empty is not seeded (nor kept): the library is never empty there, so it is
+ * an API caught mid-rebuild (Sites, Dec 2026: "No apps match these filters" for 5 minutes after a library change).
+ * Left out, the page shows its skeleton and the browser asks for the list itself.
+ */
+function filled<B extends { total: number }>(batch: B): B {
+  if (!batch.total) throw new Error('empty list — not seeded');
+  return batch;
+}
+
 /** A list's first batch, under the key its page's usePagedList reads (the same definition: lists.ts). */
 async function listSeed<T, X>(def: ListDef<T, X>): Promise<Record<string, unknown>> {
-  return { [pagedSeedKey(def.key)]: await firstBatch(def) };
+  return { [pagedSeedKey(def.key)]: filled(await firstBatch(def)) };
 }
 
 /**
@@ -58,7 +68,7 @@ async function listSeed<T, X>(def: ListDef<T, X>): Promise<Record<string, unknow
  * holds every card until its screens are in.
  */
 async function appListSeeds(def: ListDef<App, AppListNumbers>, platforms: Platform[]): Promise<Record<string, unknown>> {
-  const batch = await firstBatch(def);
+  const batch = filled(await firstBatch(def));
   const cards = await inspirationsApi.appCards(batch.items.map((app) => app.id), platforms);
   return { [pagedSeedKey(def.key)]: batch, [APP_CARDS_SEED]: { platforms: platforms.join(','), cards: Object.fromEntries(cards) } };
 }
