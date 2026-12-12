@@ -111,6 +111,20 @@ describe('the site inspector\'s fix tool', () => {
     expect(run('list')).toContain('LOOK: this footer is much smaller than 1-9');
   });
 
+  it('restores a top bar much taller than the kept one, as it holds a row of its own', async () => {
+    // Swap's Blog: Home's bar and menus plus a row of blog categories under it.
+    const sharp = (await import('sharp')).default;
+    await sharp({ create: { width: 600, height: 40, channels: 3, background: '#ffffff' } }).webp().toFile(join(lib, 'sections', 'Home', '1-1.webp'));
+    await sharp({ create: { width: 600, height: 90, channels: 3, background: '#ffffff' } }).webp().toFile(join(rec, 'sections', 'blog-tall-nav.webp'));
+    const recorded = JSON.parse(readFileSync(join(rec, 'site.json'), 'utf-8'));
+    recorded.pages.push({ url: 'https://acme.com/news', pageType: 'blog', file: 'pages/3.webp', sections: [{ k: 1, sectionType: 'navigation', heading: '', file: 'sections/blog-tall-nav.webp' }, { k: 2, sectionType: 'nav-menu', heading: 'Products menu', file: 'sections/home-menu.webp' }] });
+    writeFileSync(join(rec, 'site.json'), JSON.stringify(recorded));
+    mkdirSync(join(lib, 'pages', 'News'), { recursive: true });
+    writeFileSync(join(lib, 'pages', 'News', '3.json'), JSON.stringify({ name: 'News', kind: 'page', pageType: 'blog' }));
+    expect(run('list')).toContain('LOOK: this top bar is much taller than 1-1');
+    expect(run('restore', '3-1', '3', 'the news page bar has its own row of categories')).toContain('restored 3-1');
+  });
+
   it('will not remove a footer in another colour than every other footer kept', async () => {
     // Antimetal: Home's footer dark, Blog's the same links on light — Blog's own.
     const sharp = (await import('sharp')).default;

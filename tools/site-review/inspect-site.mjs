@@ -288,6 +288,13 @@ if (command === 'list') {
       // A footer of a clearly other size than the one kept for it may be its page's own (Cosmos's Sequence: one line
       // of links, Home's a big sign-up block) — or the kept one holds more than the footer (Luma's Home: a
       // call-to-action above it). The code can't tell; the inspector looks.
+      // A top bar much taller than the one kept for it may hold a row of its own (Swap's Blog: blog categories under
+      // the bar; MasterClass's Articles) — or only a slice of the page under it.
+      if (kept && s.sectionType === 'navigation' && existsSync(kept.webp)) {
+        const shape = async (f) => { try { const { width = 1, height = 1 } = await sharp(f).metadata(); return height / width; } catch { return null; } };
+        const [a, b] = [await shape(join(recording, s.file)), await shape(kept.webp)];
+        if (a && b && a > b * 1.4) inLib += `\n      LOOK: this top bar is much taller than ${kept.key} — open both: a row of links of its own under the bar (categories, a page menu) makes it this page's own (restore it); only a slice of the page under the bar makes it a repeat`;
+      }
       if (kept && s.sectionType === 'footer' && existsSync(kept.webp)) {
         const shape = async (f) => { try { const { width = 1, height = 1 } = await sharp(f).metadata(); return height / width; } catch { return null; } };
         const [a, b] = [await shape(join(recording, s.file)), await shape(kept.webp)];
@@ -310,6 +317,11 @@ if (command === 'restore') {
   // footer: 54% alike at best) — not a repeat, even when the menu names say "same bar". Menus stay kept once.
   // A top bar whose page has the same menus as the kept one's is that bar, whatever its picture (Stripe's About bar over
   // another page top): only a bar without menus to go by, or a footer, is told apart by its picture.
+  // …unless this bar's piece is much taller than the kept one: it holds a row of its own under the bar (Swap's Blog:
+  // blog categories and a search box under the main bar), which a copy of the bar would lose.
+  const tall = async () => { try { const [a, b] = await Promise.all([sharp(join(recording, from.s.file)).metadata(), sharp(kept.webp).metadata()]); return a.height / a.width > (b.height / b.width) * 1.4; } catch { return false; } };
+  const tallBar = from.s.sectionType === 'navigation' && kept && (await tall());
+  if (tallBar) kept = null;
   const byMenus = from.s.sectionType === 'navigation' && kept && menusOfPage(from.n).size > 0 && menusOfPage(pageOf(kept.meta)).size > 0;
   if (kept && from.s.sectionType !== 'nav-menu' && !byMenus) {
     const file = join(recording, from.s.file);

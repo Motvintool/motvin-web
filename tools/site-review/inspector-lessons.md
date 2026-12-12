@@ -37,6 +37,18 @@ repeat them. New lessons are added at the end: by hand, and each time the admin 
 - **A much smaller footer can be its page's own.** Cosmos's Sequence ends in one line of links ("COSMOS © 2026,
   Connect, More"), where Home's footer is a big sign-up block with a QR code. It matched the bottom line of Home's, so
   it went as a repeat and the page showed Home's big footer (2026-12-12). The list marks such footers LOOK: open both.
+- **A footer with only a line or two is still a footer.** Stripe's About page ends in its own small footer —
+  "India (English)", "© 2026 Stripe, LLC." and the logo — not Home's big link footer. It went as a "leftover strip"
+  and the page showed Home's big footer (2026-12-12): wrong. If the page really ends that way, it is its own: restore it.
 - **…but not every smaller one.** Luma's Home footer piece holds the "Your next unforgettable memory awaits" call to
-  action above the footer row; Pricing's is only the row — the same footer. Stripe's About "footer" is a leftover
-  strip (India (English), © 2026): not a footer. Leave those, with a note.
+  action above the footer row; Pricing's is only the row — the same footer. Leave that one, with a note.
+
+## Top bars with a row of their own
+
+- **A bar with an extra row under it is its page's own.** Swap's Blog has the main bar plus a row of blog categories
+  (All, Agentic Commerce, AI, Tariffs…) and a search box; MasterClass's Articles has "Articles" in the bar and a row
+  of categories under it. Both went as copies of Home's bar, so the row was lost (2026-12-12). The list marks such
+  bars LOOK (much taller than the kept bar): restore them. A bar that is taller only because a slice of the page sits
+  under it (MasterClass's Cyber Monday page: photos of its hero) is still a copy.
+- **A different background is not a different bar.** Mercury, Duna, Luffu and Stripe show the same bar over another
+  page top; Teachable's Careers shows it black. Same links and menus: the same bar.
