@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
   getMeta: vi.fn(),
   listScreens: vi.fn(),
+  appList: vi.fn(),
+  appCards: vi.fn(),
+  siteList: vi.fn(),
 }));
 vi.mock('./api', () => ({ inspirationsApi: api }));
 
@@ -20,6 +23,9 @@ describe('sectionSeeds', () => {
     vi.useFakeTimers();
     api.getMeta.mockReset();
     api.listScreens.mockReset();
+    api.appList.mockReset();
+    api.appCards.mockReset();
+    api.siteList.mockReset();
   });
   afterEach(() => vi.useRealTimers());
 
@@ -67,5 +73,18 @@ describe('sectionSeeds', () => {
     await sectionSeeds('screens', {});
     await sectionSeeds('screens', {});
     expect(api.listScreens).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not seed or keep an empty list: a mid-rebuild answer shows the skeleton, and the next view asks again', async () => {
+    api.getMeta.mockResolvedValue({ counts: {} });
+    api.siteList.mockResolvedValue({ numbers: null });
+    api.appCards.mockResolvedValue([]);
+    api.appList.mockResolvedValue({ items: [], total: 0, nextOffset: null });
+    const sectionSeeds = await load();
+    const first = await sectionSeeds('explore', { platform: 'web' });
+    expect(Object.keys(first).some((k) => k.startsWith('paged:apps'))).toBe(false);
+    api.appList.mockResolvedValue({ items: [{ id: 'ramp' }], total: 1, nextOffset: null });
+    const second = await sectionSeeds('explore', { platform: 'web' });
+    expect(Object.entries(second).find(([k]) => k.startsWith('paged:apps'))?.[1]).toMatchObject({ total: 1 });
   });
 });
