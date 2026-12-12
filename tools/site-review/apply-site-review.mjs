@@ -67,31 +67,61 @@ function ink(g) {
  */
 async function looksDifferent(firstRel, laterRel, unreadable = true) {
   try {
-    const [first, later] = await Promise.all([grey(firstRel), grey(laterRel)]);
-    const laterTaller = later.h > first.h;
-    const [tall, short] = laterTaller ? [later, first] : [first, later];
-    const mt = ink(tall); const ms = ink(short);
-    let best = Infinity; let at = 0;
-    for (let off = 0; off + short.h <= tall.h; off++) {
-      let either = 0; let miss = 0;
-      for (let r = 0; r < short.h; r++) for (let c = 0; c < tall.w; c++) {
-        const x = mt[(off + r) * tall.w + c]; const y = ms[r * short.w + c];
-        if (x || y) { either++; if (x !== y) miss++; }
-      }
-      const v = either ? miss / either : 1;
-      if (v < best) { best = v; at = off; }
-    }
-    let added = 0;
-    if (laterTaller) {
-      let total = 0; let outside = 0;
-      for (let r = 0; r < tall.h; r++) for (let c = 0; c < tall.w; c++) if (mt[r * tall.w + c]) { total++; if (r < at || r >= at + short.h) outside++; }
-      added = total ? outside / total : 0;
-    }
+    const { best, added } = await drawingApart(firstRel, laterRel);
     return best > 0.65 || added > 0.15;
   } catch {
     // A picture that cannot be read is not held against the review (unreadable: what it counts as).
     return unreadable;
   }
+}
+
+/** A picture's main colour (its background): the commonest colour, as [r, g, b]. */
+async function mainColour(rel) {
+  const { data, info } = await sharp(join(reviewDir, rel)).resize({ width: 80 }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const count = new Map(); let best = null; let n = 0;
+  for (let i = 0; i < info.width * info.height * 3; i += 3) {
+    const k = `${data[i] >> 4},${data[i + 1] >> 4},${data[i + 2] >> 4}`; const c = (count.get(k) || 0) + 1; count.set(k, c);
+    if (c > n) { n = c; best = [data[i], data[i + 1], data[i + 2]]; }
+  }
+  return best;
+}
+/**
+ * Whether two footers differ: other links (their drawing), or the same links in another colour (a white footer on one
+ * part of the site, a dark one on another) — a footer of its own either way. Top bars go by their menus instead.
+ */
+async function footerDiffers(firstRel, laterRel, unreadable = true) {
+  try {
+    const [a, b] = await Promise.all([mainColour(firstRel), mainColour(laterRel)]);
+    if (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]) > 60) return true;
+  } catch {
+    return unreadable;
+  }
+  return looksDifferent(firstRel, laterRel, unreadable);
+}
+
+/** How far apart two pictures' drawings are at their best place (0 the same, 1 nothing in common), and how much the taller adds. */
+async function drawingApart(firstRel, laterRel) {
+  const [first, later] = await Promise.all([grey(firstRel), grey(laterRel)]);
+  const laterTaller = later.h > first.h;
+  const [tall, short] = laterTaller ? [later, first] : [first, later];
+  const mt = ink(tall); const ms = ink(short);
+  let best = Infinity; let at = 0;
+  for (let off = 0; off + short.h <= tall.h; off++) {
+    let either = 0; let miss = 0;
+    for (let r = 0; r < short.h; r++) for (let c = 0; c < tall.w; c++) {
+      const x = mt[(off + r) * tall.w + c]; const y = ms[r * short.w + c];
+      if (x || y) { either++; if (x !== y) miss++; }
+    }
+    const v = either ? miss / either : 1;
+    if (v < best) { best = v; at = off; }
+  }
+  let added = 0;
+  if (laterTaller) {
+    let total = 0; let outside = 0;
+    for (let r = 0; r < tall.h; r++) for (let c = 0; c < tall.w; c++) if (mt[r * tall.w + c]) { total++; if (r < at || r >= at + short.h) outside++; }
+    added = total ? outside / total : 0;
+  }
+  return { best, added };
 }
 const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 
@@ -205,25 +235,39 @@ const barOfPage = new Map();
 {
   const bars = [];
   const menusOf = (page) => new Set(page.sections.filter((x) => x.sectionType === 'nav-menu').map((x) => String(x.heading ?? '').toLowerCase().replace(/\bmenu\b/g, '').trim()).filter(Boolean));
+  // A bar with menus and a bar without any are different bars (Stripe's Careers: plain links; its Contact Sales: only a
+  // Sign up button, where the main bar has Products, Solutions… menus). Their pictures can't tell: Stripe's bars sit
+  // over different page tops, so even its true repeats "look different". The same bar with its menus missed is the
+  // main one: the recorder notes menus it saw and could not open (menusMissed), and a page with no top bar piece goes
+  // with the first bar as before.
+  const noMenusOwnBar = (page) => page.sections.some((x) => x.sectionType === 'navigation') && page.menusMissed !== true;
   const alike = (a, b) => {
-    if (!a.size || !b.size) return true;
-    const both = [...a].filter((m) => b.has(m)).length;
-    return both / new Set([...a, ...b]).size >= 0.5;
+    if (!a.menus.size && !b.menus.size) return true;
+    if (!a.menus.size) return !a.ownWithout;
+    if (!b.menus.size) return !b.ownWithout;
+    const both = [...a.menus].filter((m) => b.menus.has(m)).length;
+    return both / new Set([...a.menus, ...b.menus]).size >= 0.5;
   };
   for (const page of pack.pages) {
     if (removedPages.has(page.n)) continue;
     const nav = page.sections.find((x) => x.sectionType === 'navigation' && x.look);
     const menus = menusOf(page);
+    const here = { menus, ownWithout: noMenusOwnBar(page) };
     let bar = -1;
     for (let i = 0; i < bars.length && bar < 0; i++) {
-      if (!alike(bars[i].menus, menus)) continue;
-      if (nav && bars[i].look && (await looksDifferent(bars[i].look, nav.look, false))) continue;
+      if (!alike(bars[i], here)) continue;
+      // Both bars have menus and they are the same menus: the same bar, whatever the pictures say (Stripe's About bar
+      // sits over another page top, so its picture "looks different" from Home's). Pictures decide only where there
+      // are no menus to go by.
+      const byMenus = bars[i].menus.size > 0 && menus.size > 0;
+      if (!byMenus && nav && bars[i].look && (await looksDifferent(bars[i].look, nav.look, false))) continue;
       bar = i;
     }
-    if (bar < 0) { bars.push({ look: nav?.look ?? null, menus }); bar = bars.length - 1; }
+    if (bar < 0) { bars.push({ look: nav?.look ?? null, ...here }); bar = bars.length - 1; }
     barOfPage.set(page.n, bar);
   }
 }
+const menusOfPack = (page) => new Set(page.sections.filter((x) => x.sectionType === 'nav-menu').map((x) => String(x.heading ?? '').toLowerCase().replace(/\bmenu\b/g, '').trim()).filter(Boolean));
 const pageOfKey = new Map(pack.pages.flatMap((page) => page.sections.map((x) => [x.key, page.n])));
 // The top bar and its menus go by bar; a footer is the site's one footer (the same under every bar) unless its picture
 // says otherwise — the repeat rule below.
@@ -269,12 +313,14 @@ for (const page of pack.pages) {
       const first = firstAnyOf.get(anyKey(s));
       const c = sectionsIn[s.key];
       // Only each bar's first copy: its later pages repeat it, as on the main bar's pages.
-      // On the same address, only a top bar is a part's own (a footer is the site's one footer).
-      if (!first || first.key === s.key || (first.host === host && (type === 'footer' || first.bar === bar)) || hostSeen.has(`${host}|${bar}|${type}`)) continue;
+      // A part of the site with its own top bar can have its own footer too (Whop's Network pages: a dark "Get the Whop
+      // app" footer of their own, not Home's black one).
+      if (!first || first.key === s.key || (first.host === host && first.bar === bar) || hostSeen.has(`${host}|${bar}|${type}`)) continue;
       hostSeen.add(`${host}|${bar}|${type}`);
       if (!c || c.remove !== true) continue;
       if (typeof c.why === 'string' && c.why.trim().split(/\s+/).length >= 4) continue;
-      if (!(await looksDifferent(first.look, s.look))) continue;
+      // A footer of a part of the same address is held to it only when the pictures are seen to differ.
+      if (!(await looksDifferent(first.look, s.look, !(type === 'footer' && first.host === host)))) continue;
       problems.push(`section ${s.key}: the ${SECTION.get(type) ?? type} of ${first.host === host ? `page ${page.n} (this part of the site has its own top bar)` : host || 'another address'} looks different from ${first.key} on page ${first.page} — it is that address's own, so keep it (say how it differs in "differs"), or say why it is no use in "why" (4 words or more)`);
     }
   }
@@ -309,15 +355,56 @@ for (const page of pack.pages) {
         : `section ${s.key}: the ${label} is already kept as ${first.key} on page ${first.page} — remove this one`);
       continue;
     }
+    const differs = (a, b, unreadable) => (c.sectionType === 'footer' ? footerDiffers(a, b, unreadable) : looksDifferent(a, b, unreadable));
     // The first copy goes, a later one stays: the header and footer belong on the first page (Home), not moved later.
-    if (sectionsIn[first.key]?.remove === true && !(await looksDifferent(first.look, s.look))) {
+    if (sectionsIn[first.key]?.remove === true && !(await differs(first.look, s.look))) {
       problems.push(`section ${s.key}: the same ${label} as ${first.key} on page ${first.page}, which is removed — keep ${first.key} (the first page that has it) and remove this one`);
       continue;
     }
     if (!(typeof c.differs === 'string' && c.differs.trim().split(/\s+/).length >= 4)) {
       problems.push(`section ${s.key}: repeats ${first.key} (the same ${label} on page ${first.page}) — remove it, or say how it differs ("differs", 4 words or more)`);
-    } else if (!(await looksDifferent(first.look, s.look))) {
+    } else if (!(await differs(first.look, s.look))) {
       problems.push(`section ${s.key}: says it differs from ${first.key}, but the two pictures look the same — remove it`);
+    } else if (c.sectionType === 'navigation' && menusOfPack(pack.pages.find((x) => x.n === page.n) ?? { sections: [] }).size > 0 && menusOfPack(pack.pages.find((x) => x.n === first.page) ?? { sections: [] }).size > 0) {
+      // Its page has the same menus as the first copy's: it is that bar, however its picture differs (Stripe's About
+      // bar over another page top) — "differs" can't keep it.
+      problems.push(`section ${s.key}: says it differs from ${first.key}, but both pages have the same menus, so it is the same top bar — remove it`);
+    }
+  }
+}
+const ownFooters = [];
+// Footers, one of each look: a footer with other links, or the same links in another colour, is kept once (its first
+// page); the same one again goes. A removed footer that matches no kept footer is lost from the library — kept, or
+// removed with a reason ("why", 4 words or more). Pictures that cannot be read count as the same.
+{
+  const footers = [];
+  for (const page of pack.pages) {
+    if (removedPages.has(page.n)) continue;
+    for (const s of page.sections) if (typeOf(s) === 'footer' && s.look) footers.push({ s, page: page.n, c: sectionsIn[s.key] });
+  }
+  const kept = footers.filter((f) => f.c && f.c.remove !== true);
+  // Nearly nothing drawn: a blank strip, not a footer.
+  const blankLook = async (rel) => { try { const m = ink(await grey(rel)); let n = 0; for (const v of m) n += v; return n / m.length < 0.005; } catch { return false; } };
+  const said = (key) => problems.some((p) => p.startsWith(`section ${key}:`));
+  for (const f of footers) {
+    if (!f.c || said(f.s.key)) continue;
+    if (f.c.remove === true) {
+      let match = false;
+      for (const k of kept) if (!(await footerDiffers(k.s.look, f.s.look, false))) { match = true; break; }
+      if (match) continue;
+      // Kept by the check itself, whatever reason the reviewer gave (Base's dark Vision footer and Phantom's cream
+      // one went as "the same footer as Home" in Dec 2026) — only a blank or broken picture may go.
+      if (await blankLook(f.s.look)) continue;
+      sectionsIn[f.s.key] = { sectionType: 'footer', verdict: `Footer of page ${f.page}, its own: other links or another colour than every other footer kept`, differs: 'other links or another colour than the footers kept' };
+      f.c = sectionsIn[f.s.key];
+      kept.push(f);
+      ownFooters.push(f.s.key);
+    } else {
+      for (const k of kept) {
+        if (k === f) break;
+        if (k.page === f.page) continue;
+        if (!(await footerDiffers(k.s.look, f.s.look, true))) { problems.push(`section ${f.s.key}: the same footer as ${k.s.key} on page ${k.page}, already kept (same links, same colour) — remove it`); break; }
+      }
     }
   }
 }
@@ -469,6 +556,8 @@ if (problems.length) {
   process.exit(1);
 }
 
+if (ownFooters.length) console.log(`review check: kept ${ownFooters.join(', ')} — each footer differs from every other footer kept (other links or another colour), so it is its page's own`);
+
 // Apply: types onto the sidecars, removals off the disk. A removed page takes its sections with it.
 let fixes = 0;
 const where = sitePaths('sections');
@@ -482,6 +571,36 @@ const drop = (rel) => {
   if (existsSync(folder)) for (const f of readdirSync(folder)) if (f.startsWith(`${key}.`)) rmSync(join(folder, f), { force: true });
   fixes += 1;
 };
+// Where a page whose top bar or footer went as a repeat shows them from: the page that keeps that bar (the first page
+// of its bar — Whop's Network takes its Pricing's bar, not Home's) and the kept footer its own looks most like (Whop's
+// Network: its Careers' footer, not Home's). Saved on the page ("pages/3"), so the site shows the right ones.
+const keptSection = (key) => sectionsIn[key] && sectionsIn[key].remove !== true;
+async function sharedFrom(page) {
+  const out = {};
+  for (const s of page.sections) {
+    if (sectionsIn[s.key]?.remove !== true) continue;
+    if (s.sectionType === 'navigation' && !out.navFrom) {
+      const first = firstOf.get(sameKey(s));
+      if (first && first.page !== page.n && keptSection(first.key) && !removedPages.has(first.page)) out.navFrom = `pages/${first.page}`;
+    }
+    if (s.sectionType === 'footer' && !out.footerFrom && s.look) {
+      // The kept footer of a page with the same top bar first (its own part of the site), else the one it looks most like.
+      let best = null;
+      for (const other of pack.pages) {
+        if (other.n === page.n || removedPages.has(other.n)) continue;
+        for (const f of other.sections) {
+          if (f.sectionType !== 'footer' || !f.look || !keptSection(f.key) || sectionsIn[f.key].sectionType !== 'footer') continue;
+          // The same footer (same links, same colour) first, then one of its own part of the site.
+          const part = (await footerDiffers(f.look, s.look, true)) ? (barOfPage.get(other.n) === barOfPage.get(page.n) ? 1 : 2) : 0;
+          const apart = await drawingApart(f.look, s.look).then((d) => d.best + d.added).catch(() => Infinity);
+          if (!best || part < best.part || (part === best.part && apart < best.apart)) best = { n: other.n, part, apart };
+        }
+      }
+      if (best && Number.isFinite(best.apart)) out.footerFrom = `pages/${best.n}`;
+    }
+  }
+  return out;
+}
 for (const page of pack.pages) {
   if (!pageAt.has(String(page.n))) continue;
   const side = join(versionDir, `${pageAt.get(String(page.n))}.json`);
@@ -491,10 +610,11 @@ for (const page of pack.pages) {
     for (const s of page.sections) if (where.has(s.key)) drop(where.get(s.key));
     continue;
   }
-  const meta = readJson(side);
+  const { navFrom: _n, footerFrom: _f, ...meta } = readJson(side);
   if (meta.pageType !== c.pageType) fixes += 1;
+  const from = await sharedFrom(page);
   // A page named by hand in the recorder keeps its name; its type is still the closest one in the list.
-  writeJson(side, { ...meta, pageType: c.pageType, fineType: c.pageType, name: meta.customName || (c.pageType === 'landing' ? 'Home' : PAGE.get(c.pageType)), screenType: { landing: 'landing', pricing: 'pricing', login: 'login', signup: 'signup', product: 'product', 'not-found': 'error' }[c.pageType] ?? 'other', reviewNote: c.verdict.trim() });
+  writeJson(side, { ...meta, ...from, pageType: c.pageType, fineType: c.pageType, name: meta.customName || (c.pageType === 'landing' ? 'Home' : PAGE.get(c.pageType)), screenType: { landing: 'landing', pricing: 'pricing', login: 'login', signup: 'signup', product: 'product', 'not-found': 'error' }[c.pageType] ?? 'other', reviewNote: c.verdict.trim() });
   for (const s of page.sections) {
     if (!where.has(s.key)) continue;
     const sside = join(versionDir, `${where.get(s.key)}.json`);

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
@@ -92,8 +92,12 @@ describe('the site review check', () => {
     expect(check(c)).toContain('section 2-1: says it differs from 1-1, but the two pictures look the same');
   });
 
-  // Uxcel's Blog has its own top bar (other links, its own "Product" menu): that page's bar and menus are its own.
+  // Uxcel's Blog has its own top bar (other links, its own menus: Categories, Stories…): that page's bar and menus are
+  // its own. The same menus would make it the same bar, whatever its picture (Stripe's About).
   const ownBar = async () => {
+    const own = structuredClone(pack);
+    own.pages[1].sections[1] = section('2-2', 'nav-menu', 'Stories menu');
+    writeFileSync(join(reviewDir, 'site-review.json'), JSON.stringify(own));
     mkdirSync(join(reviewDir, 'look'), { recursive: true });
     // Page 1's bar: one long dark strip. Page 2's: three short blocks on the right — another bar.
     await sharp({ create: { width: 600, height: 60, channels: 3, background: '#f2f2f2' } }).composite([{ input: { create: { width: 400, height: 20, channels: 3, background: '#222222' } }, left: 100, top: 20 }]).jpeg().toFile(join(reviewDir, 'look', 'section-1-1.jpg'));
@@ -111,6 +115,20 @@ describe('the site review check', () => {
     expect(out).not.toContain('section 2-2: the Navigation Menu');
   });
 
+  it('takes a bar with the same menus for the same bar, however its picture differs', async () => {
+    // Stripe's About: Home's bar and menus over another page top, so its picture looks different.
+    mkdirSync(join(reviewDir, 'look'), { recursive: true });
+    await sharp({ create: { width: 600, height: 60, channels: 3, background: '#f2f2f2' } }).composite([{ input: { create: { width: 400, height: 20, channels: 3, background: '#222222' } }, left: 100, top: 20 }]).jpeg().toFile(join(reviewDir, 'look', 'section-1-1.jpg'));
+    await sharp({ create: { width: 600, height: 60, channels: 3, background: '#f2f2f2' } }).composite([0, 1, 2].map((i) => ({ input: { create: { width: 40, height: 30, channels: 3, background: '#222222' } }, left: 420 + i * 60, top: 15 }))).jpeg().toFile(join(reviewDir, 'look', 'section-2-1.jpg'));
+    const c = base();
+    c.sections['2-1'] = { sectionType: 'navigation', verdict: say('The about top bar'), differs: 'It sits over a darker page top' };
+    c.sections['2-2'] = { sectionType: 'nav-menu', verdict: say('The Products menu opened') };
+    c.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    const out = check(c);
+    expect(out).toContain('section 2-1: says it differs from 1-1, but both pages have the same menus, so it is the same top bar');
+    expect(out).toContain('section 2-2: the Navigation Menu "Products menu" is already kept as 1-2 on page 1');
+  });
+
   it('tells apart bars that look alike by their menus', async () => {
     // Uxcel: the same logo and button on every bar; the Blog's bar has other menus (Stories, not Products).
     const blog = structuredClone(pack);
@@ -126,6 +144,22 @@ describe('the site review check', () => {
     expect(out).not.toContain('section 2-1: repeats');
     // The footer is the site's one footer, whatever bar the page has: still a repeat.
     expect(out).toContain('section 2-4: repeats 1-4');
+  });
+
+  it('treats a top bar with no menus as its page\'s own, unless the recorder missed its menus', () => {
+    // Stripe's Careers: plain links, no menus, where Home's bar has a Products menu.
+    const plain = structuredClone(pack);
+    plain.pages[1].sections = [section('2-1', 'navigation'), section('2-3', 'pricing', 'Plans'), section('2-4', 'footer')];
+    writeFileSync(join(reviewDir, 'site-review.json'), JSON.stringify(plain));
+    const c = base();
+    delete c.sections['2-2'];
+    c.sections['2-1'] = { sectionType: 'navigation', verdict: say('The careers top bar of plain links') };
+    c.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    expect(check(c)).not.toContain('section 2-1: repeats');
+    // The recorder noted menus on page 2 it could not open: the bar may be Home's, so it is still a repeat.
+    (plain.pages[1] as Record<string, unknown>).menusMissed = true;
+    writeFileSync(join(reviewDir, 'site-review.json'), JSON.stringify(plain));
+    expect(check(c)).toContain('section 2-1: repeats 1-1');
   });
 
   it('will not drop a page\'s own top bar without a reason', async () => {
@@ -182,6 +216,29 @@ describe('the site review check', () => {
     expect(check(c)).toContain('belongs on page 1, the first page that has it — keep 1-2 and remove this one');
   });
 
+  it('saves which page holds a removed top bar and footer', async () => {
+    const version = join(data, 'screens', 'site', APP, 'versions', VERSION);
+    mkdirSync(join(version, 'pages'), { recursive: true });
+    mkdirSync(join(version, 'sections'), { recursive: true });
+    writeFileSync(join(version, 'pages', '1.json'), JSON.stringify({ name: 'Home', kind: 'page', pageType: 'landing' }));
+    writeFileSync(join(version, 'pages', '2.json'), JSON.stringify({ name: 'Pricing Page', kind: 'page', pageType: 'pricing' }));
+    for (const key of ['1-1', '1-2', '1-3', '1-4', '2-1', '2-2', '2-3', '2-4']) {
+      writeFileSync(join(version, 'sections', `${key}.json`), JSON.stringify({ kind: 'section', sectionType: 'content', parentPage: `pages/${key[0]}` }));
+      writeFileSync(join(version, 'sections', `${key}.webp`), 'x');
+    }
+    mkdirSync(join(reviewDir, 'look'), { recursive: true });
+    for (const key of ['1-4', '2-4']) await sharp({ create: { width: 600, height: 120, channels: 3, background: '#ffffff' } }).composite([{ input: { create: { width: 400, height: 20, channels: 3, background: '#222222' } }, left: 100, top: 50 }]).jpeg().toFile(join(reviewDir, 'look', `section-${key}.jpg`));
+    const c = base();
+    c.sections['2-1'] = { remove: true, verdict: 'The same top bar as page 1' };
+    c.sections['2-2'] = { remove: true, verdict: 'The same Products menu as page 1' };
+    c.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    check(c);
+    // Pages move into a folder per page when applied (pages/Home/1.json).
+    const pageJson = (n: number) => JSON.parse(readFileSync(join(version, 'pages', (readdirSync(join(version, 'pages'), { recursive: true }) as string[]).find((f) => f.endsWith(`/${n}.json`) || f === `${n}.json`)!), 'utf-8'));
+    expect(pageJson(2)).toMatchObject({ navFrom: 'pages/1', footerFrom: 'pages/1' });
+    expect(pageJson(1).navFrom).toBeUndefined();
+  });
+
   it('moves a menu the first page missed to the first page', () => {
     // Page 1 has no Products menu of its own here; page 2 has one, kept.
     const version = join(data, 'screens', 'site', APP, 'versions', VERSION);
@@ -195,6 +252,8 @@ describe('the site review check', () => {
     }
     const p = JSON.parse(JSON.stringify(pack));
     p.pages[0].sections = p.pages[0].sections.filter((x: { key: string }) => x.key !== '1-2');
+    // The recorder saw Home's Products menu and could not open it: Home's bar is still the main bar.
+    p.pages[0].menusMissed = true;
     writeFileSync(join(reviewDir, 'site-review.json'), JSON.stringify(p));
     const c = base();
     delete c.sections['1-2'];
@@ -205,6 +264,40 @@ describe('the site review check', () => {
     expect(moved).toMatchObject({ sectionType: 'nav-menu', heading: 'Products menu', parentPage: 'pages/1', pageType: 'landing' });
     expect(existsSync(join(version, 'sections', 'Home', '1-5.webp'))).toBe(true);
     expect(existsSync(join(version, 'sections', 'Pricing Page', '2-2.json'))).toBe(false);
+  });
+
+  it('will not drop the own footer of a part of the site with its own top bar', async () => {
+    // Whop's Network pages: their own bar (other menus) and their own footer, drawn differently from Home's.
+    const p = structuredClone(pack);
+    p.pages[1].sections[1] = section('2-2', 'nav-menu', 'Stories menu');
+    writeFileSync(join(reviewDir, 'site-review.json'), JSON.stringify(p));
+    mkdirSync(join(reviewDir, 'look'), { recursive: true });
+    await sharp({ create: { width: 600, height: 200, channels: 3, background: '#ffffff' } }).composite([{ input: { create: { width: 400, height: 20, channels: 3, background: '#222222' } }, left: 100, top: 20 }]).jpeg().toFile(join(reviewDir, 'look', 'section-1-4.jpg'));
+    await sharp({ create: { width: 600, height: 200, channels: 3, background: '#ffffff' } }).composite([0, 1, 2, 3].map((i) => ({ input: { create: { width: 60, height: 60, channels: 3, background: '#222222' } }, left: 40 + i * 140, top: 120 }))).jpeg().toFile(join(reviewDir, 'look', 'section-2-4.jpg'));
+    const c = base();
+    c.sections['2-1'] = { sectionType: 'navigation', verdict: say('The network top bar') };
+    c.sections['2-2'] = { sectionType: 'nav-menu', verdict: say('The network Stories menu') };
+    c.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    expect(check(c)).toContain('section 2-4: the Footer of page 2 (this part of the site has its own top bar) looks different from 1-4');
+  });
+
+  it('keeps a footer with the same links in another colour as the page\'s own', async () => {
+    mkdirSync(join(reviewDir, 'look'), { recursive: true });
+    const footer = (bg: string, ink: string) => sharp({ create: { width: 600, height: 200, channels: 3, background: bg } }).composite([0, 1, 2].map((i) => ({ input: { create: { width: 120, height: 14, channels: 3, background: ink } }, left: 60 + i * 170, top: 60 }))).jpeg();
+    await footer('#ffffff', '#222222').toFile(join(reviewDir, 'look', 'section-1-4.jpg'));
+    const c = base();
+    c.sections['2-1'] = { remove: true, verdict: 'The same top bar as page 1' };
+    c.sections['2-2'] = { remove: true, verdict: 'The same Products menu as page 1' };
+    c.sections['2-4'] = { remove: true, verdict: 'The same footer as page 1' };
+    // A dark footer with page 1's links: its own.
+    await footer('#111111', '#eeeeee').toFile(join(reviewDir, 'look', 'section-2-4.jpg'));
+    // Kept by the check itself, whatever the reviewer said.
+    expect(check(c)).toContain('review check: kept 2-4');
+    // The same white footer again: a repeat, rightly removed.
+    await footer('#ffffff', '#222222').toFile(join(reviewDir, 'look', 'section-2-4.jpg'));
+    const out = check(c);
+    expect(out).not.toContain('section 2-4:');
+    expect(out).not.toContain('kept 2-4');
   });
 
   it('leaves a menu of another top bar on its own page', () => {

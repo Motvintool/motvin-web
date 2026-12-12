@@ -101,9 +101,17 @@ const recordingPiece = (key) => {
 // when their recorded menus are mostly the same (as the review groups them) — Uxcel's Blog and Teams have their own.
 const SHARED = new Set(['navigation', 'nav-menu', 'footer']);
 const menusOfPage = (n) => new Set((site.pages[n - 1]?.sections ?? []).filter((x) => x.sectionType === 'nav-menu').map((x) => String(x.heading ?? '').toLowerCase().replace(/\bmenu\b/g, '').trim()).filter(Boolean));
+// A page whose top bar has no menus, where the other's has some, has its own bar (Stripe's Careers: plain links; its
+// Contact Sales: only a Sign up button) — unless it has no top bar piece or the recorder noted menus it could not open.
+const ownWithoutMenus = (n) => {
+  const page = site.pages[n - 1];
+  return Boolean(page?.sections?.some((x) => x.sectionType === 'navigation')) && !(page?.check?.problems ?? []).some((x) => x.code === 'menus-missing');
+};
 const sameBar = (a, b) => {
   const x = menusOfPage(a); const y = menusOfPage(b);
-  if (!x.size || !y.size) return true;
+  if (!x.size && !y.size) return true;
+  if (!x.size) return !ownWithoutMenus(a);
+  if (!y.size) return !ownWithoutMenus(b);
   return [...x].filter((m) => y.has(m)).length / new Set([...x, ...y]).size >= 0.5;
 };
 // Two top bars or footers under this share (alike, below) are different ones; a true repeat scores about 90% and up.
@@ -177,6 +185,17 @@ async function drawnShare(file) {
 // bars with the same logo but other links are only partly alike. A drawn pixel of one counts as matched when the
 // other has one at the same place or next to it; scored over the shorter picture's height.
 // fromBottom: the two lined up by their bottom edges (a footer with a legal strip above it on one page only).
+/** A picture's main colour (its background): the commonest colour, as [r, g, b]. */
+async function mainColour(file) {
+  const { data, info } = await sharp(file).resize({ width: 80 }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const count = new Map(); let best = null; let n = 0;
+  for (let i = 0; i < info.width * info.height * 3; i += 3) {
+    const k = `${data[i] >> 4},${data[i + 1] >> 4},${data[i + 2] >> 4}`; const c = (count.get(k) || 0) + 1; count.set(k, c);
+    if (c > n) { n = c; best = [data[i], data[i + 1], data[i + 2]]; }
+  }
+  return best;
+}
+
 async function alike(a, b, fromBottom = false) {
   const W = 480;
   const mask = async (file) => {
@@ -265,7 +284,15 @@ if (command === 'list') {
     console.log(`\npage ${i + 1} "${page.customName || page.pageType}" (${page.url})  whole page: ${join(recording, page.file)}`);
     for (const s of page.sections ?? []) {
       const kept = lib.has(`${i + 1}-${s.k}`) ? null : keptCopy(s.sectionType, s.heading, i + 1);
-      const inLib = lib.has(`${i + 1}-${s.k}`) ? '' : kept ? `   (kept once, as ${kept.key} on page ${pageOf(kept.meta)} — a site's shared top bar, menus and footer are kept once per top bar)` : '   <- not in the library under this key';
+      let inLib = lib.has(`${i + 1}-${s.k}`) ? '' : kept ? `   (kept once, as ${kept.key} on page ${pageOf(kept.meta)} — a site's shared top bar, menus and footer are kept once per top bar)` : '   <- not in the library under this key';
+      // A footer of a clearly other size than the one kept for it may be its page's own (Cosmos's Sequence: one line
+      // of links, Home's a big sign-up block) — or the kept one holds more than the footer (Luma's Home: a
+      // call-to-action above it). The code can't tell; the inspector looks.
+      if (kept && s.sectionType === 'footer' && existsSync(kept.webp)) {
+        const shape = async (f) => { try { const { width = 1, height = 1 } = await sharp(f).metadata(); return height / width; } catch { return null; } };
+        const [a, b] = [await shape(join(recording, s.file)), await shape(kept.webp)];
+        if (a && b && Math.min(a, b) / Math.max(a, b) < 0.6) inLib += `\n      LOOK: this footer is much ${a < b ? 'smaller' : 'bigger'} than ${kept.key} — open both: other links or another layout make it this page's own (restore it); a strip of the same footer, or ${kept.key} holding a section above its footer, make it a repeat`;
+      }
       console.log(`  ${i + 1}-${s.k}  ${s.sectionType}${s.heading ? ` "${s.heading}"` : ''}  ${join(recording, s.file)}${inLib}`);
     }
   }
@@ -281,13 +308,19 @@ if (command === 'restore') {
   let kept = keptCopy(from.s.sectionType, from.s.heading, from.n);
   // A top bar or footer that looks different from every kept one is this part of the site's own (Klarna's Careers
   // footer: 54% alike at best) — not a repeat, even when the menu names say "same bar". Menus stay kept once.
-  if (kept && from.s.sectionType !== 'nav-menu') {
+  // A top bar whose page has the same menus as the kept one's is that bar, whatever its picture (Stripe's About bar over
+  // another page top): only a bar without menus to go by, or a footer, is told apart by its picture.
+  const byMenus = from.s.sectionType === 'navigation' && kept && menusOfPage(from.n).size > 0 && menusOfPage(pageOf(kept.meta)).size > 0;
+  if (kept && from.s.sectionType !== 'nav-menu' && !byMenus) {
     const file = join(recording, from.s.file);
     kept = null;
     // A picture that can't be read can't be told apart: it counts as a repeat.
     const score = async (b) => { try { return Math.max(await alike(file, b), await alike(file, b, true)); } catch { return 100; } };
+    // A footer in another colour (the same links, white on one part of the site, dark on another) is its own too.
+    const otherColour = async (b) => { try { const [x, y] = await Promise.all([mainColour(file), mainColour(b)]); return Math.abs(x[0] - y[0]) + Math.abs(x[1] - y[1]) + Math.abs(x[2] - y[2]) > 60; } catch { return false; } };
     for (const p of keptCopies(from.s.sectionType, from.s.heading, from.n)) {
-      if (!existsSync(p.webp) || (await score(p.webp)) >= DIFFERENT_BELOW) { kept = p; break; }
+      if (!existsSync(p.webp)) { kept = p; break; }
+      if ((await score(p.webp)) >= DIFFERENT_BELOW && !(from.s.sectionType === 'footer' && (await otherColour(p.webp)))) { kept = p; break; }
     }
   }
   if (kept) fail(`${recKey} is the same ${from.s.sectionType}${from.s.heading ? ` "${from.s.heading}"` : ''} the library keeps as ${kept.key} on page ${pageOf(kept.meta)} — a site's top bar, menus and footer are kept once per top bar, so another copy would be a repeat`);
@@ -335,6 +368,16 @@ if (command === 'remove') {
   if (piece.meta.sectionType === 'navigation' && n === firstPage && ![...lib.values()].some((p) => p !== piece && p.meta.sectionType === 'navigation' && pageOf(p.meta) === n)) {
     const text = String(why.join(' '));
     if (!/blank|empty|broken|nothing/i.test(text)) fail('that is the site\'s main top bar — remove it only if its picture is blank or broken, and say so');
+  }
+  // A footer in another colour than every other footer kept (Antimetal's Blog: the same links on a light page, Home's
+  // dark) is its page's own: it stays, unless its picture is blank or broken.
+  if (piece.meta.sectionType === 'footer' && !/blank|empty|broken|nothing/i.test(why.join(' '))) {
+    const others = [...lib.values()].filter((p) => p !== piece && p.meta.sectionType === 'footer' && existsSync(p.webp));
+    const colourOf = async (f) => { try { return await mainColour(f); } catch { return null; } };
+    const mine = await colourOf(piece.webp);
+    let sameColour = !mine || !others.length;
+    for (const o of others) { const c = await colourOf(o.webp); if (!c || Math.abs(c[0] - mine[0]) + Math.abs(c[1] - mine[1]) + Math.abs(c[2] - mine[2]) <= 60) { sameColour = true; break; } }
+    if (!sameColour) fail(`${key} is a footer in another colour than every other footer kept — that makes it its page's own, so it stays (remove it only if its picture is blank or broken, and say so)`);
   }
   const text = reason(why.join(' '));
   backUp();

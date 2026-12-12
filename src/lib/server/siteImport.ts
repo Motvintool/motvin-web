@@ -26,6 +26,8 @@ type SitePage = {
   cssHeight: number;
   /** A section with top null is an overlay (an open navigation menu): it has no place in the page's height. */
   sections: Array<{ k: number; file: string; sectionType: string; top: number | null; height: number | null; heading?: string }>;
+  /** The recorder's own check: "menus-missing" when it saw menus in the top bar it could not open. */
+  check?: { problems?: Array<{ code?: string }> };
 };
 type SiteFile = { url: string; pages: SitePage[] };
 
@@ -176,6 +178,9 @@ export async function importSiteCapture(dir: string, appId: string, version: str
       pageType: page.pageType,
       pageUrl: page.url,
       title: page.title ?? '',
+      // The recorder saw menus in this page's top bar it could not open: a bar with no menu pieces here is not
+      // therefore another bar (the review's top-bar rule).
+      ...((page.check?.problems ?? []).some((x) => x.code === 'menus-missing') ? { menusMissed: true } : {}),
       capturedAt: version,
       order: n,
     });
@@ -305,7 +310,7 @@ export function rebuildLibrary(): Promise<void> {
 const SITE_INDUSTRIES = ['saas', 'fintech', 'healthcare', 'ecommerce', 'education', 'travel', 'productivity', 'ai', 'social', 'finance', 'food', 'entertainment', 'lifestyle'];
 
 type PackSection = { key: string; sectionType: string; heading: string; look: string };
-type PackPage = { n: number; url: string; title: string; pageType: string; customName: string | null; width: number; height: number; look: { top: string; overview: string }; sections: PackSection[] };
+type PackPage = { n: number; url: string; title: string; pageType: string; customName: string | null; menusMissed: boolean; width: number; height: number; look: { top: string; overview: string }; sections: PackSection[] };
 
 /**
  * The Web review's package, in the review folder: site-review.json (every page and section as the library holds
@@ -344,7 +349,7 @@ export async function buildSiteReviewPack(appId: string, version: string): Promi
       await sharp(join(versionDir, `${where.get(key)}.webp`)).resize({ width: 1000, height: 1400, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 78 }).toFile(join(dir, 'look', `section-${key}.jpg`));
       sections.push({ key, sectionType: String(smeta.sectionType ?? 'content'), heading: String(smeta.heading ?? ''), look: `look/section-${key}.jpg` });
     }
-    pages.push({ n, url: String(meta.pageUrl ?? ''), title: String(meta.title ?? ''), pageType: String(meta.pageType ?? 'other'), customName: ownName(meta.customName), width, height, look: { top: `look/page-${n}-top.jpg`, overview: `look/page-${n}-overview.jpg` }, sections });
+    pages.push({ n, url: String(meta.pageUrl ?? ''), title: String(meta.title ?? ''), pageType: String(meta.pageType ?? 'other'), customName: ownName(meta.customName), menusMissed: meta.menusMissed === true, width, height, look: { top: `look/page-${n}-top.jpg`, overview: `look/page-${n}-overview.jpg` }, sections });
   }
   // The app's own facts, for the review to set from the landing page (a new site comes in as "saas" with no tagline).
   const apps = (JSON.parse(readFileSync(join(inspirationsDataDir(), 'apps.json'), 'utf-8')) as { apps: Array<Record<string, unknown>> }).apps;

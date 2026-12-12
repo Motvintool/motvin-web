@@ -84,6 +84,46 @@ describe('the site inspector\'s fix tool', () => {
     expect(run('restore', '2-1', '2', 'the blog has its own top bar')).toContain('restored 2-1');
   });
 
+  it('restores the top bar of a page whose bar has no menus, unless the recorder missed its menus', () => {
+    // Stripe: Careers' bar has plain links (no menus) and Contact Sales' only a Sign up button; the main bar has menus.
+    const recorded = JSON.parse(readFileSync(join(rec, 'site.json'), 'utf-8'));
+    recorded.pages.push({ url: 'https://acme.com/careers', pageType: 'careers', file: 'pages/3.webp', sections: [{ k: 1, sectionType: 'navigation', heading: '', file: 'sections/home-nav.webp' }] });
+    recorded.pages.push({ url: 'https://acme.com/about', pageType: 'about', file: 'pages/4.webp', check: { problems: [{ code: 'menus-missing' }] }, sections: [{ k: 1, sectionType: 'navigation', heading: '', file: 'sections/home-nav.webp' }] });
+    writeFileSync(join(rec, 'site.json'), JSON.stringify(recorded));
+    for (const [n, name] of [[3, 'Careers'], [4, 'About']] as const) {
+      mkdirSync(join(lib, 'pages', name), { recursive: true });
+      writeFileSync(join(lib, 'pages', name, `${n}.json`), JSON.stringify({ name, kind: 'page', pageType: name.toLowerCase() }));
+    }
+    expect(run('restore', '3-1', '3', 'careers has its own bar of plain links')).toContain('restored 3-1');
+    // The recorder saw menus on About it could not open: its bar may be Home's, so it stays a repeat.
+    expect(run('restore', '4-1', '4', 'the about page lost its top bar')).toContain('refused: 4-1 is the same navigation');
+  });
+
+  it('marks a footer much smaller than the one kept for it, for the inspector to look at', async () => {
+    // Cosmos: Sequence's one-line footer, kept once as Home's big sign-up footer.
+    const sharp = (await import('sharp')).default;
+    libPiece('Home', '1-9', { sectionType: 'footer', parentPage: 'pages/1' });
+    await sharp({ create: { width: 600, height: 300, channels: 3, background: '#ffffff' } }).webp().toFile(join(lib, 'sections', 'Home', '1-9.webp'));
+    await sharp({ create: { width: 600, height: 30, channels: 3, background: '#ffffff' } }).webp().toFile(join(rec, 'sections', 'seq-foot.webp'));
+    const recorded = JSON.parse(readFileSync(join(rec, 'site.json'), 'utf-8'));
+    recorded.pages[1].sections.push({ k: 9, sectionType: 'footer', heading: '', file: 'sections/seq-foot.webp' });
+    writeFileSync(join(rec, 'site.json'), JSON.stringify(recorded));
+    expect(run('list')).toContain('LOOK: this footer is much smaller than 1-9');
+  });
+
+  it('will not remove a footer in another colour than every other footer kept', async () => {
+    // Antimetal: Home's footer dark, Blog's the same links on light — Blog's own.
+    const sharp = (await import('sharp')).default;
+    const foot = (bg: string) => sharp({ create: { width: 600, height: 200, channels: 3, background: bg } }).webp();
+    libPiece('Home', '1-9', { sectionType: 'footer', parentPage: 'pages/1' });
+    libPiece('Blog', '2-9', { sectionType: 'footer', parentPage: 'pages/2' });
+    await foot('#1a1615').toFile(join(lib, 'sections', 'Home', '1-9.webp'));
+    await foot('#f6f7f2').toFile(join(lib, 'sections', 'Blog', '2-9.webp'));
+    expect(run('remove', '2-9', 'it repeats the home footer with the same links')).toContain('refused: 2-9 is a footer in another colour');
+    await foot('#1a1615').toFile(join(lib, 'sections', 'Blog', '2-9.webp'));
+    expect(run('remove', '2-9', 'it repeats the home footer with the same links')).toContain('removed 2-9');
+  });
+
   it('restores a footer that looks different, and refuses the same footer with a strip above it', async () => {
     // Klarna: Careers has its own footer (other columns); Contact's is Home's without the legal strip on top.
     const sharp = (await import('sharp')).default;

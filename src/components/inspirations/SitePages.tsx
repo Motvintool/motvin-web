@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { inspirationsApi } from '@/lib/inspirations/api';
+import { nearestFirst } from '@/lib/inspirations/sitePaths';
 import { pageTypeLabel, PAGE_TYPE_LABEL, sectionTypeLabel, SECTION_TYPE_LABEL, sitePageName } from '@/lib/inspirations/taxonomy';
 import type { App, Screen } from '@/lib/inspirations/types';
 import { AppLogo } from './AppLogo';
@@ -460,7 +461,11 @@ export function withSharedParts(page: Screen, pages: Screen[], all: Screen[]): S
   const others = pages.filter((p) => p.id !== page.id);
   if (!others.length) return own;
   const host = siteHostOf(page);
-  const sources = [...others.filter((p) => siteHostOf(p) === host), ...others.filter((p) => siteHostOf(p) !== host)];
+  // Pages of the same part of the site first — the most leading folders of the address in common — so a page takes
+  // its own part's bar: Whop's Network (/network/) takes its Pricing's (/network/pricing/, Products and Solutions
+  // menus), not Home's. Ties keep page order, so most pages still take Home's.
+  const sameHost = nearestFirst(page.site?.pageUrl, others.filter((p) => siteHostOf(p) === host), (p) => p.site?.pageUrl);
+  const sources = [...sameHost, ...others.filter((p) => siteHostOf(p) !== host)];
   const isType = (type: string) => (s: Screen) => s.site?.sectionType === type;
   const place = (s: Screen, from: Screen, at: 'top' | 'bottom'): Screen => {
     if (!s.site || s.site.top === null) return s;
@@ -468,8 +473,10 @@ export function withSharedParts(page: Screen, pages: Screen[], all: Screen[]): S
     return { ...s, site: { ...s.site, top: at === 'top' ? 0 : Math.max(0, 1 - shareHere), height: shareHere } };
   };
   const head: Screen[] = [];
+  // The page the review saved as holding this page's bar or footer comes first.
+  const saved = (id: string | null | undefined) => (id ? others.filter((p) => p.id === id) : []);
   if (!own.some(isType('navigation'))) {
-    const from = sources.find((p) => partsOf(p).some(isType('navigation')));
+    const from = [...saved(page.site?.navFrom), ...sources].find((p) => partsOf(p).some(isType('navigation')));
     if (from) {
       const parts = partsOf(from);
       head.push(...parts.filter(isType('navigation')).slice(0, 1).map((s) => place(s, from, 'top')));
@@ -479,7 +486,7 @@ export function withSharedParts(page: Screen, pages: Screen[], all: Screen[]): S
   }
   const foot: Screen[] = [];
   if (!own.some(isType('footer'))) {
-    const from = sources.find((p) => partsOf(p).some(isType('footer')));
+    const from = [...saved(page.site?.footerFrom), ...sources].find((p) => partsOf(p).some(isType('footer')));
     if (from) foot.push(...partsOf(from).filter(isType('footer')).slice(0, 1).map((s) => place(s, from, 'bottom')));
   }
   return [...head, ...own, ...foot];

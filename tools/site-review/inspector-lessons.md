@@ -28,3 +28,15 @@ repeat them. New lessons are added at the end: by hand, and each time the admin 
 - **Two logo strips on one page can both be right.** Uxcel's Home has two. Compare them before deciding one is a repeat.
 - **Prove it before fixing it.** Use `measure` and `compare` on the pieces, and open the pictures: a repeat is about
   90% alike and up, a different menu with the same name 40% or less.
+
+## Footers
+
+- **A footer in another colour is its page's own.** Phantom's About, Blog and Careers have Home's links on a grey card
+  over cream, where Home's is a white card on purple; Antimetal's Blog footer is light, Home's dark. Keep each colour
+  once. Removing Antimetal's Blog footer as "only the colour differs" was wrong (2026-12-12): `remove` now refuses it.
+- **A much smaller footer can be its page's own.** Cosmos's Sequence ends in one line of links ("COSMOS © 2026,
+  Connect, More"), where Home's footer is a big sign-up block with a QR code. It matched the bottom line of Home's, so
+  it went as a repeat and the page showed Home's big footer (2026-12-12). The list marks such footers LOOK: open both.
+- **…but not every smaller one.** Luma's Home footer piece holds the "Your next unforgettable memory awaits" call to
+  action above the footer row; Pricing's is only the row — the same footer. Stripe's About "footer" is a leftover
+  strip (India (English), © 2026): not a footer. Leave those, with a note.
