@@ -7,23 +7,19 @@
   scroll-behavior: smooth;
 }
 
-/* The landing page uses Manrope throughout, except its two big headlines: the hero's is in Plus Jakarta Sans,
-   the story title stays in Outfit. global.css already
-   forces Manrope with !important; this makes it explicit for the landing page, and the headline
-   selectors carry an extra class so they win over the `.landing-root *` rule. */
+/* On the marketing pages (landing, plugins, MCP, about, updates, 404) the cursor is a collaborator's cursor on a
+   canvas: a black arrow ringed in white and outlined in black. The hand over clickable things is the site-wide one
+   (inspirations-cursor.css). */
+body:has(.landing-root) {
+  --ins-cursor-arrow: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='34' height='34' viewBox='0 0 32 32'%3E%3Cpath d='M7 6.4c-.6-1.6 1-3.1 2.6-2.4l17.2 7.9c1.7.8 1.5 3.2-.3 3.7l-6.6 1.8c-.6.2-1.1.6-1.3 1.2l-2.8 6.4c-.7 1.7-3.1 1.5-3.6-.3z' fill='black' stroke='black' stroke-width='8' stroke-linejoin='round'/%3E%3Cpath d='M7 6.4c-.6-1.6 1-3.1 2.6-2.4l17.2 7.9c1.7.8 1.5 3.2-.3 3.7l-6.6 1.8c-.6.2-1.1.6-1.3 1.2l-2.8 6.4c-.7 1.7-3.1 1.5-3.6-.3z' fill='black' stroke='white' stroke-width='4' stroke-linejoin='round'/%3E%3C/svg%3E") 7 6, default;
+}
+
+
+/* The landing page uses Manrope throughout, its big headlines included. global.css already forces
+   Manrope with !important; this makes it explicit for the landing page. */
 .landing-root,
 .landing-root * {
   font-family: var(--font-manrope), sans-serif !important;
-}
-
-.landing-root .hero-title-rows,
-.landing-root .hero-title-rows * {
-  font-family: var(--font-hero), var(--font-outfit), sans-serif !important;
-}
-
-.landing-root .lpi-story-title,
-.landing-root .lpi-story-title * {
-  font-family: var(--font-outfit), sans-serif !important;
 }
 
 /* Base styles */
@@ -923,183 +919,6 @@
   z-index: 10;
 }
 
-.hero-badge {
-  background-color: rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  will-change: transform, filter;
-  transform: translateZ(0);
-  border: 1px solid transparent;
-  position: relative;
-  display: flex;
-  align-items: center;
-  padding: 4px 10px 4px 4px;
-  border-radius: 100px;
-  gap: 4px;
-  margin-bottom: 20px;
-  transition: transform 0.3s cubic-bezier(0.25, 1, 0.5, 1), box-shadow 0.3s ease;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.02);
-  cursor: var(--ins-cursor-hand, pointer);
-}
-
-.hero-badge:hover {
-  transform: translateY(-2px) scale(1.01);
-  box-shadow: none;
-}
-
-.hero-badge:hover::before {
-  animation: badge-spin 1.5s linear infinite;
-  /* Spin faster on hover */
-}
-
-.hero-badge::before {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: 100px;
-  padding: 1px;
-  background: conic-gradient(from var(--badge-angle, 0deg), rgba(0, 0, 0, 0.12) 0%, rgba(0, 0, 0, 0.12) 80%, #5C4AE4 100%);
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-  animation: badge-spin 3s linear infinite;
-  pointer-events: none;
-}
-
-@keyframes badge-shimmer {
-  0% {
-    transform: skewX(-20deg) translateX(-150%);
-  }
-
-  50% {
-    transform: skewX(-20deg) translateX(250%);
-  }
-
-  100% {
-    transform: skewX(-20deg) translateX(250%);
-  }
-}
-
-.badge-new {
-  background: #726aff;
-  height: 24px;
-  padding: 0 12px;
-  border-radius: 100px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-  overflow: hidden;
-  margin-right: 4px;
-}
-
-/* The "New" pill's texture: five blobs, each a base fill with a colour and an
-   overlay layer blended over it (Figma 1360:14067). Insets are the design's. */
-.badge-new-texture {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.badge-blob {
-  position: absolute;
-}
-
-.badge-blob > img,
-.badge-blob-overlay {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-  max-width: none;
-}
-
-.badge-blob-color {
-  mix-blend-mode: color;
-}
-
-.badge-blob-overlay {
-  mix-blend-mode: overlay;
-}
-
-.badge-blob-overlay img {
-  position: absolute;
-  top: -1.17%;
-  left: -1.64%;
-  display: block;
-  width: 103.28%;
-  height: 102.34%;
-  max-width: none;
-}
-
-.badge-blob-1 { inset: -89.09% 62.67% -33.26% -34.59%; }
-.badge-blob-2 { inset: -70.7% 39.6% -51.65% -11.52%; }
-.badge-blob-3 { inset: -52.3% 16.51% -70.05% 11.56%; }
-.badge-blob-4 { inset: -33.9% -6.56% -88.45% 34.64%; }
-.badge-blob-5 { inset: -15.5% -29.63% -106.85% 57.71%; }
-
-.badge-new::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 60%;
-  height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.6), transparent);
-  animation: badge-shimmer 3s infinite cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.badge-new span {
-  font-family: var(--font-outfit), sans-serif;
-  font-weight: 500;
-  font-size: 14px;
-  color: white;
-  line-height: 14px;
-  letter-spacing: -0.35px;
-  position: relative;
-  z-index: 1;
-}
-
-.hero-badge p {
-  font-family: var(--font-outfit), sans-serif;
-  font-weight: 500;
-  font-size: 14px;
-  line-height: 20px;
-  color: #18181b;
-  letter-spacing: -0.35px;
-  margin: 0;
-}
-
-.badge-dot {
-  background-color: #71717a;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  margin: 0 4px;
-}
-
-.badge-link {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  text-decoration: none;
-}
-
-.badge-link span {
-  font-family: var(--font-outfit), sans-serif;
-  font-weight: 500;
-  font-size: 14px;
-  color: #357cff;
-  letter-spacing: -0.35px;
-}
-
-.badge-link img {
-  width: 13px;
-  height: 13px;
-}
-
 .hero-title {
   font-family: var(--font-outfit), sans-serif;
   font-weight: 500;
@@ -1116,12 +935,18 @@
   font-family: var(--font-outfit), sans-serif;
   font-weight: 400;
   font-size: 18px;
-  line-height: 27px;
-  color: #555a6a;
+  line-height: 28px;
+  /* A softer grey, wrapped to two balanced lines under the headline, with more room before the buttons. */
+  color: #6b6f7b;
   text-align: center;
   letter-spacing: -0.2px;
-  max-width: 900px;
-  margin: 0 0 24px;
+  max-width: 540px;
+  text-wrap: balance;
+  margin: 0 0 36px;
+}
+/* The two lines break after "products," on wider screens; phones wrap on their own. */
+@media (max-width: 600px) {
+  .hero-subtitle-break { display: none; }
 }
 
 .hero-cta {
@@ -1131,33 +956,16 @@
   justify-content: center;
 }
 
-@keyframes jelly {
+/* The light sweep across the primary buttons (.btn-primary-large::after and line 6708's): without it the streak
+   sits frozen over the button. */
+@keyframes badge-shimmer {
   0% {
-    transform: scale3d(1, 1, 1);
+    transform: skewX(-20deg) translateX(-150%);
   }
 
-  25% {
-    transform: scale3d(1.15, 0.85, 1);
-  }
-
-  45% {
-    transform: scale3d(0.85, 1.15, 1);
-  }
-
-  60% {
-    transform: scale3d(1.08, 0.92, 1);
-  }
-
-  75% {
-    transform: scale3d(0.95, 1.05, 1);
-  }
-
-  85% {
-    transform: scale3d(1.03, 0.97, 1);
-  }
-
+  50%,
   100% {
-    transform: scale3d(1, 1, 1);
+    transform: skewX(-20deg) translateX(250%);
   }
 }
 
@@ -1211,10 +1019,6 @@
   animation: badge-shimmer 3s infinite cubic-bezier(0.4, 0, 0.2, 1);
   z-index: 0;
   pointer-events: none;
-}
-
-.btn-primary-large.jelly-active {
-  animation: jelly 0.8s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .howitwork-redesign-button.jelly-active {
@@ -1286,7 +1090,8 @@
 }
 
 .demo-window {
-  background-color: rgba(243, 244, 246, 0.8);
+  /* Solid, so logos passing behind it never show through. */
+  background-color: #f3f4f6;
   border-radius: 16px 16px 28px 28px;
   padding: 0 6px 6px 6px;
   /* A lighter, shorter shadow than before, so the window sits more quietly. */
@@ -3050,7 +2855,7 @@
   width: 100%;
   max-width: 1380px;
   margin: 0 auto;
-  padding: 11px 0 31px;
+  padding: 11px 0 8px;
 }
 
 .hero-title-rows {
@@ -3075,14 +2880,110 @@
 .interactive-word-wrapper {
   font-family: var(--font-hero), var(--font-outfit), sans-serif;
   font-weight: 600;
-  font-size: 68px;
-  line-height: 1.1;
-  letter-spacing: -0.045em;
+  /* The same weight, tracking and leading as the MCP and plugins heroes' titles (mcp-hero.css .mh-title), a touch
+     smaller at most (5.4vw, 84px) so the longer line always clears the floating icons either side of it. */
+  font-size: clamp(44px, min(5.4vw, 9vh), 84px);
+  line-height: 1.04;
+  letter-spacing: -0.05em;
   color: #1c1c1e;
 }
 
 .hero-title-text-main {
   text-align: center;
+}
+
+/* The hero's "Explore icons" button: a soft grey pill with black words, no outline or icon, the same height as Join
+   Community beside it. */
+.hero-outline-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 58px;
+  padding: 0 30px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: #f0f0f1;
+  color: #141414;
+  font-size: 16px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background 0.2s ease;
+}
+
+.hero-outline-cta:hover { background: #e6e6e8; }
+.hero-outline-cta { gap: 8px; }
+.hero-outline-cta-arrow { flex: none; transition: transform 0.2s ease; }
+.hero-outline-cta:hover .hero-outline-cta-arrow { transform: translate(2px, -2px); }
+
+/* The two hero buttons as a compact pair of pills, each as wide as its words: solid black and soft grey, bold text,
+   no outline. */
+.hero-cta > .btn-primary-large,
+.hero-cta > .hero-outline-cta {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 52px;
+  padding: 0 28px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-align: center;
+}
+.hero-cta > .btn-primary-large {
+  background: #141414;
+  border: none;
+}
+
+/* The hero's field of app logos (HeroLogoField), like cosmos.so's: tiles spread over the first screen, coming slowly
+   towards you. The script places, sizes, tilts, fades and blurs each tile every frame, softening any that drift
+   towards the headline, subtitle and buttons so the words stay clear. */
+.hero-logo-field {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: clamp(640px, 100vh, 1000px);
+  overflow: hidden;
+  /* Its own layer under the words and the demo window (.hero-content is z-index 1), so logos pass behind them. */
+  z-index: 0;
+}
+
+.hero-field-tile {
+  position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform, opacity;
+}
+
+.hero-field-tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 24%;
+  object-fit: cover;
+}
+
+/* Narrower screens: no room around the words, so the field steps aside. */
+@media (max-width: 900px) {
+  .hero-logo-field { display: none; }
+}
+
+/* Each headline letter on its own (Hero.tsx), so the hover scramble can pop it softly in place. */
+.hero-word { white-space: nowrap; }
+
+.hero-ch {
+  display: inline-block;
+  transform-origin: 50% 70%;
+}
+/* A design icon standing in for a letter while the pointer is near: about a capital's height, on the baseline. */
+.hero-ch-icon {
+  display: inline-block;
+  width: 0.66em;
+  height: 0.66em;
+  /* Tight: the headline's own tracking already closes letters up, so icons sit close like letters do. */
+  margin: 0 -0.015em;
+  vertical-align: -0.02em;
 }
 
 .interactive-word-wrapper {
@@ -3140,7 +3041,9 @@
   top: 0;
   left: 50%;
   transform: translateX(-50%);
-  width: min(calc(100vw - 48px), 1270px);
+  /* As wide as the headline (about 8.7 times its font size, which is the title's own clamp below) plus the two icon
+     clusters and a small gap, so the icons always sit close beside the words, whatever the window size. */
+  width: min(calc(100vw - 48px), calc(clamp(44px, min(5.4vw, 9vh), 84px) * 8.7 + 420px));
   height: 158px;
   pointer-events: none;
   z-index: 1;
@@ -7186,10 +7089,9 @@
     padding-top: 0;
   }
 
-  /* Equal space above the badge (from the pill navbar, which ends at 90px)
-     and below the buttons (to the demo window). */
+  /* Room above the headline, under the pill navbar (which ends at 90px): kept short, so the hero sits high. */
   .hero-section {
-    padding-top: 290px;
+    padding-top: 230px;
   }
 
   .hero-demo {
@@ -7288,23 +7190,4 @@
 .nav-login:hover {
   text-decoration: underline;
 }
-
-/* The badge copy stays on one line on phones (the design's 14px wraps at 375px). */
-@media (max-width: 480px) {
-  .hero-badge p,
-  .badge-link span,
-  .badge-new span {
-    font-size: 12px;
-    white-space: nowrap;
-  }
-}
-
-/* A phone gets the short line, "Motvin Icons: 350k+ icons", so the pill stays compact (and a 320px phone
-   couldn't fit the full one at all). */
-@media (max-width: 600px) {
-  .hero-badge-more {
-    display: none;
-  }
-}
-
 

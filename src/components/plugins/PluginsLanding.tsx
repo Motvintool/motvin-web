@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useLandingLibrary, type LandingApp } from '@/components/landing/inspirations/useLandingLibrary';
 import { HeroLogoSlot, useAppLogoPicks } from '@/components/landing/HeroAppLogos';
 import { FIGMA_PLUGINS, type FigmaPlugin } from '@/lib/figma/plugin';
+import { BentoShuffle } from '@/components/shared/BentoShuffle';
 import { FigmaMark } from './FigmaMark';
 import { IconsDemo, useDemoArt, Vector, type Art } from './IconsDemo';
 import { PluginDemo } from './PluginDemo';
@@ -357,7 +358,7 @@ function WaysFeature({ ways }: { ways: Way[] }) {
     <div className={`plg-wf${paused ? ' is-paused' : ''}`} onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}>
       <div className="plg-wf-stage">
         {ways.map((way, i) => (
-          <div key={way.title} className={`plg-wf-art is-tone-${i}${i === active ? ' is-on' : ''}`} aria-hidden={i !== active}>
+          <div key={way.title} className={`plg-wf-art is-tone-${i}${i === active ? ' is-on' : ''}`} aria-hidden={i !== active} inert={i !== active || undefined}>
             {way.art}
             {/* The way's mark, name and line under its illustration, as on a feature card. */}
             <div className="plg-wf-cap">
@@ -457,41 +458,69 @@ function PluginCard({ plugin, area }: { plugin: FigmaPlugin; area: string }) {
   );
 }
 
-function PluginBento() {
+/** Also the landing page's plugins section (ToolsSections), which adds a link to /plugins under the lead (`action`). */
+/**
+ * The order the bento's tiles trade places in when `shuffle` is on, one step at a time, each a swap between tiles of
+ * the same shape so the grid keeps its layout: the small squares in pairs, then the two wide ones. The two plugins'
+ * video cards always stay where they are.
+ */
+const SHUFFLE_STEPS: [string, string][][] = [
+  [
+    ['free', 'acct'],
+    ['layers', 'more'],
+  ],
+  [['theme', 'find']],
+  [
+    ['free', 'layers'],
+    ['acct', 'more'],
+  ],
+];
+export function PluginBento({ action, shuffle = false }: { action?: ReactNode; shuffle?: boolean }) {
+  const grid = (
+    <ul className="mcl-bento plg-bento">
+      {FIGMA_PLUGINS.map((plugin, index) => (
+        <PluginCard key={plugin.slug} plugin={plugin} area={`p${index}`} />
+      ))}
+      {SHARED.map((item) => (
+        <li key={item.title} className={item.wide ? 'is-wide' : undefined} style={{ gridArea: item.area }} data-tile={item.area}>
+          <div className="mcl-tile is-static">
+            <span className="plg-ba" aria-hidden="true">{item.art}</span>
+            <span className="mcl-tile-text">
+              <b>{item.title}</b>
+              <span>{item.text}</span>
+            </span>
+          </div>
+        </li>
+      ))}
+      <li style={{ gridArea: 'more' }} data-tile="more">
+        <div className="mcl-tile is-static is-more-soon">
+          {/* An empty plugin slot waiting to be filled: a dashed tile with a plus. */}
+          <span className="plg-more-slot" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 7v10M7 12h10" /></svg>
+          </span>
+          <span className="mcl-tile-text">
+            <b>More on the way</b>
+            <span>New plugins show up here</span>
+          </span>
+        </div>
+      </li>
+    </ul>
+  );
   return (
     <section className="mcpp-setup plg-get" id="plg-get" aria-labelledby="plg-get-title">
       <div className="lpi-heading">
         <h2 className="lpi-title" id="plg-get-title">Get the plugins</h2>
         <p className="lpi-lead">Both are coming to Figma soon. Free, with one Motvin account.</p>
+        {action}
       </div>
-      <ul className="mcl-bento plg-bento">
-        {FIGMA_PLUGINS.map((plugin, index) => (
-          <PluginCard key={plugin.slug} plugin={plugin} area={`p${index}`} />
-        ))}
-        {SHARED.map((item) => (
-          <li key={item.title} className={item.wide ? 'is-wide' : undefined} style={{ gridArea: item.area }}>
-            <div className="mcl-tile is-static">
-              <span className="plg-ba" aria-hidden="true">{item.art}</span>
-              <span className="mcl-tile-text">
-                <b>{item.title}</b>
-                <span>{item.text}</span>
-              </span>
-            </div>
-          </li>
-        ))}
-        <li style={{ gridArea: 'more' }}>
-          <div className="mcl-tile is-static is-more-soon">
-            {/* An empty plugin slot waiting to be filled: a dashed tile with a plus. */}
-            <span className="plg-more-slot" aria-hidden="true">
-              <svg viewBox="0 0 24 24"><path d="M12 7v10M7 12h10" /></svg>
-            </span>
-            <span className="mcl-tile-text">
-              <b>More on the way</b>
-              <span>New plugins show up here</span>
-            </span>
-          </div>
-        </li>
-      </ul>
+      {/* On the landing page the small and wide tiles trade places in a loop; on /plugins they stay put. */}
+      {shuffle ? (
+        <BentoShuffle steps={SHUFFLE_STEPS} place="area">
+          {grid}
+        </BentoShuffle>
+      ) : (
+        grid
+      )}
     </section>
   );
 }

@@ -644,6 +644,7 @@
     'layers more p1 p1';
 }
 .plg-bento > li.is-wide .mcl-tile-text span { max-width: 300px; }
+
 .plg-bento > li.is-xl .mcl-tile { justify-content: flex-start; gap: 18px; padding: 16px 16px 24px; background: #fff; }
 .plg-bento-cover { display: block; align-self: stretch; overflow: hidden; aspect-ratio: 16 / 9; border-radius: 14px; background: #874fff; box-shadow: 0 0 0 1px #ececef; }
 .plg-bento-cover video { display: block; width: 100%; height: 100%; object-fit: cover; }

@@ -14,6 +14,7 @@ import { greetingFor } from '@/lib/inspirations/guide-chatbot/guideGreeting';
 import { nextNudge, nudgeMessages, readNudgeState, writeNudgeState } from '@/lib/inspirations/guide-chatbot/guideNudge';
 import { groupChats, newChatId, previewOf, readHistory, relativeTime, removeChat, upsertChat, writeHistory, type SavedChat, type SavedLine } from '@/lib/inspirations/guide-chatbot/guideHistory';
 import { recordMiss } from '@/lib/inspirations/guide-chatbot/guideTelemetry';
+import { askBuddy } from '@/lib/inspirations/askBuddy';
 import { QUICK_PAGES, type GuideAction, type NavContext, type NavReply, type NavCard, type NavTarget, type ReplyKind } from '@/lib/inspirations/guide-chatbot/navShared';
 import type { App } from '@/lib/inspirations/types';
 import { track } from '@/lib/analytics';
@@ -273,13 +274,6 @@ function AssistantSwitch({ value }: { value: AssistantChoice }) {
       ))}
     </div>
   );
-}
-
-/** Motvin Buddy's answer from the site's server (/api/buddy). */
-async function askBuddy(text: string, context: NavContext): Promise<NavReply> {
-  const res = await fetch('/api/buddy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, context }) }).catch(() => null);
-  if (!res?.ok) return { text: 'Sorry — I couldn’t reach the library just now. Try again in a moment.', targets: [], error: true };
-  return (await res.json()) as NavReply;
 }
 
 export function UserChatbot() {

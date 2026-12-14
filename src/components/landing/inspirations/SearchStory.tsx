@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { inspirationsApi } from '@/lib/inspirations/api';
 import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
+import { INDUSTRY_LABEL } from '@/lib/inspirations/taxonomy';
 import { AppGallery, type GalleryItem } from './AppGallery';
 import type { LandingApp } from './useLandingLibrary';
 
@@ -28,9 +29,13 @@ const START_MARGIN = '0px 0px -30% 0px';
 // And a moment after that, so the section's fade-in has played first.
 const START_DELAY = 600;
 
-type Shot = { id: string; src: string; appId: string };
+/** A found screen, with its app's name, page, logo and industry for the card. */
+type Shot = { id: string; src: string; appId: string; app: { name: string; href: string; logo: string | null; industry: string } | null };
 
-/** Up to eight phone screens for each query, fetched once. */
+/**
+ * Up to eight phone screens for each query, fetched once, each with its app. The search answer carries some apps; any
+ * others the screens come from are asked for by id in one request, so every card gets its logo.
+ */
 function useQueryShots(): Record<string, Shot[]> {
   const [shots, setShots] = useState<Record<string, Shot[]>>({});
 
@@ -39,7 +44,7 @@ function useQueryShots(): Record<string, Shot[]> {
     QUERIES.forEach(({ q }) => {
       inspirationsApi
         .search(q, undefined, undefined, { limit: 24 }, { brief: '1' })
-        .then((res) => {
+        .then(async (res) => {
           if (cancelled) return;
           const phones = res.screens.filter((s) => s.platform === 'ios');
           // One screen per app first, so the row shows variety.
@@ -52,7 +57,26 @@ function useQueryShots(): Record<string, Shot[]> {
             .slice(0, RESULTS)
             .map((s) => ({ id: s.id, src: inspirationsApi.mediaUrl(s.url) ?? '', appId: s.appId }))
             .filter((s) => s.src);
-          setShots((prev) => ({ ...prev, [q]: picked }));
+          const known = new Map(res.apps.map((app) => [app.id, app]));
+          const missing = [...new Set(picked.map((s) => s.appId))].filter((id) => !known.has(id));
+          const more = await inspirationsApi.appsByIds(missing).catch(() => []);
+          more.forEach((app) => known.set(app.id, app));
+          if (cancelled) return;
+          const withApps: Shot[] = picked.map((s) => {
+            const app = known.get(s.appId);
+            return {
+              ...s,
+              app: app
+                ? {
+                    name: app.name,
+                    href: INSPIRATIONS_ROUTES.app(app),
+                    logo: inspirationsApi.mediaUrl(app.logo),
+                    industry: INDUSTRY_LABEL[app.industry] ?? app.industry,
+                  }
+                : null,
+            };
+          });
+          setShots((prev) => ({ ...prev, [q]: withApps }));
         })
         .catch(() => {});
     });
@@ -64,9 +88,12 @@ function useQueryShots(): Record<string, Shot[]> {
   return shots;
 }
 
-/** The library's app covers, shown in the gallery until the first search has results. */
+/**
+ * The library's app covers, shown in the gallery until the first search has results: phone apps only, like the
+ * results (iOS screens), so phone and web covers never sit in one row.
+ */
 function coverItems(apps: LandingApp[]): GalleryItem[] {
-  return apps.map((app) => ({
+  return apps.filter((app) => !app.wide).map((app) => ({
     key: app.id,
     src: app.cover,
     wide: app.wide,
@@ -176,7 +203,7 @@ export function SearchStory({ apps }: { apps: LandingApp[] }) {
   const byId = new Map(apps.map((app) => [app.id, app]));
   const found = shownQuery ? (shots[shownQuery] ?? []) : [];
   const resultItems: GalleryItem[] = found.map((shot) => {
-    const app = byId.get(shot.appId);
+    const app = byId.get(shot.appId) ?? shot.app;
     return {
       key: shot.id,
       src: shot.src,
@@ -192,45 +219,18 @@ export function SearchStory({ apps }: { apps: LandingApp[] }) {
 
   return (
     <div ref={rootRef}>
-      <section className={`lpi-story${seen ? ' is-seen' : ''}`} ref={storyRef}>
+      {/* Right under the statement, as one section with it: no heading of its own. */}
+      <section className={`lpi-story${seen ? ' is-seen' : ''}`} ref={storyRef} aria-label="Search real apps">
         <div className="lpi-story-inner">
-          <span className="lpi-story-chip">
-            <span className="lpi-story-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-              <i />
-            </span>
-            Motvin Search
-            <span className="lpi-story-chip-sep" aria-hidden="true" />
-            <span className="lpi-story-chip-note">iOS &amp; web</span>
-          </span>
-
-          <h2 className="lpi-story-title">
-            Stop digging through screenshots.
-            <br />
-            <span className="is-muted">Search</span>{' '}
-            <span className="is-accent">
-              real apps
-              <svg className="lpi-story-underline" viewBox="0 0 300 18" preserveAspectRatio="none" aria-hidden="true">
-                <path d="M3 13 C 60 5, 140 3, 297 9" pathLength={1} />
-              </svg>
-            </span>{' '}
-            <span className="is-muted">instead.</span>
-          </h2>
-
           <Link
             href={INSPIRATIONS_ROUTES.searchFor(query.q)}
             className="lpi-searchbar"
             aria-label={`Search Motvin Inspirations for ${query.label}`}
           >
-            <img className="lpi-searchbar-icon" src="/ASSET/Icons/Motvin/ai-search.svg" alt="" width={22} height={22} aria-hidden="true" />
+            <img className="lpi-searchbar-icon" src="/ASSET/Icons/Motvin/ai-search.svg" alt="" width={28} height={28} aria-hidden="true" />
             <span className="lpi-searchbar-text" aria-hidden="true">
               {typed ? typed : <span className="lpi-searchbar-placeholder">Search apps, flows &amp; screens</span>}
               <span className="lpi-searchbar-caret" />
-            </span>
-            <span className="lpi-searchbar-go" aria-hidden="true">
-              <img src="/ASSET/Icons/Motvin/send.svg" alt="" width={20} height={20} />
             </span>
           </Link>
         </div>
