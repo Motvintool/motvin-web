@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
  */
 const WHOLE_ON_PURPOSE: Record<string, string> = {
   'app/sitemap.ts#listedApps': 'the sitemap must list every app page (address and date only)',
-  'components/inspirations/UserChatbot.tsx#askBuddy': 'one Buddy answer',
+  'lib/inspirations/askBuddy.ts#askBuddy': 'one Buddy answer',
   'lib/inspirations/api.ts#appPrototype': 'one capture of one app, played as a prototype',
   'lib/inspirations/api.ts#appOverview': 'one app’s page: its platforms, flows (names) and numbers',
   'lib/inspirations/api.ts#patternCounts': 'menu numbers: each pattern category and pattern with its count',

@@ -20,6 +20,8 @@ const PLACEHOLDERS = 6;
 // New results sweep in from left to right: a card's entrance waits up to this
 // long, by how far across the screen it is.
 const SWEEP_MS = 420;
+// How long the previous picture takes to lift and fade out before the new one rises in (landing-inspirations.css).
+const LEAVE_MS = 400;
 
 /** Width of the screenshot inside a card, in CSS pixels. */
 const SHOT_WIDTH = { phone: IMAGE_SIZE.card, wide: 568 };
@@ -43,6 +45,8 @@ function Card({ item, hidden, index }: { item: GalleryItem; hidden?: boolean; in
   // What the card is showing. A new item only takes over once its picture
   // has loaded, so the card never flashes empty or half-drawn in between.
   const [shown, setShown] = useState<GalleryItem>(item);
+  // The picture it showed before, kept a moment to drift up and blur away while the new one comes in.
+  const [leaving, setLeaving] = useState<GalleryItem | null>(null);
   const cardRef = useRef<HTMLAnchorElement>(null);
 
   // The track is always drifting, so a card's place in the list says nothing
@@ -60,7 +64,11 @@ function Card({ item, hidden, index }: { item: GalleryItem; hidden?: boolean; in
       if (cancelled) return;
       // Same screen as before (the search re-renders on every keystroke):
       // nothing to do.
-      setShown((prev) => (prev.src === item.src && prev.key === item.key ? prev : item));
+      setShown((prev) => {
+        if (prev.src === item.src && prev.key === item.key) return prev;
+        setLeaving(prev.src ? prev : null);
+        return item;
+      });
     };
     void preload(item).then(swap);
     return () => {
@@ -68,8 +76,16 @@ function Card({ item, hidden, index }: { item: GalleryItem; hidden?: boolean; in
     };
   }, [item]);
 
+  // Lets the previous picture go once it has faded out.
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = window.setTimeout(() => setLeaving(null), LEAVE_MS + SWEEP_MS);
+    return () => window.clearTimeout(timer);
+  }, [leaving]);
+
   const current = shown;
   const shot = shotImage(current);
+  const leavingShot = leaving ? shotImage(leaving) : null;
 
   return (
     <Link
@@ -81,6 +97,16 @@ function Card({ item, hidden, index }: { item: GalleryItem; hidden?: boolean; in
       aria-hidden={hidden || undefined}
       aria-label={hidden ? undefined : `${current.title}${current.subtitle ? `, ${current.subtitle}` : ''}`}
     >
+      {/* The previous result drifts up and blurs away over the new one's place, as the new one rises in. */}
+      {leavingShot && leaving?.src ? (
+        <img
+          key={`out-${leaving.src}`}
+          className={`lpi-gallery-shot is-leaving${leaving.wide ? ' is-wide' : ''}`}
+          {...leavingShot}
+          alt=""
+          draggable={false}
+        />
+      ) : null}
       {/* Keyed by picture, so a new result fades in rather than snapping. */}
       {shot && current.src ? (
         <img key={current.src} className="lpi-gallery-shot" {...shot} alt="" draggable={false} />
@@ -97,7 +123,7 @@ function Card({ item, hidden, index }: { item: GalleryItem; hidden?: boolean; in
   );
 }
 
-/** Carousel of screen cards. Drifts on its own and pauses on hover. */
+/** Carousel of screen cards. Drifts on its own, hover or not. */
 export function AppGallery({ items, label }: { items: GalleryItem[]; label: string }) {
   if (!items.length) {
     return (

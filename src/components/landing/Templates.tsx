@@ -121,10 +121,10 @@ export function Templates() {
     slider.addEventListener('scroll', onScroll);
 
     // The loop drifts on its own: a few pixels each frame, wrapping back by one
-    // cycle (seamless, thanks to the clones) when it reaches the end. It rests
-    // while hovered, after any interaction, and while off screen.
+    // cycle (seamless, thanks to the clones) when it reaches the end. It keeps
+    // moving under the pointer; it only rests for a moment after someone drags,
+    // scrolls or uses the arrows, and while off screen.
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    let hovered = false;
     let onScreen = false;
     let frame = 0;
     let last = 0;
@@ -133,12 +133,6 @@ export function Templates() {
     const pause = () => {
       driftPausedUntil.current = performance.now() + DRIFT_RESUME_DELAY;
     };
-    const onEnter = () => {
-      hovered = true;
-    };
-    const onLeave = () => {
-      hovered = false;
-    };
 
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
@@ -146,7 +140,7 @@ export function Templates() {
       last = now;
       // Someone moved it by hand: carry on from wherever they left it.
       if (Math.abs(slider.scrollLeft - position) > 2) position = slider.scrollLeft;
-      if (hovered || !onScreen || now < driftPausedUntil.current) return;
+      if (!onScreen || now < driftPausedUntil.current) return;
       position += (DRIFT_SPEED * dt) / 1000;
       if (position + inset >= originalStart + cycleWidth) position -= cycleWidth;
       slider.scrollLeft = position;
@@ -158,8 +152,6 @@ export function Templates() {
 
     if (!reduceMotion) {
       observer.observe(slider);
-      slider.addEventListener('pointerenter', onEnter);
-      slider.addEventListener('pointerleave', onLeave);
       slider.addEventListener('pointerdown', pause);
       slider.addEventListener('wheel', pause, { passive: true });
       slider.addEventListener('touchstart', pause, { passive: true });
@@ -171,8 +163,6 @@ export function Templates() {
       clearTimeout(settleTimer);
       cancelAnimationFrame(frame);
       observer.disconnect();
-      slider.removeEventListener('pointerenter', onEnter);
-      slider.removeEventListener('pointerleave', onLeave);
       slider.removeEventListener('pointerdown', pause);
       slider.removeEventListener('wheel', pause);
       slider.removeEventListener('touchstart', pause);

@@ -145,6 +145,26 @@
 .mcl-bento > li { display: flex; }
 .mcl-bento > li.is-xl { grid-column: span 2; grid-row: span 2; }
 .mcl-bento > li.is-wide { grid-column: span 2; }
+/* A tile trading places (BentoShuffle, on the landing page's plugin and MCP grids): a soft violet-blue light sweeps across it, no outline, as if it
+   were being generated in its new spot. */
+.mcl-bento > li.is-morphing { z-index: 1; }
+.mcl-bento > li.is-morphing .mcl-tile::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  background: linear-gradient(115deg, transparent 25%, rgba(139, 92, 255, 0.16) 42%, rgba(84, 160, 255, 0.16) 58%, transparent 75%);
+  background-size: 260% 100%;
+  pointer-events: none;
+  animation: mcl-ai-sweep 1s cubic-bezier(0, 0, 0.2, 1) both;
+}
+@keyframes mcl-ai-sweep {
+  0% { background-position: 120% 0; opacity: 0; }
+  25% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { background-position: -40% 0; opacity: 0; }
+}
 
 .mcl-tile {
   position: relative;

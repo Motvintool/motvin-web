@@ -1,6 +1,5 @@
 import { ButtonEffects } from '@/components/landing/ButtonEffects';
 import { ConsentBanners } from '@/components/landing/ConsentBanners';
-import { Explore } from '@/components/landing/Explore';
 import { Faq } from '@/components/landing/Faq';
 import { Footer } from '@/components/landing/Footer';
 import { Hero } from '@/components/landing/Hero';
@@ -10,16 +9,23 @@ import { LandingAnimations } from '@/components/landing/LandingAnimations';
 import { Navbar } from '@/components/landing/Navbar';
 import { JsonLd } from '@/components/shared/JsonLd';
 import { SITE_JSON_LD } from '@/lib/config/share';
-import { Templates } from '@/components/landing/Templates';
+import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
+import { ToolsSections } from '@/components/landing/ToolsSections';
 import '@/styles/landing.css';
 import '@/styles/landing-inspirations.css';
 import '@/styles/mobile-menu.css';
+// The MCP and plugins sections (ToolsSections) reuse /mcp's and /plugins' bentos.
+import '@/styles/mcp.css';
+import '@/styles/plugins.css';
 
 /**
  * Landing page — port of motvin-ui/index.html.
  *
- * Section order matches the original exactly; the GSAP work and the button
- * effects mount last because they bind to elements across every section.
+ * Sections run in the order someone takes Motvin up: the hook, the library
+ * itself (InspirationsSections), with using it where you work (Figma plugins,
+ * AI tools over MCP) right after its Buddy chat, then the FAQ and the
+ * closing call. The GSAP work and the button effects mount last
+ * because they bind to elements across every section.
  *
  * Reachable at `/` (via `src/app/page.tsx` re-export) and `/landing`
  * canonicalises to `/` through the redirect in `next.config.ts`.
@@ -33,12 +39,11 @@ export default function HomePage() {
       <div className="landing-sheet">
         <main id="main-content">
           <Hero />
-          <InspirationsSections />
-          <Templates />
-          <Explore />
+          {/* The Figma plugins and MCP come right after Buddy, inside the library's sections. */}
+          <InspirationsSections afterBuddy={<ToolsSections />} />
           <Faq />
           {/* Last, right above the footer, the way the page signs off. */}
-          <ClosingCta />
+          <ClosingCta primary={{ label: 'Go to Library', href: INSPIRATIONS_ROUTES.explore }} />
         </main>
       </div>
       <Footer />

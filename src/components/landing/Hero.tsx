@@ -1,148 +1,201 @@
 'use client';
 
 import { gsap } from 'gsap';
-import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { INSPIRATIONS_ROUTES } from '@/lib/inspirations/routes';
-import { HeroLogoSlot, useAppLogoPicks } from './HeroAppLogos';
+import { Fragment, useEffect, useRef } from 'react';
+import { useAppLogoPicks } from './HeroAppLogos';
+import { HeroLogoField } from './HeroLogoField';
 
 /**
  * Hero — Figma "Design-Post-Site" node 1360:14057.
  *
- * The highlighted word cycles every 3s; hovering a word pins it and leaving
- * resumes from there. Each word links to its Inspirations page. The scroll
- * timeline lives in LandingAnimations.
+ * A plain two-line headline whose letters turn into small design icons near
+ * the pointer. The scroll timeline lives in LandingAnimations.
  */
 
-const WORDS = [
-  { label: 'Screens', href: INSPIRATIONS_ROUTES.screens },
-  { label: 'Flows', href: INSPIRATIONS_ROUTES.flows },
-  { label: 'Patterns', href: INSPIRATIONS_ROUTES.patterns },
-  { label: 'UI', href: INSPIRATIONS_ROUTES.uiElements },
+// Letters near the pointer turn into small sharp-cornered design icons, then settle back as it moves on.
+const icon = (body: string) =>
+  `<svg class="hero-ch-icon" viewBox="1.5 1.5 21 21" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">${body}</svg>`;
+// Each drawn to fill the same 3–21 box (strokes included), so all read as one size; the circle and the spiky
+// sparkle reach a touch further, since round and pointed shapes look smaller than square ones at the same size.
+const SCRAMBLE_ICONS = [
+  // Pen tool
+  icon(
+    '<path d="M12 3 4.5 12.6 8.8 21h6.4l4.3-8.4z" fill="currentColor" stroke="none"/><circle cx="12" cy="12.6" r="1.8" fill="#fff" stroke="none"/>',
+  ),
+  // Cursor
+  icon('<path d="M4 3l17 7.6-7.4 2.6L10.6 21z" fill="currentColor" stroke="none"/>'),
+  // Frame
+  icon('<path d="M7.5 3.5v13h13M3.5 7.5h13v13"/>'),
+  // Square
+  icon('<rect x="4.4" y="4.4" width="15.2" height="15.2"/>'),
+  // Circle
+  icon('<circle cx="12" cy="12" r="9.2" fill="currentColor" stroke="none"/>'),
+  // Triangle
+  icon('<path d="M12 3 21.5 20.5h-19z" fill="currentColor" stroke="none"/>'),
+  // Sparkle
+  icon('<path d="M12 1.6l3.1 7.3 7.3 3.1-7.3 3.1-3.1 7.3-3.1-7.3L1.6 12l7.3-3.1z" fill="currentColor" stroke="none"/>'),
 ];
-const INITIAL_INDEX = 1;
-const CYCLE_MS = 3000;
+// Only the Motvin logo's own four colours (public/ASSET/Icons/motvin-logo.svg).
+const SCRAMBLE_COLORS = ['#FF3737', '#874FFF', '#00B6FF', '#24CB71'];
+// How close to the pointer a letter must be, in px, and how long it stays a symbol once the pointer leaves it.
+const SCRAMBLE_RADIUS = 70;
+const SCRAMBLE_HOLD_MS = 520;
+// How often a symbol under the pointer swaps for another while it stays there.
+const SCRAMBLE_FLICKER_MS = 240;
+// Each change (letter to symbol, symbol to symbol, back to the letter) pops in softly instead of snapping.
+const SCRAMBLE_POP = { duration: 320, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' };
+const popIn = (ch: HTMLElement) =>
+  ch.animate(
+    [
+      // Solid from the first frame (no fade or blur), so the symbols never look see-through: only a soft pop.
+      { transform: 'translateY(0.12em) scale(0.6) rotate(-8deg)' },
+      { transform: 'none' },
+    ],
+    SCRAMBLE_POP,
+  );
 
-const BADGE_BLOBS = [1, 2, 3, 4, 5];
+const pick = <T,>(from: readonly T[]) => from[Math.floor(Math.random() * from.length)];
+
+/** A run of headline text as one span per letter (spaces stay plain), so each letter can be scrambled. */
+function Letters({ text }: { text: string }) {
+  // Each word's letters sit in a span that never breaks, so a narrow screen wraps between words, not inside one.
+  return (
+    <>
+      {text.split(' ').map((word, w) => (
+        <Fragment key={w}>
+          {/* The space sits between the word spans, so the line can break there. */}
+          {w > 0 ? ' ' : null}
+          <span className="hero-word">
+            {Array.from(word).map((ch, i) => (
+              <span className="hero-ch" data-ch={ch} key={i}>
+                {ch}
+              </span>
+            ))}
+          </span>
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+/**
+ * The scramble: while a mouse moves over the headline, each letter within reach of the pointer shows a random
+ * design icon in one of the Motvin logo's colours (swapping now and then while the pointer stays), and turns back into its letter
+ * a moment after the pointer moves away. Mouse only; off under reduced motion.
+ */
+function useHeadlineScramble(title: React.RefObject<HTMLHeadingElement | null>) {
+  useEffect(() => {
+    const el = title.current;
+    if (!el) return;
+    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const restoreAt = new Map<HTMLElement, number>();
+    const swappedAt = new Map<HTMLElement, number>();
+    let frame = 0;
+
+    const restore = (ch: HTMLElement) => {
+      ch.textContent = ch.dataset.ch ?? '';
+      delete ch.dataset.icon;
+      delete ch.dataset.color;
+      ch.style.color = '';
+      ch.style.removeProperty('-webkit-text-fill-color');
+      restoreAt.delete(ch);
+      swappedAt.delete(ch);
+      popIn(ch);
+    };
+
+    // Every letter of the headline, in reading order, so a letter can see what its neighbours show.
+    const letters = Array.from(el.querySelectorAll<HTMLElement>('.hero-ch'));
+    // A random choice that differs from what the letters within two places either side show (and from what this one
+    // showed), so the same icon or colour never sits side by side.
+    const pickApart = (ch: HTMLElement, count: number, key: 'icon' | 'color') => {
+      const at = letters.indexOf(ch);
+      const taken = new Set<string>();
+      for (let i = Math.max(0, at - 2); i <= Math.min(letters.length - 1, at + 2); i++) {
+        const v = letters[i].dataset[key];
+        if (v !== undefined) taken.add(v);
+      }
+      const free = Array.from({ length: count }, (_, i) => i).filter((i) => !taken.has(String(i)));
+      return pick(
+        free.length ? free : Array.from({ length: count }, (_, i) => i).filter((i) => String(i) !== ch.dataset[key]),
+      );
+    };
+
+    const scramble = (ch: HTMLElement, now: number) => {
+      const iconAt = pickApart(ch, SCRAMBLE_ICONS.length, 'icon');
+      const colorAt = pickApart(ch, SCRAMBLE_COLORS.length, 'color');
+      const color = SCRAMBLE_COLORS[colorAt];
+      ch.dataset.icon = String(iconAt);
+      ch.dataset.color = String(colorAt);
+      ch.innerHTML = SCRAMBLE_ICONS[iconAt];
+      ch.style.color = color;
+      ch.style.setProperty('-webkit-text-fill-color', color);
+      swappedAt.set(ch, now);
+      popIn(ch);
+    };
+
+    // Letters whose time is up turn back, until none are left.
+    const tick = () => {
+      frame = 0;
+      const now = performance.now();
+      for (const [ch, at] of restoreAt) if (now >= at) restore(ch);
+      if (restoreAt.size) frame = requestAnimationFrame(tick);
+    };
+
+    const onMove = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse') return;
+      const now = performance.now();
+      for (const ch of el.querySelectorAll<HTMLElement>('.hero-ch')) {
+        const box = ch.getBoundingClientRect();
+        const near = Math.hypot(box.left + box.width / 2 - event.clientX, box.top + box.height / 2 - event.clientY);
+        if (near > SCRAMBLE_RADIUS) continue;
+        if (!swappedAt.has(ch) || now - (swappedAt.get(ch) ?? 0) > SCRAMBLE_FLICKER_MS) scramble(ch, now);
+        restoreAt.set(ch, now + SCRAMBLE_HOLD_MS);
+      }
+      if (!frame && restoreAt.size) frame = requestAnimationFrame(tick);
+    };
+
+    el.addEventListener('pointermove', onMove);
+    return () => {
+      el.removeEventListener('pointermove', onMove);
+      if (frame) cancelAnimationFrame(frame);
+      for (const ch of [...restoreAt.keys()]) restore(ch);
+    };
+  }, [title]);
+}
 
 export function Hero() {
-  const [active, setActive] = useState(INITIAL_INDEX);
-  const hoveredRef = useRef(false);
-  const indexRef = useRef(INITIAL_INDEX);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const { logos, picks, next } = useAppLogoPicks();
-
-  const startCycle = useCallback(() => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    timerRef.current = setInterval(() => {
-      if (hoveredRef.current) return;
-      indexRef.current = (indexRef.current + 1) % WORDS.length;
-      setActive(indexRef.current);
-    }, CYCLE_MS);
-  }, []);
-
-  useEffect(() => {
-    startCycle();
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
-  }, [startCycle]);
-
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const tween = gsap.fromTo(
-      '.hero-floating-graphics .hero-float',
-      { y: 30, scale: 0.8, opacity: 0 },
-      { y: 0, scale: 1, opacity: 1, duration: 0.5, ease: 'back.out(1.7)', stagger: 0.05, delay: 0.3 },
-    );
-    return () => {
-      tween.kill();
-    };
-  }, []);
-
-  const onWordEnter = (index: number) => () => {
-    hoveredRef.current = true;
-    if (timerRef.current) clearInterval(timerRef.current);
-    indexRef.current = index;
-    setActive(index);
-  };
-
-  const onWordLeave = () => {
-    hoveredRef.current = false;
-    startCycle();
-  };
-
-  const word = (i: number) => (
-    <Link
-      key={WORDS[i].label}
-      href={WORDS[i].href}
-      className={`interactive-word-wrapper${active === i ? ' active' : ''}`}
-      onMouseEnter={onWordEnter(i)}
-      onMouseLeave={onWordLeave}
-      onFocus={onWordEnter(i)}
-      onBlur={onWordLeave}
-    >
-      <span className="interactive-word">{WORDS[i].label}</span>
-      {i < WORDS.length - 1 && <span className="hero-title-comma">,</span>}
-    </Link>
-  );
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useHeadlineScramble(titleRef);
+  const { logos } = useAppLogoPicks();
 
   return (
     <section className="hero-section">
       <div className="hero-bg">
         <div className="hero-gradient"></div>
+        {/* The app logos coming towards you, like cosmos.so's field (HeroLogoField). */}
+        <HeroLogoField logos={logos} />
       </div>
 
       <div className="hero-content">
-        <div className="hero-badge">
-          <div className="badge-new">
-            <div className="badge-new-texture" aria-hidden="true">
-              {BADGE_BLOBS.map((n) => (
-                <div className={`badge-blob badge-blob-${n}`} key={n}>
-                  <img alt="" src={`/ASSET/landing/badge-new/blob${n}-base.svg`} />
-                  <img alt="" className="badge-blob-color" src={`/ASSET/landing/badge-new/blob${n}-color.svg`} />
-                  <div className="badge-blob-overlay">
-                    <img alt="" src={`/ASSET/landing/badge-new/blob${n}-overlay.svg`} />
-                  </div>
-                </div>
-              ))}
-            </div>
-            <span>New</span>
-          </div>
-          <p>Motvin Icons: 350k+ <span className="hero-badge-more">editable </span>icons</p>
-          <div className="badge-dot"></div>
-          <a href="/icons" target="_blank" rel="noopener" className="badge-link">
-            <span>Explore</span>
-            <img alt="" src="/ASSET/svg/arrow-icon.svg" />
-          </a>
-        </div>
-
         <div className="hero-title-interactive">
-          <h1 className="hero-title-rows">
+          <h1 className="hero-title-rows" ref={titleRef}>
             <span className="hero-title-row">
-              <span className="hero-title-text-main">Inspired By Real App</span>
+              <span className="hero-title-text-main">
+                <Letters text="Start from real apps," />
+              </span>
             </span>
-            <span className="hero-title-row">{WORDS.map((_, i) => word(i))}</span>
+            <span className="hero-title-row">
+              <span className="hero-title-text-main">
+                <Letters text="not a blank canvas" />
+              </span>
+            </span>
           </h1>
-
-          <div className="hero-floating-graphics" aria-hidden="true">
-            <div className="container-left">
-              <img alt="" className="hero-float hf-l-sparkle" src="/ASSET/Icons/imgI2.svg" width={35} height={35} />
-              <img alt="" className="hero-float hf-l-at" src="/ASSET/Icons/imgI4.svg" width={40} height={40} />
-              <HeroLogoSlot className="hf-l-app1" fallback="/ASSET/landing/hero-app-icon-1.webp" slot={0} logos={logos} picks={picks} onNext={next} />
-              <HeroLogoSlot className="hf-l-app2" fallback="/ASSET/landing/hero-app-icon-2.webp" slot={1} logos={logos} picks={picks} onNext={next} />
-            </div>
-            <div className="container-right">
-              <img alt="" className="hero-float hf-r-gear" src="/ASSET/Icons/imgI7.svg" width={40} height={40} />
-              <HeroLogoSlot className="hf-r-app3" fallback="/ASSET/landing/hero-app-icon-3.webp" slot={2} logos={logos} picks={picks} onNext={next} />
-              <HeroLogoSlot className="hf-r-app4" fallback="/ASSET/landing/hero-app-icon-4.webp" slot={3} logos={logos} picks={picks} onNext={next} />
-              <img alt="" className="hero-float hf-r-sparkle" src="/ASSET/landing/hero-sparkle-green.svg" width={35} height={35} />
-            </div>
-          </div>
         </div>
 
         <p className="hero-subtitle">
-          Browse screens, flows, patterns and UI elements from real apps, and save what inspires.
+          Screens, flows, icons and logos from real products,
+          <br className="hero-subtitle-break" /> in your browser, Figma and AI tools.
         </p>
 
         <div className="hero-cta">
@@ -154,16 +207,19 @@ export function Hero() {
           >
             <span>Join Community</span>
           </a>
-          <div className="hero-rating">
-            <div className="rating-stars">
-              <img alt="Star" src="/ASSET/svg/star-icon.svg" />
-              <span className="rating-score">
-                4.7
-                <span className="rating-max"> / 5.0</span>
-              </span>
-            </div>
-            <p className="rating-users">8k+ Designers Joined</p>
-          </div>
+          {/* The icons library, as an outlined pill beside Join Community. */}
+          <a href="/icons" className="hero-outline-cta">
+            Explore icons
+            {/* The ↗ arrow from the tool cards (ClientGrid's), the same file. */}
+            <img
+              className="hero-outline-cta-arrow"
+              src="/ASSET/Icons/Motvin/view-apps.svg"
+              alt=""
+              width={16}
+              height={16}
+              aria-hidden="true"
+            />
+          </a>
         </div>
 
         <div className="hero-demo">
@@ -186,7 +242,6 @@ export function Hero() {
           </div>
         </div>
       </div>
-
     </section>
   );
 }
