@@ -9,6 +9,15 @@ import { FigmaMark } from './FigmaMark';
 import { IconsDemo, useDemoArt, Vector, type Art } from './IconsDemo';
 import { PluginDemo } from './PluginDemo';
 
+// The line under "Get the plugins", from each plugin's status (src/lib/figma/plugin.ts).
+const LIVE_COUNT = FIGMA_PLUGINS.filter((p) => p.status === 'live').length;
+const GET_LEAD =
+  LIVE_COUNT === FIGMA_PLUGINS.length
+    ? 'Both are on Figma now. Free, with one Motvin account.'
+    : LIVE_COUNT > 0
+      ? 'One is on Figma now, one is coming soon. Free, with one Motvin account.'
+      : 'Both are coming to Figma soon. Free, with one Motvin account.';
+
 /**
  * The /plugins page: every Motvin plugin for Figma. The hero, a card for each plugin (FIGMA_PLUGINS, so a new one
  * shows up by adding it there), then a section per plugin: Inspiration (its demo window, the three ways screens
@@ -66,15 +75,33 @@ function WayCopy() {
   );
 }
 
-/** 3 · Match your frame: real screens stacked like cards behind the one that matches, with a "matched" chip. */
-function WayMatch() {
+/** 3 · A whole flow: the flow's name with its step count, over its screens stacked in order like cards. */
+function WayFlow() {
   return (
     <div className="plg-way-art plg-il">
-      <span className="plg-il-chip is-live"><span className="plg-il-chip-mark is-match"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /><path d="M10 10h4v4h-4Z" /></svg></span>Matched to <b>Login</b><em>98%</em></span>
+      <span className="plg-il-chip"><span className="plg-il-chip-mark is-match"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6v12H3ZM15 6h6v12h-6Z" /><path d="M10.5 12h3" /></svg></span>Onboarding flow<em>4 steps</em></span>
       <div className="plg-il-stack">
         <span className="is-back-2" />
         <span className="is-back-1" />
         <span className="is-front"><i className="plg-il-avatar" /><i className="plg-il-bar is-long" /><i className="plg-il-bar" /><i className="plg-il-bar is-btn" /></span>
+      </div>
+    </div>
+  );
+}
+
+/** 6 · Select several: three icons ticked in a row, and the bar ready to add them together. */
+function IconWaySeveral({ icons }: { icons: Art[] }) {
+  const row = [icons[1], icons[5], icons[6], icons[33], icons[36]].filter(Boolean);
+  return (
+    <div className="plg-way-art plg-il">
+      <div className="plg-il-pop">
+        <span className="plg-il-pop-head"><b>3 selected</b><em>up to 20</em></span>
+        <span className="plg-il-pop-actions"><u className="is-light">Clear</u><u>Add 3 to canvas</u></span>
+      </div>
+      <div className="plg-il-logos">
+        {row.map((art, i) => (
+          <i key={`${art.name}-${i}`} className={i < 3 ? 'is-on' : ''}><Vector art={art} color="#141414" className="plg-wi-art" /></i>
+        ))}
       </div>
     </div>
   );
@@ -113,21 +140,6 @@ function IconWaySwap({ icons }: { icons: Art[] }) {
   );
 }
 
-/** 6 · Find similar: a busy "Finding similar" button over the icons it is bringing back. */
-function IconWaySimilar({ icons }: { icons: Art[] }) {
-  const similar = [icons[1], icons[5], icons[6], icons[33], icons[36]].filter(Boolean);
-  return (
-    <div className="plg-way-art plg-il">
-      <span className="plg-il-busy"><i />Finding similar</span>
-      <div className="plg-il-row">
-        {similar.map((art, i) => (
-          <i key={`${art.name}-${i}`}><Vector art={art} color="#141414" className="plg-wi-art" /></i>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 /** What the plugin does, for the scrolling wall (as on /mcp): a small line icon in the site's sharp style, a title, one line. */
 const FEATURES = [
   { title: 'Screens and whole flows', text: 'Add one screen, or every step of a flow in order.', icon: <><path d="M3 6h6v12H3ZM15 6h6v12h-6Z" /><path d="M10.5 12h3" /></> },
@@ -146,7 +158,7 @@ const ICON_FEATURES = [
   { title: 'Any colour, any stroke', text: 'Pick a swatch or any colour, a size and a stroke before you add.', icon: <><path d="M12 3a9 9 0 0 0 0 18c1.1 0 1.8-.8 1.8-1.8 0-1-.9-1.4-.9-2.4 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3Z" /></> },
   { title: 'Select several', text: 'Tick up to 20 and drop them onto the canvas together.', icon: <><path d="M4 4h16v16H4Z" /><path d="m8 12 3 3 5-6" /></> },
   { title: 'Swap in one click', text: 'Replace the layers you selected with another icon, logo or illustration.', icon: <path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5" /> },
-  { title: 'Find similar', text: 'Select an icon on the canvas and find others like it.', icon: <><path d="M4 9V4h5M15 4h5v5M4 15v5h5" /><circle cx="14" cy="14" r="3.5" /><path d="m16.6 16.6 3.4 3.4" /></> },
+  { title: 'Logos in colour or mono', text: 'Full-colour brand marks, or single-colour versions for any mockup.', icon: <><path d="M4 4h7v7H4Z" /><circle cx="17.5" cy="7.5" r="3.5" /><path d="M4 20l3.5-6 3.5 6ZM14 14h7v7h-7Z" /></> },
   { title: 'Clean, editable vectors', text: 'Real paths, not images, each library in its own neat section.', icon: <><path d="M4 4h6M4 4v6M20 20h-6M20 20v-6" /><path d="m9 9 8 3.2-3.2 1.4L12.4 17Z" /></> },
 ];
 
@@ -159,7 +171,7 @@ const FAQ = [
   { q: 'How do I sign in?', a: 'Click anything to add it, then Sign in with Motvin. A browser tab opens on motvin.com; check the code matches and click Allow. The plugin signs itself in and adds what you clicked.' },
   { q: 'How does Copy to Figma work?', a: 'In Motvin — Inspiration: on motvin.com, open a screen or flow (or select several) and choose Copy to Figma. Only a short code is copied. Open the plugin in Figma and press ⌘V: it looks the screens up and adds them.' },
   { q: 'Are screens and icons editable?', a: 'Icons, logos and illustrations arrive as real vector layers you can edit point by point. App screens arrive as full-resolution images sized to the real device, to use as references or a base to design over.' },
-  { q: 'Do the plugins use AI or upload my file?', a: 'No. Match and Find similar read your selection’s layer names inside Figma and search by words; nothing about your file leaves Figma. Your sign-in and settings stay on your computer.' },
+  { q: 'Do the plugins use AI or upload my file?', a: 'No. The plugins only search Motvin’s library for the words you type; nothing about your file leaves Figma. Your sign-in and settings stay on your computer.' },
   { q: 'Will there be more plugins?', a: 'Yes. Every new Motvin plugin will show up on this page, and works with the same Motvin account.' },
 ];
 
@@ -510,7 +522,7 @@ export function PluginBento({ action, shuffle = false }: { action?: ReactNode; s
     <section className="mcpp-setup plg-get" id="plg-get" aria-labelledby="plg-get-title">
       <div className="lpi-heading">
         <h2 className="lpi-title" id="plg-get-title">Get the plugins</h2>
-        <p className="lpi-lead">Both are coming to Figma soon. Free, with one Motvin account.</p>
+        <p className="lpi-lead">{GET_LEAD}</p>
         {action}
       </div>
       {/* On the landing page the small and wide tiles trade places in a loop; on /plugins they stay put. */}
@@ -544,23 +556,17 @@ export function PluginsLanding() {
       <section className="plg-ways" aria-labelledby="plg-ways-title">
         <div className="lpi-heading">
           <h2 className="lpi-title" id="plg-ways-title">Every way to bring them in</h2>
-          <p className="lpi-lead">Search, paste, match, swap or find similar. Every route ends on your Figma canvas.</p>
+          <p className="lpi-lead">Search, paste, add whole flows, swap or pick several. Every route ends on your Figma canvas.</p>
         </div>
 
         <WaysFeature
           ways={[
             { title: 'Search screens', short: 'Real app screens and flows, inside Figma.', text: 'Search the library in the plugin and click a screen to add it.', icon: <><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.4-4.4" /></>, art: <WaySearch apps={apps} /> },
             { title: 'Copy from motvin.com', short: 'Copy on the site, paste with ⌘V.', text: 'Choose Copy to Figma on the site, then press ⌘V in the plugin.', icon: <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></>, art: <WayCopy /> },
-            { title: 'Match your frame', short: 'Real screens like the frame you are designing.', text: 'Select a frame you are designing; Match finds real screens like it.', icon: <><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /><path d="M10 10h4v4h-4Z" /></>, art: <WayMatch /> },
+            { title: 'Add a whole flow', short: 'Every step of a flow, in order.', text: 'Pick a flow and every screen lands on your canvas, step by step.', icon: <><path d="M3 6h6v12H3ZM15 6h6v12h-6Z" /><path d="M10.5 12h3" /></>, art: <WayFlow /> },
             { title: 'Search icons and logos', short: '243 icon sets and 10,000+ logos in one search.', text: 'Search every icon set, logo and illustration, and click one to add it.', icon: <><path d="M4 4h6v6H4ZM14 4h6v6h-6ZM4 14h6v6H4Z" /><circle cx="17" cy="17" r="3" /></>, art: <IconWaySearch logos={art?.logos ?? []} /> },
             { title: 'Swap a layer', short: 'Replace a selected icon in one click.', text: 'Select an icon on your canvas, press Swap, and click its replacement.', icon: <path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5" />, art: <IconWaySwap icons={art?.home ?? []} /> },
-            {
-              title: 'Find similar',
-              short: 'More icons like the one you picked.',
-              text: 'Select an icon you placed; Find similar shows others like it.',
-              icon: <><path d="M4 9V4h5M15 4h5v5M4 15v5h5" /><circle cx="14" cy="14" r="3.5" /><path d="m16.6 16.6 3.4 3.4" /></>,
-              art: <IconWaySimilar icons={art?.home ?? []} />,
-            },
+            { title: 'Select several', short: 'Tick a few icons and add them together.', text: 'Tick up to 20 icons, logos or illustrations and add them in one go.', icon: <><path d="M4 4h16v16H4Z" /><path d="m8 12 3 3 5-6" /></>, art: <IconWaySeveral icons={art?.home ?? []} /> },
           ]}
         />
       </section>
@@ -574,7 +580,7 @@ export function PluginsLanding() {
         </div>
         {/* Both plugins' features on one wall, three columns scrolling in a zigzag (up, down, up), like /mcp's tools:
             each column holds every card in a different order, twice over to close the loop; the copies are hidden
-            from screen readers. Hover pauses. */}
+            from screen readers. It keeps moving on hover (plugins.css). */}
         <div className="mcpp-wall">
           {[0, 1, 2].map((col) => {
             const offset = Math.round((ALL_FEATURES.length * col) / 3);

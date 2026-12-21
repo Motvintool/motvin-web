@@ -513,6 +513,8 @@
    just a darker edge and a faint shadow tucked under the card. */
 .plg-feature { transition: border-color 0.3s, box-shadow 0.3s; }
 .plg-feature:hover { border-color: #dcdce1; box-shadow: 0 10px 18px -14px rgba(20, 20, 20, 0.12); }
+/* Here the wall keeps scrolling under the pointer (on /mcp, hover pauses it). */
+.plg-features .mcpp-wall:hover .mcpp-wall-col { animation-play-state: running; }
 .plg-feature-icon { display: block; width: 26px; height: 26px; margin-bottom: 18px; color: #141414; }
 
 

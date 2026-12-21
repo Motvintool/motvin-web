@@ -30,8 +30,8 @@ export const FIGMA_PLUGINS: FigmaPlugin[] = [
     name: 'Motvin — Inspiration',
     tagline: 'Real app screens and flows, right on your canvas.',
     highlights: ['iOS, Web Apps & Webs', 'Whole flows', 'Copy from motvin.com'],
-    url: 'https://www.figma.com/community/plugin/1708505572271876152',
-    status: 'review',
+    url: 'https://www.figma.com/community/plugin/1708505572271876152/motvin-inspiration',
+    status: 'live', // approved 2026-12-16
     cover: '/ASSET/plugins/inspiration-cover.png',
     video: '/ASSET/plugins/inspiration-promo.mp4',
   },
