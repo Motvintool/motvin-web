@@ -95,8 +95,24 @@ export interface Prefs {
 
 export type Placement = 'view' | 'selection';
 
+/** A note's type (Notes): its colour and the small label on it. */
+export type NoteKind = 'note' | 'good' | 'issue' | 'question';
+export const NOTE_KINDS: { kind: NoteKind; label: string }[] = [
+  { kind: 'note', label: 'Note' },
+  { kind: 'good', label: 'Good' },
+  { kind: 'issue', label: 'Issue' },
+  { kind: 'question', label: 'Question' },
+];
+
+/** One annotation already on the selected layer: its words, its note type (when its category is one of ours), its category colour. */
+export interface AnnotationItem {
+  text: string;
+  kind: NoteKind | null;
+  color: string | null;
+}
+
 /** The panel's size limits, and where it opens the first time. */
-export const PANEL = { width: 480, height: 720, minWidth: 480, minHeight: 480, maxWidth: 1200, maxHeight: 1400 };
+export const PANEL = { width: 520, height: 720, minWidth: 520, minHeight: 480, maxWidth: 1200, maxHeight: 1400 };
 
 export const DEFAULT_PREFS: Prefs = { theme: 'auto', captions: true, size: 'm', recent: [], placement: 'view', welcomed: false, layout: 'group' };
 
@@ -107,9 +123,25 @@ export type ToMain =
   | { type: 'save-session'; session: Session | null }
   | { type: 'save-prefs'; prefs: Prefs }
   | { type: 'open-url'; url: string }
+  /** Brings what is selected on the canvas into view (the layer name in the note box). */
+  | { type: 'show-selection' }
   | { type: 'place-screens'; screens: PlacedScreen[]; captions: boolean; placement: Placement; layout: Layout }
   | { type: 'place-flow'; flow: Flow; steps: { step: Step; parts: Uint8Array[] }[]; captions: boolean; placement: Placement; layout: Layout }
+  /** Compare ("Arattai vs Netflix · Login"): one board, a row of screens for each app, under the title. */
+  | { type: 'place-compare'; title: string; rows: PlacedScreen[][]; placement: Placement; layout: Layout }
   | { type: 'notify'; message: string; error?: boolean }
+  /** A numbered note beside what is selected on the canvas (Notes); nothing leaves Figma. */
+  | { type: 'add-note'; text: string; kind: NoteKind }
+  /** An annotation, by its place in a layer's list (the selected layer, or the one named): new words or type, or gone. */
+  | { type: 'update-annotation'; index: number; text: string; kind: NoteKind; id?: string }
+  | { type: 'delete-annotation'; index: number; id?: string }
+  /** Colours: a screen's main colours as a small labelled palette on the canvas. */
+  | { type: 'place-swatches'; title: string; colors: string[]; platform: Platform; placement: Placement; layout: Layout }
+  /** Moodboard: the Motvin screens in the selection, copied onto one titled board beside it. */
+  | { type: 'make-board'; layout: Layout }
+  /** Saved tab: every annotated layer on the page; and selecting one of them on the canvas. */
+  | { type: 'list-saved' }
+  | { type: 'show-layer'; id: string }
   /** "Reset plugin": the panel back to its first size (the saved size is forgotten). */
   | { type: 'reset-size' }
   /**
@@ -127,7 +159,16 @@ export type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 export type ToUi =
   | { type: 'session'; session: Session | null; prefs: Prefs }
   | { type: 'placed'; count: number }
-  | { type: 'place-failed'; message: string };
+  | { type: 'place-failed'; message: string }
+  /** What is selected on the canvas, for the Note button: how many things, and the name of the one a note would go beside. */
+  | { type: 'selection'; count: number; target: string | null; targetId: string | null; annotations: AnnotationItem[]; screens: number }
+  | { type: 'saved'; layers: { id: string; name: string; annotations: AnnotationItem[] }[] }
+  /** An annotation changed somewhere on the page (here or in Figma): the Saved tab asks again. */
+  | { type: 'annotations-changed' }
+  | { type: 'note-added' }
+  | { type: 'note-updated' }
+  | { type: 'note-deleted' }
+  | { type: 'note-failed'; message: string };
 
 /** Screens arrive in parts of at most this many pixels tall (Figma's image size limit). */
 export const PART_HEIGHT = 4096;

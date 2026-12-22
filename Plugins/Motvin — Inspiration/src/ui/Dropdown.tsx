@@ -12,6 +12,8 @@ export interface Option {
   label: string;
   /** A small image beside the label, such as an app logo. */
   image?: string | null;
+  /** A quiet note at the row's right end, such as a count (not shown on the button). */
+  note?: string;
 }
 
 interface Props {
@@ -25,6 +27,8 @@ interface Props {
   /** Which edge of the button the list lines up with. */
   align?: 'left' | 'right';
   class?: string;
+  /** No tick on the chosen row: it is shown with a soft grey band instead (the Compare app picker, like motvin.com's). */
+  noTick?: boolean;
 }
 
 /** Lists longer than this get a search box. */
@@ -34,6 +38,8 @@ export function Dropdown(props: Props) {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('');
   const [active, setActive] = useState(0);
+  // The highlight shows only once the pointer or arrow keys move; on opening, the chosen row has just its tick.
+  const [moved, setMoved] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
@@ -52,6 +58,7 @@ export function Dropdown(props: Props) {
   useEffect(() => {
     if (!open) return;
     setFilter('');
+    setMoved(false);
     setActive(Math.max(0, (props.clearable ? [{ value: '' }, ...props.options] : props.options).findIndex((o) => o.value === props.value)));
     const outside = (event: MouseEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
@@ -87,6 +94,7 @@ export function Dropdown(props: Props) {
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const step = event.key === 'ArrowDown' ? 1 : -1;
+      setMoved(true);
       setActive((current) => (current + step + choices.length) % Math.max(choices.length, 1));
     } else if (event.key === 'Enter' && choices[active]) {
       event.preventDefault();
@@ -113,10 +121,10 @@ export function Dropdown(props: Props) {
       >
         {picked?.image ? <img class="option-image" src={picked.image} alt="" crossOrigin="anonymous" /> : null}
         <span class="dropdown-text">{picked ? picked.label : props.label}</span>
-        <Icon name="chevron" size={16} />
+        <Icon name="chevron" size={18} />
       </button>
       {open ? (
-        <div ref={menu} class={`dropdown-menu ${props.align === 'right' ? 'right' : 'left'}`} style={shift ? { translate: `${shift}px 0` } : undefined} onKeyDown={onKey}>
+        <div ref={menu} class={`dropdown-menu ${props.align === 'right' ? 'right' : 'left'}${props.noTick ? ' no-tick' : ''}`} style={shift ? { translate: `${shift}px 0` } : undefined} onKeyDown={onKey}>
           {searchable ? (
             <div class="dropdown-search">
               <Icon name="search" size={14} />
@@ -127,6 +135,7 @@ export function Dropdown(props: Props) {
                 onInput={(event) => {
                   setFilter((event.target as HTMLInputElement).value);
                   setActive(0);
+                  setMoved(true);
                 }}
               />
             </div>
@@ -139,13 +148,17 @@ export function Dropdown(props: Props) {
                   role="option"
                   aria-selected={option.value === props.value}
                   data-index={index}
-                  class={`option${index === active ? ' active' : ''}${option.value === props.value ? ' selected' : ''}${option.value ? '' : ' reset'}`}
-                  onMouseEnter={() => setActive(index)}
+                  class={`option${moved && index === active ? ' active' : ''}${option.value === props.value ? ' selected' : ''}${option.value ? '' : ' reset'}`}
+                  onMouseEnter={() => {
+                    setActive(index);
+                    setMoved(true);
+                  }}
                   onClick={() => choose(option.value)}
                 >
                   {option.image ? <img class="option-image" src={option.image} alt="" loading="lazy" crossOrigin="anonymous" /> : null}
                   <span>{option.value ? option.label : `Any ${props.label.toLowerCase()}`}</span>
-                  {option.value === props.value ? <Icon name="check" size={16} /> : null}
+                  {option.note ? <em class="option-note">{option.note}</em> : null}
+                  {option.value === props.value && !props.noTick ? <Icon name="check" size={18} /> : null}
                 </button>
               ))
             ) : (

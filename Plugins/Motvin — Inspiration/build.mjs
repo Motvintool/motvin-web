@@ -47,7 +47,9 @@ const ui = {
         b.onEnd((result) => {
           if (result.errors.length) return;
           const js = result.outputFiles.find((file) => file.path.endsWith('.js')).text.replace(/<\/script/gi, '<\\/script');
-          const css = readFileSync('src/ui/styles.css', 'utf8');
+          // Manrope (motvin.com's font, from motvin-web src/app/fonts) goes in as a data URL: the panel loads nothing from outside.
+          const manrope = 'data:font/woff2;base64,' + readFileSync('src/ui/fonts/manrope-latin.woff2').toString('base64');
+          const css = readFileSync('src/ui/styles.css', 'utf8').replace('__MANROPE__', manrope);
           const html = readFileSync('src/ui/index.html', 'utf8').replace('/*STYLES*/', () => css).replace('/*SCRIPT*/', () => js);
           writeFileSync('dist/ui.html', html);
         });
