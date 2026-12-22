@@ -20,7 +20,7 @@ export function onMain(listener: Listener): () => void {
 }
 
 /** Sends screens to the canvas and resolves when they are placed (with how many), or rejects with the reason. */
-export function place(message: Extract<ToMain, { type: 'place-screens' | 'place-flow' }>): Promise<number> {
+export function place(message: Extract<ToMain, { type: 'place-screens' | 'place-flow' | 'place-compare' | 'make-board' | 'place-swatches' }>): Promise<number> {
   return new Promise((resolve, reject) => {
     const stop = onMain((reply) => {
       if (reply.type === 'placed') {

@@ -1,14 +1,16 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { DEFAULT_PREFS, PLATFORM_LABEL, type ResizeEdge, type Flow, type Platform, type Prefs, type Screen, type Session, type Step } from '../shared';
+import { DEFAULT_PREFS, PLATFORM_LABEL, type NoteKind, type AnnotationItem, type ResizeEdge, type Flow, type Platform, type Prefs, type Screen, type Session, type Step } from '../shared';
 import { withWatermark } from './watermark';
 import { asset, attachSession, getJson, screenParts, signOut, SignedOutError, SITE, startPairing, thumbnail, type Pairing } from './api';
 import { onMain, place, toMain } from './bridge';
 import { ColorFilter } from './ColorFilter';
+import { Compare } from './Compare';
 import { logoHue, PALETTE_HUES, type PaletteHue } from './colors';
 import { decodeFigmaCopy, MAX_COPY_SCREENS, type FigmaCopy } from '../../../../src/lib/figma/copy-code';
 import { Dropdown } from './Dropdown';
 import { PasteSheet, type PasteStatus } from './PasteSheet';
+import { ColorsSheet } from './ColorsSheet';
 import { Settings } from './Settings';
 import { Tour } from './Tour';
 import { Icon } from './icons';
@@ -20,6 +22,40 @@ import logo from './logo.svg';
  * to sign in, then carries on with what they clicked.
  */
 
+/** Where the pointer last went down, so a theme switch can grow out of the button that was pressed. */
+let pointer = { x: 0, y: 0 };
+document.addEventListener('pointerdown', (event) => (pointer = { x: event.clientX, y: event.clientY }), true);
+/** Set when the person picks a theme (not when saved settings load), so only their own switch animates. */
+let themeChosen = false;
+
+/**
+ * A smooth theme switch: the new colours spread out in a circle from where the person clicked, over the old
+ * ones (a view transition). Without view transitions, or with reduced motion, the colours just fade (styles.css
+ * .theme-fading).
+ */
+function switchTheme(apply: () => void) {
+  const root = document.documentElement;
+  const quiet = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const start = (document as Document & { startViewTransition?: (update: () => void) => { ready: Promise<void> } }).startViewTransition;
+  if (!start || quiet) {
+    root.classList.add('theme-fading');
+    apply();
+    window.setTimeout(() => root.classList.remove('theme-fading'), 620);
+    return;
+  }
+  const { x, y } = pointer;
+  const reach = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  start
+    .call(document, apply)
+    .ready.then(() => {
+      root.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${reach}px at ${x}px ${y}px)`] },
+        { duration: 680, easing: 'cubic-bezier(0.65, 0, 0.35, 1)', pseudoElement: '::view-transition-new(root)' },
+      );
+    })
+    .catch(() => undefined);
+}
+
 export function App() {
   const [loaded, setLoaded] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
@@ -27,12 +63,19 @@ export function App() {
 
   // "auto" leaves the colours to Figma's theme class; light or dark override it (styles.css).
   useEffect(() => {
-    if (prefs.theme === 'auto') delete document.documentElement.dataset.theme;
-    else document.documentElement.dataset.theme = prefs.theme;
+    const apply = () => {
+      if (prefs.theme === 'auto') delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme = prefs.theme;
+    };
+    if (themeChosen) {
+      themeChosen = false;
+      switchTheme(apply);
+    } else apply();
   }, [prefs.theme]);
 
   const changePrefs = (change: Partial<Prefs>) =>
     setPrefs((current) => {
+      if (change.theme && change.theme !== current.theme) themeChosen = true;
       const next = { ...current, ...change };
       toMain({ type: 'save-prefs', prefs: next });
       return next;
@@ -70,6 +113,9 @@ interface Adding {
 }
 
 // ──────────────────────────────────────────────────────────────── sign-in
+
+/** Try Icons opens the Icons plugin's Figma Community page (its own plugin, so people can run it next to this one). */
+const ICONS_PLUGIN = 'https://www.figma.com/community/plugin/1709218576743080298/motvin-icons-illustrations-logos';
 
 /** The Try Icons badge's heart, two-tone like a Pro badge: one half tinted, the other solid. */
 function IconsMark() {
@@ -247,7 +293,148 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
   const [adding, setAdding] = useState<Adding | null>(null);
   const searchBox = useRef<HTMLInputElement>(null);
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
+  // Notes are Figma's own annotations. What is selected on the canvas (from the main code), and the note box above the bottom bar.
+  const [canvasPick, setCanvasPick] = useState<{ count: number; target: string | null; annotations: AnnotationItem[] }>({ count: 0, target: null, annotations: [] });
+  // Moodboard: how many Motvin screens are in the canvas selection, and whether a board is being made.
+  const [boardScreens, setBoardScreens] = useState(0);
+  const [boarding, setBoarding] = useState(false);
+  // Colours: the screen whose main colours are shown (from its card).
+  const [colorsOf, setColorsOf] = useState<Screen | null>(null);
+  const [noteKind, setNoteKind] = useState<NoteKind>('note');
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteText, setNoteText] = useState('');
+  // "add" writes on the selected layer; "saved" lists every note on the page.
+  const [noteTab, setNoteTab] = useState<'add' | 'saved'>('add');
+  const [saved, setSaved] = useState<{ id: string; name: string; annotations: AnnotationItem[] }[] | null>(null);
+  // The note being edited (its place in the selected layer's list), or null when adding a new one.
+  const [annotEdit, setAnnotEdit] = useState<number | null>(null);
+  const annotEditing = useRef(false);
+  // A note picked in the Saved tab: opened for editing once its layer is selected.
+  const pendingEdit = useRef<number | null>(null);
+  const lastTarget = useRef<{ id: string | null; count: number }>({ id: null, count: 0 });
+  const savedOpen = useRef(false);
+  const noteInput = useRef<HTMLTextAreaElement>(null);
+  const noteBox = useRef<HTMLDivElement>(null);
+  const endEdit = () => {
+    if (annotEditing.current) {
+      setNoteText('');
+      setNoteKind('note');
+    }
+    annotEditing.current = false;
+    setAnnotEdit(null);
+  };
+  useEffect(
+    () =>
+      onMain((message) => {
+        if (message.type === 'selection') {
+          setCanvasPick({ count: message.count, target: message.target, annotations: message.annotations });
+          setBoardScreens(message.screens);
+          // Another layer, or its notes changed under the edit: start fresh. Typed text is kept when not editing.
+          const before = lastTarget.current;
+          if (before.id !== message.targetId || before.count !== message.annotations.length) endEdit();
+          lastTarget.current = { id: message.targetId, count: message.annotations.length };
+          const picked = pendingEdit.current;
+          const item = picked !== null && message.count === 1 ? message.annotations[picked] : undefined;
+          if (item && picked !== null) {
+            pendingEdit.current = null;
+            annotEditing.current = true;
+            setAnnotEdit(picked);
+            setNoteText(item.text);
+            setNoteKind(item.kind ?? 'note');
+            requestAnimationFrame(() => noteInput.current?.focus());
+          }
+        } else if (message.type === 'saved') setSaved(message.layers);
+        else if (message.type === 'annotations-changed') {
+          if (savedOpen.current) toMain({ type: 'list-saved' });
+        } else if (message.type === 'note-added') {
+          setNoteText('');
+          noteInput.current?.focus();
+          flash('Added note');
+        } else if (message.type === 'note-updated') {
+          annotEditing.current = true;
+          endEdit();
+          flash('Updated note');
+        } else if (message.type === 'note-deleted') flash('Deleted note');
+        else if (message.type === 'note-failed') flash(message.message, true);
+      }),
+    [],
+  );
+  // While the box is open the saved notes stay current: the Saved button shows how many there are.
+  useEffect(() => {
+    savedOpen.current = noteOpen;
+    if (noteOpen) toMain({ type: 'list-saved' });
+  }, [noteOpen]);
+  const savedCount = saved ? saved.reduce((sum, layer) => sum + layer.annotations.length, 0) : 0;
+  useEffect(() => {
+    if (!noteOpen) return;
+    const outside = (event: MouseEvent) => {
+      if (!noteBox.current?.contains(event.target as Node)) setNoteOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => event.key === 'Escape' && !event.defaultPrevented && setNoteOpen(false);
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [noteOpen]);
+  const noteReady = canvasPick.count === 1 && Boolean(canvasPick.target);
+  const stopAnnotEdit = () => {
+    annotEditing.current = true;
+    endEdit();
+  };
+  const addNote = () => {
+    if (!noteText.trim() || !noteReady) return;
+    toMain(annotEdit !== null ? { type: 'update-annotation', index: annotEdit, text: noteText, kind: noteKind } : { type: 'add-note', text: noteText, kind: noteKind });
+  };
+  /** Colours: the swatches on the canvas, as a small labelled palette. */
+  const addSwatches = async (screen: Screen, colors: string[]) => {
+    try {
+      await place({ type: 'place-swatches', title: `${screen.app.name} · ${screen.name}`, colors, platform: screen.platform, placement: prefs.placement, layout: prefs.layout });
+      setColorsOf(null);
+      flash(`Added ${screen.app.name} colours`);
+    } catch (error) {
+      flash((error as Error).message, true);
+    }
+  };
+  /** Moodboard: the selected Motvin screens copied onto one board beside them. */
+  const makeBoard = async () => {
+    if (boarding) return;
+    if (boardScreens < 2) return flash('Select 2 or more Motvin screens on the canvas', true);
+    setBoarding(true);
+    try {
+      await place({ type: 'make-board', layout: prefs.layout });
+      flash(`Added a moodboard · ${boardScreens} screens`);
+    } catch (error) {
+      flash((error as Error).message, true);
+    } finally {
+      setBoarding(false);
+    }
+  };
+  /** Saved tab: a note opens for editing on its layer (selected and shown on the canvas). */
+  const openSaved = (id: string, index: number) => {
+    pendingEdit.current = index;
+    setNoteTab('add');
+    toMain({ type: 'show-layer', id });
+  };
   const [menu, setMenu] = useState(false);
+  // The account menu closes on a click anywhere outside it (or Escape), like the other menus.
+  const account = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const outside = (event: MouseEvent) => {
+      if (!account.current?.contains(event.target as Node)) setMenu(false);
+    };
+    const escape = (event: KeyboardEvent) => event.key === 'Escape' && setMenu(false);
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [menu]);
+  /** Opens a motvin.com page (or Motvin's Instagram) in the browser and closes the menu. */
+  const openSite = (url: string) => { setMenu(false); toMain({ type: 'open-url', url }); };
   // Scrolled into the results: the header steps aside and the search bar tightens, so screens get the room.
   const [compact, setCompact] = useState(false);
   const lastScroll = useRef(0);
@@ -521,13 +708,57 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
     }
   };
 
+  /** Compare ("Arattai vs Netflix"), opened from a screen card; null while closed. */
+  const [comparing, setComparing] = useState<Screen | null>(null);
+  /** Both apps' screens of the type, downloaded and placed as two rows on one board. */
+  const addCompare = async (title: string, rows: Screen[][]) => {
+    if (adding) return;
+    const all = rows.flat();
+    // Signed out: sign in first; Compare stays open, so Add then places the board (not loose screens).
+    if (!email) return setSignIn({});
+    setAdding({ id: 'pasted', text: '', progress: 0 });
+    try {
+      let done = 0;
+      setToast({ text: `Adding ${title}…` });
+      const placed = await Promise.all(
+        rows.map((screens) =>
+          Promise.all(
+            screens.map(async (screen) => {
+              const parts = await withWatermark(screen, await screenParts(screen.id, screen.image.parts));
+              done += 1;
+              setToast({ text: `Adding ${title}… ${done} of ${all.length}` });
+              return { screen, parts };
+            }),
+          ),
+        ),
+      );
+      await place({ type: 'place-compare', title, rows: placed, placement: prefs.placement, layout: prefs.layout });
+      // Compare stays open, so another pair can be added straight away.
+      flash(`Added ${title}`);
+    } catch (error) {
+      if (error instanceof SignedOutError) setSignIn({});
+      else flash((error as Error).message, true);
+    } finally {
+      setAdding(null);
+    }
+  };
+
   const isPicked = (id: string) => picked.some((item) => item.id === id);
   const MAX_PICKED_FLOWS = 10;
   const togglePicked = (item: Screen | Flow) => {
-    if (isPicked(item.id)) return setPicked(picked.filter((one) => one.id !== item.id));
+    if (isPicked(item.id)) {
+      const left = picked.filter((one) => one.id !== item.id);
+      // The last one unticked: Select several ends, and the bottom bar comes back.
+      return left.length ? setPicked(left) : stopSelecting();
+    }
     const limit = 'steps' in item ? MAX_PICKED_FLOWS : MAX_COPY_SCREENS;
     if (picked.length >= limit) return flash(`Up to ${limit} ${'steps' in item ? 'flows' : 'screens'} at a time`, true);
     setPicked([...picked, item]);
+  };
+  /** The circle shown on a card under the pointer: starts Select several with that card already ticked. */
+  const startPicking = (item: Screen | Flow) => {
+    setSelecting(true);
+    if (!isPicked(item.id)) setPicked([...picked, item]);
   };
   const stopSelecting = () => {
     setSelecting(false);
@@ -675,7 +906,7 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
       <header class="top">
         <Logo />
         <span class="spacer" />
-        <button class="try-icons" onClick={() => toMain({ type: 'open-url', url: `${SITE}/icons` })} title="Motvin Icons, on motvin.com">
+        <button class="try-icons" onClick={() => toMain({ type: 'open-url', url: ICONS_PLUGIN })} title="Motvin — Icons, Illustrations & Logos, on Figma Community">
           <IconsMark />
           Try Icons
         </button>
@@ -685,25 +916,53 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
             <Icon name="moon" size={24} />
           </span>
         </button>
-        <div class="account">
+        <div class="account" ref={account}>
           <button class="icon-button" onClick={() => setMenu(!menu)} aria-label="Menu" aria-expanded={menu}>
-            <Icon name="menu" size={20} />
+            <Icon name="menu" size={22} />
           </button>
           {menu ? (
-            <div class="menu" onMouseLeave={() => setMenu(false)}>
-              {email ? <p class="menu-email">{email}</p> : null}
-              <button class="menu-item" onClick={() => toMain({ type: 'open-url', url: `${SITE}/inspirations` })}>
-                <Icon name="external" size={16} /> Open Motvin
-              </button>
+            // Laid out like motvin.com's profile menu (ProfileMenu.tsx): who you are and one wide button, then a
+            // grey panel of site links, Log out, and the legal links. The links only open motvin.com pages.
+            <div class="menu">
               {email ? (
-                <button class="menu-item" onClick={() => { setMenu(false); signOut(); }}>
-                  <Icon name="logout" size={16} /> Sign out
-                </button>
+                <div class="menu-id">
+                  <div class="menu-idtext">
+                    <p class="menu-name">{email.split('@')[0]}</p>
+                    <p class="menu-email">{email}</p>
+                  </div>
+                  <span class="menu-avatar" aria-hidden="true">{email.charAt(0).toUpperCase()}</span>
+                </div>
+              ) : null}
+              {email ? (
+                <button class="menu-wide" onClick={() => openSite(`${SITE}/inspirations`)}>Open Motvin</button>
               ) : (
-                <button class="menu-item" onClick={() => { setMenu(false); setSignIn({ direct: true }); }}>
-                  <Icon name="logout" size={16} /> Sign in
-                </button>
+                <button class="menu-wide" onClick={() => { setMenu(false); setSignIn({ direct: true }); }}>Sign in</button>
               )}
+              <div class="menu-panel">
+                <button class="menu-item" onClick={() => openSite(`${SITE}/inspirations/new`)}>
+                  <span class="menu-lead"><Icon name="party" size={18} /> Week’s new apps</span>
+                </button>
+                <div class="menu-rule" />
+                <button class="menu-item" onClick={() => openSite(`${SITE}/icons`)}>
+                  Icon library <Icon name="arrow" size={16} />
+                </button>
+                <button class="menu-item" onClick={() => openSite(`${SITE}/updates/`)}>
+                  Release notes <Icon name="arrow" size={16} />
+                </button>
+                {email ? (
+                  <button class="menu-item danger" onClick={() => { setMenu(false); signOut(); }}>Log out</button>
+                ) : null}
+              </div>
+              <div class="menu-foot">
+                <span class="menu-legal">
+                  <button onClick={() => openSite(`${SITE}/privacy`)}>Privacy</button>
+                  <button onClick={() => openSite(`${SITE}/terms`)}>Terms</button>
+                  <button onClick={() => openSite(`${SITE}/copyrights`)}>Copyrights</button>
+                </span>
+                <button class="menu-insta" aria-label="Motvin on Instagram" onClick={() => openSite('https://www.instagram.com/motvintool/')}>
+                  <Icon name="instagram" size={20} />
+                </button>
+              </div>
             </div>
           ) : null}
         </div>
@@ -854,8 +1113,8 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
         {page ? (
           <div class={`grid size-${prefs.size} ${page.platform}${page.flows ? ' flows' : ''}`}>
             {page.flows
-              ? page.items.map((flow) => <FlowCard key={flow.id} flow={flow} adding={adding?.id === flow.id ? adding : null} selecting={selecting} picked={isPicked(flow.id)} onAdd={() => (selecting ? togglePicked(flow) : addFlow(flow))} />)
-              : page.items.map((screen) => <ScreenCard key={screen.id} screen={screen} adding={adding?.id === screen.id ? adding : null} selecting={selecting} picked={isPicked(screen.id)} onAdd={() => (selecting ? togglePicked(screen) : addScreen(screen))} />)}
+              ? page.items.map((flow) => <FlowCard key={flow.id} flow={flow} adding={adding?.id === flow.id ? adding : null} selecting={selecting} picked={isPicked(flow.id)} quietTicks={!picked.length} onAdd={() => (selecting ? togglePicked(flow) : addFlow(flow))} onPick={() => startPicking(flow)} />)
+              : page.items.map((screen) => <ScreenCard key={screen.id} screen={screen} adding={adding?.id === screen.id ? adding : null} selecting={selecting} picked={isPicked(screen.id)} quietTicks={!picked.length} onAdd={() => (selecting ? togglePicked(screen) : addScreen(screen))} onPick={() => startPicking(screen)} onCompare={screen.platform === 'site' ? undefined : () => setComparing(screen)} onColors={() => setColorsOf(screen)} onOpen={() => toMain({ type: 'open-url', url: screen.page_url })} />)}
           </div>
         ) : null}
         {loading && page ? <p class="center muted small">Loading more…</p> : null}
@@ -878,7 +1137,7 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
           </span>
           <span class="spacer" />
           {picked.length ? (
-            <button class="link-button" onClick={() => setPicked([])}>
+            <button class="link-button" onClick={stopSelecting}>
               Clear
             </button>
           ) : null}
@@ -898,11 +1157,113 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
             </span>
           </button>
           <div class="quick" role="group" aria-label="Quick actions">
-            <button class="quick-button" data-tip="Select several" aria-label="Select several, then add them together" onClick={() => setSelecting(true)} disabled={!page?.items.length}>
-              <Icon name="select" size={20} />
-            </button>
             <button class="quick-button" data-tip="Shuffle" aria-label="Shuffle: a random mix of these results" onClick={shuffleResults} disabled={!page?.items.length}>
               <Icon name="shuffle" size={20} />
+            </button>
+            {/* Notes: Figma's own annotations. Write one on the selected layer, or see every note on the page (Saved). */}
+            <span class="note-wrap" ref={noteBox}>
+              <button class={noteOpen ? 'quick-button on' : 'quick-button'} data-tip={noteOpen ? undefined : 'Notes'} aria-label="Notes on the selected layer" aria-expanded={noteOpen} onClick={() => setNoteOpen(!noteOpen)}>
+                <Icon name="note" size={20} />
+              </button>
+              {noteOpen ? (
+                <div class="note-pop" role="dialog" aria-label="Notes">
+                  {noteTab === 'add' ? (
+                    <>
+                      <textarea
+                        class="note-text"
+                        rows={5}
+                        placeholder="Write a note…"
+                        value={noteText}
+                        ref={noteInput}
+                        autoFocus
+                        onInput={(event) => setNoteText((event.target as HTMLTextAreaElement).value)}
+                        onKeyDown={(event) => {
+                          // Enter adds, Shift+Enter starts a new line (like Figma's comments).
+                          if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+                            event.preventDefault();
+                            addNote();
+                          }
+                        }}
+                      />
+                      <div class="note-actions">
+                        {/* Left: every note on the page (or Cancel while editing one). */}
+                        {annotEdit !== null ? (
+                          <button class="note-side" onClick={stopAnnotEdit}>
+                            Cancel
+                          </button>
+                        ) : (
+                          <button class="note-side" onClick={() => setNoteTab('saved')} aria-label={`Saved notes: ${savedCount}`}>
+                            Saved
+                            {savedCount ? <span key={savedCount} class="note-badge">{savedCount > 99 ? '99+' : savedCount}</span> : null}
+                          </button>
+                        )}
+                        <button class="primary note-add" disabled={!noteText.trim() || !noteReady} onClick={addNote}>
+                          {/* With nothing to add to, the button says what to do instead. */}
+                          {annotEdit !== null || !noteReady ? null : <Icon name="plus" size={14} />}
+                          {!noteReady
+                            ? canvasPick.count > 1
+                              ? 'Select just one layer'
+                              : canvasPick.count === 1
+                                ? 'Pick another layer'
+                                : 'Select a layer first'
+                            : annotEdit !== null
+                              ? 'Update note'
+                              : 'Add note'}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {saved === null ? (
+                        <p class="saved-empty">Loading…</p>
+                      ) : saved.length ? (
+                    // Every note on the page, by layer: the name shows the layer, a note opens it to edit.
+                    <div class="saved-list">
+                      {saved.map((layer) => (
+                        <section key={layer.id} class="saved-layer">
+                          <button class="saved-name" title="Show on the canvas" onClick={() => toMain({ type: 'show-layer', id: layer.id })}>
+                            {layer.name}
+                          </button>
+                          <ul class="annot-list">
+                            {layer.annotations.map((item, index) => (
+                              <li key={index} class="annot-row">
+                                <button class="annot-pick" title="Edit" onClick={() => openSaved(layer.id, index)}>
+                                  <span class={`annot-dot ${item.color ?? 'none'}`}>{index + 1}</span>
+                                  <span class="annot-text">{item.text}</span>
+                                </button>
+                                <button class="annot-remove" aria-label="Delete this note" title="Delete" onClick={() => toMain({ type: 'delete-annotation', index, id: layer.id })}>
+                                  <Icon name="remove" size={14} />
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </section>
+                      ))}
+                    </div>
+                      ) : (
+                        <p class="saved-empty">No notes on this page yet</p>
+                      )}
+                      <div class="note-actions">
+                        <button class="note-side wide" onClick={() => setNoteTab('add')}>
+                          <Icon name="back" size={16} />
+                          Back to writing
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : null}
+            </span>
+            {/* Moodboard: lights up once 2 or more Motvin screens are selected on the canvas. */}
+            <button
+              class={boardScreens >= 2 ? 'quick-button ready' : 'quick-button'}
+              data-tip="Moodboard"
+              aria-label="Make a moodboard from the selected screens"
+              aria-busy={boarding}
+              onClick={makeBoard}
+            >
+              <Icon name="moodboard" size={20} />
+              {boardScreens >= 2 ? <span class="quick-count">{boardScreens}</span> : null}
             </button>
           </div>
           <span class="spacer" />
@@ -934,6 +1295,10 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
         </footer>
       )}
 
+      {comparing && meta ? (
+        <Compare start={comparing} platform={comparing.platform} types={meta.screen_types} apps={apps} busy={Boolean(adding)} onClose={() => setComparing(null)} onAdd={addCompare} />
+      ) : null}
+      {colorsOf ? <ColorsSheet screen={colorsOf} onAdd={(colors) => addSwatches(colorsOf, colors)} onCopied={(hex) => flash(`Copied ${hex}`)} onClose={() => setColorsOf(null)} /> : null}
       {pasteOpen ? (
         <PasteSheet
           status={pasteStatus}
@@ -965,7 +1330,7 @@ function Library({ email, prefs, changePrefs }: { email: string | null; prefs: P
         />
       ) : null}
       {touring && page && !signIn && !pasteOpen ? <Tour onDone={endTour} /> : null}
-      {toast ? <Toast text={toast.text} error={toast.error} /> : null}
+      {toast ? <Toast text={toast.text} error={toast.error} onClose={() => setToast(null)} /> : null}
       <ResizeEdges />
     </div>
   );
@@ -1057,19 +1422,86 @@ function Progress({ adding }: { adding: Adding }) {
 }
 
 /** The tick in the corner of a card while selecting. */
-function Tick({ on }: { on: boolean }) {
-  return <span class={on ? 'tick on' : 'tick'} aria-hidden="true">{on ? <Icon name="check" size={13} /> : null}</span>;
+/** quiet: nothing is ticked yet, so the empty circles stay hidden until the pointer is on a card. */
+function Tick({ on, quiet = false }: { on: boolean; quiet?: boolean }) {
+  return <span class={on ? 'tick on' : quiet ? 'tick quiet' : 'tick'} aria-hidden="true">{on ? <Icon name="check" size={13} /> : null}</span>;
+}
+
+/**
+ * The same circle, outside Select several: shown only while the pointer is on the card; a click on it starts
+ * selecting with this card ticked (a span, as a button cannot sit inside the card's button).
+ */
+function HoverTick({ onPick, name }: { onPick: () => void; name: string }) {
+  return (
+    <span
+      class="tick hover-tick"
+      role="button"
+      tabIndex={0}
+      title="Select"
+      aria-label={`Select ${name}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onPick();
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        onPick();
+      }}
+    />
+  );
+}
+
+/** One round glass button in a card's hover actions. */
+function CardAction({ icon, label, tip, onClick }: { icon: string; label: string; tip: string; onClick: () => void }) {
+  return (
+    <span
+      class="card-compare"
+      role="button"
+      tabIndex={0}
+      data-tip={tip}
+      aria-label={label}
+      // The last column has no room on its right: its tip shows on the left instead.
+      onMouseEnter={(event) => {
+        const button = event.currentTarget as HTMLElement;
+        button.classList.toggle('tip-left', button.getBoundingClientRect().right + 130 > window.innerWidth);
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick();
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClick();
+      }}
+    >
+      <Icon name={icon as never} size={16} />
+    </span>
+  );
 }
 
 const cardClass = (adding: Adding | null, selecting: boolean, picked: boolean) => `card${adding ? ' adding' : ''}${selecting ? ' selecting' : ''}${picked ? ' picked' : ''}`;
 
-function ScreenCard({ screen, adding, selecting, picked, onAdd }: { screen: Screen; adding: Adding | null; selecting: boolean; picked: boolean; onAdd: () => void }) {
+function ScreenCard({ screen, adding, selecting, picked, quietTicks, onAdd, onCompare, onPick, onColors, onOpen }: { screen: Screen; adding: Adding | null; selecting: boolean; picked: boolean; quietTicks: boolean; onAdd: () => void; onCompare?: () => void; onPick: () => void; onColors: () => void; onOpen: () => void }) {
   return (
     <button class={cardClass(adding, selecting, picked)} onClick={onAdd} disabled={Boolean(adding)} aria-pressed={selecting ? picked : undefined} aria-label={selecting ? `Select ${screen.app.name} — ${screen.name}` : `Add ${screen.app.name} — ${screen.name} to the canvas`}>
       <Thumb id={screen.id} alt={screen.name}>
         <span class="overlay" />
-        {selecting ? <Tick on={picked} /> : adding ? <Progress adding={adding} /> : <span class="add"><Icon name="plus" size={14} /> Add</span>}
+        {selecting ? <Tick on={picked} quiet={quietTicks} /> : adding ? <Progress adding={adding} /> : <span class="add"><Icon name="plus" size={14} /> Add</span>}
+        {!selecting && !adding ? <HoverTick onPick={onPick} name={`${screen.app.name} — ${screen.name}`} /> : null}
       </Thumb>
+      {/* Outside the image (which clips), so each button's tip can show to its right. */}
+      {/* Hover actions, top right: Compare, Colours, Open on Motvin. Spans, as a button cannot sit inside the card's button. */}
+        {!selecting && !adding ? (
+          <span class="card-actions">
+            {onCompare ? <CardAction icon="compare" label={`Compare ${screen.app.name} with another app`} tip="Compare" onClick={onCompare} /> : null}
+            <CardAction icon="palette" label={`Colours of ${screen.app.name} — ${screen.name}`} tip="Colours" onClick={onColors} />
+            <CardAction icon="globe" label={`Open ${screen.app.name} — ${screen.name} on Motvin`} tip="Open on Motvin" onClick={onOpen} />
+          </span>
+        ) : null}
       <span class="caption">
         <AppName app={screen.app} />
         <span class="muted">{words(screen.screen_type)}</span>
@@ -1078,13 +1510,14 @@ function ScreenCard({ screen, adding, selecting, picked, onAdd }: { screen: Scre
   );
 }
 
-function FlowCard({ flow, adding, selecting, picked, onAdd }: { flow: Flow; adding: Adding | null; selecting: boolean; picked: boolean; onAdd: () => void }) {
+function FlowCard({ flow, adding, selecting, picked, quietTicks, onAdd, onPick }: { flow: Flow; adding: Adding | null; selecting: boolean; picked: boolean; quietTicks: boolean; onAdd: () => void; onPick: () => void }) {
   return (
     <button class={cardClass(adding, selecting, picked)} onClick={onAdd} disabled={Boolean(adding)} aria-pressed={selecting ? picked : undefined} aria-label={selecting ? `Select ${flow.app.name} — ${flow.name}` : `Add every step of ${flow.app.name} — ${flow.name}`}>
       <Thumb id={flow.cover_id} alt={flow.name}>
         <span class="overlay" />
         <span class="badge">{flow.steps === 1 ? '1 step' : `${flow.steps} steps`}</span>
-        {selecting ? <Tick on={picked} /> : adding ? <Progress adding={adding} /> : <span class="add"><Icon name="plus" size={14} /> Add flow</span>}
+        {selecting ? <Tick on={picked} quiet={quietTicks} /> : adding ? <Progress adding={adding} /> : <span class="add"><Icon name="plus" size={14} /> Add flow</span>}
+        {!selecting && !adding ? <HoverTick onPick={onPick} name={`${flow.app.name} — ${flow.name}`} /> : null}
       </Thumb>
       <span class="caption">
         <AppName app={flow.app} />
@@ -1173,8 +1606,8 @@ function ResizeEdges() {
   );
 }
 
-/** The note at the bottom of the panel; "Added…" gets a green tick before it. */
-function Toast({ text, error }: { text: string; error?: boolean }) {
+/** The note at the bottom of the panel; "Added…" gets a green tick before it, and × closes it early. */
+function Toast({ text, error, onClose }: { text: string; error?: boolean; onClose: () => void }) {
   const done = !error && text.startsWith('Added');
   return (
     <div class={error ? 'toast is-error' : 'toast'} role={error ? 'alert' : 'status'}>
@@ -1183,7 +1616,10 @@ function Toast({ text, error }: { text: string; error?: boolean }) {
           <Icon name="check" size={13} />
         </span>
       ) : null}
-      <span>{text}</span>
+      <span class="toast-text">{text}</span>
+      <button class="toast-close" aria-label="Close" title="Close" onClick={onClose}>
+        <Icon name="close" size={14} />
+      </button>
     </div>
   );
 }

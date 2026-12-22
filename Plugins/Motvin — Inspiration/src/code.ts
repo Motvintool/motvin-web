@@ -1,4 +1,4 @@
-import { PART_HEIGHT, barPixels, DEFAULT_PREFS, PANEL, PLATFORM_LABEL, type ResizeEdge, type Flow, type Placement, type Platform, type PlacedScreen, type Step, type ToMain, type ToUi } from './shared';
+import { PART_HEIGHT, barPixels, NOTE_KINDS, type NoteKind, type AnnotationItem, DEFAULT_PREFS, PANEL, PLATFORM_LABEL, type ResizeEdge, type Flow, type Placement, type Platform, type PlacedScreen, type Step, type ToMain, type ToUi } from './shared';
 
 /**
  * The plugin's main code: runs in Figma's sandbox, where it can touch the
@@ -63,6 +63,22 @@ figma.ui.onmessage = async (message: ToMain) => {
         session: (await figma.clientStorage.getAsync(SESSION_KEY)) ?? null,
         prefs: { ...DEFAULT_PREFS, ...((await figma.clientStorage.getAsync(PREFS_KEY)) ?? {}) },
       });
+      postSelection();
+      return;
+    case 'add-note':
+      await addNote(message.text, message.kind);
+      return;
+    case 'update-annotation':
+      await changeAnnotation(message.index, message.text, message.kind, message.id);
+      return;
+    case 'delete-annotation':
+      await changeAnnotation(message.index, null, 'note', message.id);
+      return;
+    case 'list-saved':
+      await postSaved();
+      return;
+    case 'show-layer':
+      await showLayer(message.id);
       return;
     case 'save-prefs':
       await figma.clientStorage.setAsync(PREFS_KEY, message.prefs);
@@ -71,6 +87,9 @@ figma.ui.onmessage = async (message: ToMain) => {
       if (message.session) await figma.clientStorage.setAsync(SESSION_KEY, message.session);
       else await figma.clientStorage.deleteAsync(SESSION_KEY);
       return;
+    case 'show-selection':
+      if (figma.currentPage.selection.length) figma.viewport.scrollAndZoomIntoView(figma.currentPage.selection);
+      return;
     case 'open-url':
       figma.openExternal(message.url);
       return;
@@ -78,11 +97,33 @@ figma.ui.onmessage = async (message: ToMain) => {
       figma.notify(message.message, { error: message.error });
       return;
     case 'place-screens':
-      await placing(() => message.screens.map((placed) => (message.captions ? screenBoard(placed) : screenFrame(placed))), message.placement, message.layout === 'free' ? 'free' : (message.screens[0]?.screen.platform ?? 'ios'));
+      await placing(() => {
+        return message.screens.map((placed) => (message.captions ? screenBoard(placed) : screenFrame(placed)));
+      }, message.placement, message.layout === 'free' ? 'free' : (message.screens[0]?.screen.platform ?? 'ios'));
       return;
     case 'place-flow':
-      await placing(() => [flowBoard(message.flow, message.steps, message.captions)], message.placement, message.layout === 'free' ? 'free' : `${message.flow.platform}-flows`);
+      await placing(() => {
+        return [flowBoard(message.flow, message.steps, message.captions)];
+      }, message.placement, message.layout === 'free' ? 'free' : `${message.flow.platform}-flows`);
       return;
+    case 'place-compare':
+      await placing(() => {
+        return [compareBoard(message.title, message.rows)];
+      }, message.placement, message.layout === 'free' ? 'free' : (message.rows[0]?.[0]?.screen.platform ?? 'ios'));
+      return;
+    case 'place-swatches':
+      await placing(() => [swatchBoard(message.title, message.colors)], message.placement, message.layout === 'free' ? 'free' : message.platform);
+      return;
+    case 'make-board': {
+      const screens = selectedScreens();
+      if (screens.length < 2) {
+        post({ type: 'place-failed', message: 'Select 2 or more Motvin screens on the canvas.' });
+        return;
+      }
+      const platform = platformOf(screens[0]);
+      await placing(() => [moodBoard(screens)], 'selection', message.layout === 'free' ? 'free' : platform);
+      return;
+    }
     case 'resize-start': {
       const { canvasSpace } = figma.ui.getPosition();
       dragFrom = { ...size, x: canvasSpace.x, y: canvasSpace.y };
@@ -101,6 +142,152 @@ figma.ui.onmessage = async (message: ToMain) => {
       return;
   }
 };
+
+// ───────────────────────────────────────────────────────────────── notes
+
+/**
+ * Notes are Figma's own annotations on the selected layer (the pill with a line, edited in Figma like any other).
+ * A note type is an annotation category in the file (Note is yellow). The Saved tab lists every annotation on the
+ * page. Everything stays in the file: nothing is sent to Motvin.
+ */
+const CATEGORY_COLOR: Record<NoteKind, AnnotationCategoryColor> = { note: 'yellow', good: 'green', issue: 'red', question: 'blue' };
+const kindLabel = (kind: NoteKind) => NOTE_KINDS.find((k) => k.kind === kind)!.label;
+
+/** What an annotation goes on: the selected layer itself, like Figma's own tool (or the nearest one that can have one). */
+function annotationTarget(node: BaseNode): (SceneNode & AnnotationsMixin) | null {
+  let at: BaseNode | null = node;
+  while (at && at.type !== 'PAGE' && at.type !== 'DOCUMENT') {
+    if ('annotations' in at) return at as SceneNode & AnnotationsMixin;
+    at = at.parent;
+  }
+  return null;
+}
+
+async function postSelection() {
+  const selection = figma.currentPage.selection;
+  const target = selection.length === 1 ? annotationTarget(selection[0]) : null;
+  post({ type: 'selection', count: selection.length, target: target ? target.name : null, targetId: target ? target.id : null, annotations: target ? await annotationItems(target) : [], screens: selectedScreens().length });
+}
+figma.on('selectionchange', () => void postSelection());
+// Annotations edited in Figma itself (or undone) show in the box straight away: watch the open page for changes.
+let watching: PageNode | null = null;
+let changeTimer: ReturnType<typeof setTimeout> | undefined;
+const onPageChange = (event: NodeChangeEvent) => {
+  if (!event.nodeChanges.some((c) => c.type === 'DELETE' || (c.type === 'PROPERTY_CHANGE' && c.properties.includes('annotations' as NodeChangeProperty)))) return;
+  clearTimeout(changeTimer);
+  changeTimer = setTimeout(() => {
+    void postSelection();
+    post({ type: 'annotations-changed' });
+  }, 120);
+};
+function watchPage() {
+  watching?.off('nodechange', onPageChange);
+  watching = figma.currentPage;
+  watching.on('nodechange', onPageChange);
+}
+watchPage();
+figma.on('currentpagechange', () => {
+  watchPage();
+  void postSelection();
+  post({ type: 'annotations-changed' });
+});
+
+/** Annotations for the box: words, our note type (by category name) and the category colour. */
+async function annotationItems(target: AnnotationsMixin, categories?: AnnotationCategory[]): Promise<AnnotationItem[]> {
+  if (!target.annotations.length) return [];
+  const all = categories ?? (await figma.annotations.getAnnotationCategoriesAsync());
+  return target.annotations.map((a) => {
+    const category = a.categoryId ? all.find((c) => c.id === a.categoryId) : undefined;
+    const kind = category ? (NOTE_KINDS.find((k) => k.label.toLowerCase() === category.label.toLowerCase())?.kind ?? null) : null;
+    const text = (a.label ?? a.labelMarkdown ?? '').trim() || (a.properties?.length ? `${a.properties.length} properties` : 'Empty');
+    return { text, kind, color: category?.color ?? null };
+  });
+}
+
+/** Every annotated layer on the open page, for the Saved tab (first 200). */
+async function postSaved() {
+  const categories = await figma.annotations.getAnnotationCategoriesAsync();
+  const nodes = figma.currentPage.findAll((node) => 'annotations' in node && (node as SceneNode & AnnotationsMixin).annotations.length > 0).slice(0, 200) as (SceneNode & AnnotationsMixin)[];
+  const layers = await Promise.all(nodes.map(async (node) => ({ id: node.id, name: node.name, annotations: await annotationItems(node, categories) })));
+  post({ type: 'saved', layers });
+}
+
+/** The file's annotation category for a note type, made once (yellow "Note", …) and then reused. */
+async function categoryFor(kind: NoteKind): Promise<string> {
+  const name = kindLabel(kind);
+  const found = (await figma.annotations.getAnnotationCategoriesAsync()).find((c) => c.label.toLowerCase() === name.toLowerCase());
+  if (found) return found.id;
+  return (await figma.annotations.addAnnotationCategoryAsync({ label: name, color: CATEGORY_COLOR[kind] })).id;
+}
+
+/** An annotation as Figma will take it back: a label or a markdown label, never both. */
+function cleanAnnotation(a: Annotation): Annotation {
+  const out: { label?: string; labelMarkdown?: string; properties?: ReadonlyArray<AnnotationProperty>; categoryId?: string } = {};
+  if (a.labelMarkdown) out.labelMarkdown = a.labelMarkdown;
+  else if (a.label) out.label = a.label;
+  if (a.properties?.length) out.properties = a.properties;
+  if (a.categoryId) out.categoryId = a.categoryId;
+  return out;
+}
+
+async function addNote(text: string, kind: NoteKind) {
+  try {
+    const selection = figma.currentPage.selection;
+    if (selection.length !== 1) throw new Error('Select one layer on the canvas first.');
+    const target = annotationTarget(selection[0]);
+    if (!target) throw new Error('This layer can not have an annotation.');
+    const categoryId = await categoryFor(kind);
+    target.annotations = [...target.annotations.map(cleanAnnotation), { label: text.trim(), categoryId }];
+    post({ type: 'note-added' });
+    void postSelection();
+  } catch (error) {
+    post({ type: 'note-failed', message: (error as Error).message || 'Could not add the note.' });
+  }
+}
+
+/** The layer a change is for: the one named (Saved tab), or the selected one. */
+async function layerFor(id?: string): Promise<(SceneNode & AnnotationsMixin) | null> {
+  if (id) {
+    const node = await figma.getNodeByIdAsync(id);
+    return node && 'annotations' in node ? (node as SceneNode & AnnotationsMixin) : null;
+  }
+  const selection = figma.currentPage.selection;
+  return selection.length === 1 ? annotationTarget(selection[0]) : null;
+}
+
+/** Changes (new words and type) or removes (text null) one annotation; the others stay as they are. */
+async function changeAnnotation(index: number, text: string | null, kind: NoteKind, id?: string) {
+  try {
+    const target = await layerFor(id);
+    if (!target || !target.annotations[index]) throw new Error('That note is not there any more.');
+    const list = target.annotations.map(cleanAnnotation);
+    if (text === null) list.splice(index, 1);
+    else {
+      const { properties } = list[index];
+      list[index] = { label: text.trim(), categoryId: await categoryFor(kind), ...(properties?.length ? { properties } : {}) };
+    }
+    target.annotations = list;
+    post({ type: text === null ? 'note-deleted' : 'note-updated' });
+    void postSelection();
+  } catch (error) {
+    post({ type: 'note-failed', message: (error as Error).message || 'Could not change the note.' });
+  }
+}
+
+/** Saved tab: selects the layer a note is on and brings it into view. */
+async function showLayer(id: string) {
+  const node = await figma.getNodeByIdAsync(id);
+  if (!node || !('annotations' in node)) return post({ type: 'note-failed', message: 'That layer is not there any more.' });
+  const layer = node as SceneNode;
+  // A layer on another page: go there first.
+  let page: BaseNode | null = layer.parent;
+  while (page && page.type !== 'PAGE') page = page.parent;
+  if (page && page !== figma.currentPage) await figma.setCurrentPageAsync(page as PageNode);
+  figma.currentPage.selection = [layer];
+  figma.viewport.scrollAndZoomIntoView([layer]);
+  // Already selected: no selection change comes, so say it anyway (the box opens the note picked).
+  await postSelection();
+}
 
 /** Builds nodes, puts them in view and selects them; any failure is reported instead of half-placed. */
 /**
@@ -365,6 +552,178 @@ function flowBoard(flow: Flow, steps: { step: Step; parts: Uint8Array[] }[], cap
     row.appendChild(card);
   });
   board.appendChild(row);
+  return board;
+}
+
+/**
+ * Compare, as on motvin.com: "Arattai vs Netflix · Login" on one board, then a row for each app, its name and its
+ * screens of that type side by side, so the two apps read one above the other.
+ */
+function compareBoard(title: string, rows: PlacedScreen[][]): FrameNode {
+  const first = rows[0]?.[0]?.screen;
+  const scale = first ? textScale(first.image.frame.width) : 1;
+  const board = stack('VERTICAL', 48 * scale);
+  board.name = `Compare · ${title}${first ? ` · ${PLATFORM_LABEL[first.platform]}` : ''}`;
+  board.fills = [{ type: 'SOLID', color: BOARD }];
+  board.cornerRadius = 24 * scale;
+  board.paddingTop = 48 * scale;
+  board.paddingBottom = board.paddingLeft = board.paddingRight = 32 * scale;
+
+  const header = stack('VERTICAL', 8 * scale);
+  header.name = 'Title';
+  header.appendChild(label(title, 28 * scale, 'Semi Bold', INK));
+  if (first) header.appendChild(label(`${PLATFORM_LABEL[first.platform]} · Compare`, 17 * scale, 'Medium', DETAIL));
+  board.appendChild(header);
+
+  // One screen per app (the two shown in Compare): the apps side by side; several each: a row per app, one above the other.
+  const across = rows.every((screens) => screens.length <= 1);
+  const apps = across ? stack('HORIZONTAL', 48 * scale) : board;
+  if (across) {
+    apps.name = 'Apps';
+    apps.counterAxisAlignItems = 'MIN';
+  }
+  rows.forEach((screens) => {
+    if (!screens.length) return;
+    const app = screens[0].screen.app;
+    const block = stack('VERTICAL', 20 * scale);
+    block.name = app.name;
+    const name = label(app.name, 22 * scale, 'Semi Bold', INK);
+    name.hyperlink = { type: 'URL', value: screens[0].screen.page_url };
+    block.appendChild(name);
+    const row = stack('HORIZONTAL', 40 * scale);
+    row.name = 'Screens';
+    row.counterAxisAlignItems = 'MIN';
+    screens.forEach((placed) => {
+      const card = stack('VERTICAL', 10 * scale);
+      card.name = frameName(placed);
+      card.appendChild(screenFrame(placed));
+      card.appendChild(label(placed.screen.name, 14 * scale, 'Regular', MUTED));
+      row.appendChild(card);
+    });
+    block.appendChild(row);
+    apps.appendChild(block);
+  });
+  if (across) board.appendChild(apps);
+  return board;
+}
+
+// ─────────────────────────────────────────────────────────────── colours
+
+const rgbOf = (hex: string): RGB => ({ r: parseInt(hex.slice(1, 3), 16) / 255, g: parseInt(hex.slice(3, 5), 16) / 255, b: parseInt(hex.slice(5, 7), 16) / 255 });
+
+/** A screen's main colours: a title, then a row of squares, each with its hex code under it. */
+function swatchBoard(title: string, colors: string[]): FrameNode {
+  const board = stack('VERTICAL', 20);
+  board.name = `Colours · ${title}`;
+  board.fills = [{ type: 'SOLID', color: BOARD }];
+  board.cornerRadius = 20;
+  board.paddingTop = board.paddingBottom = board.paddingLeft = board.paddingRight = 24;
+  board.appendChild(label(title, 18, 'Semi Bold', INK));
+  const row = stack('HORIZONTAL', 16);
+  row.name = 'Swatches';
+  for (const hex of colors) {
+    const swatch = stack('VERTICAL', 8);
+    swatch.name = hex;
+    const chip = figma.createRectangle();
+    chip.name = hex;
+    chip.resize(88, 88);
+    chip.cornerRadius = 14;
+    chip.fills = [{ type: 'SOLID', color: rgbOf(hex) }];
+    chip.strokes = [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 }, opacity: 0.08 }];
+    chip.strokeAlign = 'INSIDE';
+    swatch.appendChild(chip);
+    swatch.appendChild(label(hex, 13, 'Medium', DETAIL));
+    row.appendChild(swatch);
+  }
+  board.appendChild(row);
+  return board;
+}
+
+// ────────────────────────────────────────────────────────────── moodboard
+
+/** A screen the plugin added: a frame it marked with the Motvin screen it shows. */
+const isScreen = (node: BaseNode): node is FrameNode => node.type === 'FRAME' && node.getPluginData('motvin').includes('"id"');
+
+/** The Motvin screens in the selection, in canvas order: selected ones, ones inside selected boards, or the screen a selected layer sits in (24 at most). */
+function selectedScreens(): FrameNode[] {
+  const found: FrameNode[] = [];
+  const seen = new Set<string>();
+  const keep = (frame: FrameNode) => {
+    if (!seen.has(frame.id) && found.length < 24) {
+      seen.add(frame.id);
+      found.push(frame);
+    }
+  };
+  for (const node of figma.currentPage.selection) {
+    let up: BaseNode | null = node;
+    while (up && up.type !== 'PAGE' && !isScreen(up)) up = up.parent;
+    if (up && isScreen(up)) keep(up);
+    else if ('findAll' in node) (node as ChildrenMixin).findAll(isScreen).forEach((frame) => keep(frame as FrameNode));
+  }
+  // Left to right, top to bottom, as they sit on the canvas.
+  const at = (frame: FrameNode) => frame.absoluteBoundingBox ?? { x: 0, y: 0 };
+  return found.sort((a, b) => Math.round(at(a).y / 200) - Math.round(at(b).y / 200) || at(a).x - at(b).x);
+}
+
+function platformOf(frame: FrameNode): Platform {
+  try {
+    return (JSON.parse(frame.getPluginData('motvin')) as { platform?: Platform }).platform ?? 'ios';
+  } catch {
+    return 'ios';
+  }
+}
+
+/**
+ * A moodboard: copies of the selected screens on one titled board, in a grid (4 phones or 2 wide screens a row), each
+ * with its app and screen type under it. The originals stay where they are.
+ */
+function moodBoard(screens: FrameNode[]): FrameNode {
+  const widest = Math.max(...screens.map((frame) => frame.width));
+  const scale = textScale(Math.min(...screens.map((frame) => frame.width)));
+  const gap = 40 * scale;
+  const apps = new Set(screens.map((frame) => frame.name.split(' · ')[0]));
+
+  const board = stack('VERTICAL', 40 * scale);
+  board.name = `Moodboard · ${screens.length} screens`;
+  board.fills = [{ type: 'SOLID', color: BOARD }];
+  board.cornerRadius = 24 * scale;
+  board.paddingTop = 48 * scale;
+  board.paddingBottom = board.paddingLeft = board.paddingRight = 32 * scale;
+
+  const header = stack('VERTICAL', 8 * scale);
+  header.name = 'Title';
+  header.appendChild(label('Moodboard', 28 * scale, 'Semi Bold', INK));
+  header.appendChild(label(`${screens.length} screens · ${apps.size} ${apps.size === 1 ? 'app' : 'apps'}`, 17 * scale, 'Medium', DETAIL));
+  board.appendChild(header);
+
+  const columns = Math.min(screens.length, widest > 800 ? 2 : 4);
+  const grid = stack('HORIZONTAL', gap);
+  grid.name = 'Screens';
+  grid.layoutWrap = 'WRAP';
+  grid.counterAxisSpacing = 48 * scale;
+  grid.counterAxisAlignItems = 'MIN';
+  grid.primaryAxisSizingMode = 'FIXED';
+  grid.resize(columns * widest + (columns - 1) * gap, 100);
+  // resize() fixes both sides: let the height follow the rows again.
+  grid.primaryAxisSizingMode = 'FIXED';
+  grid.counterAxisSizingMode = 'AUTO';
+  board.appendChild(grid);
+
+  for (const screen of screens) {
+    const [app, type] = screen.name.split(' · ');
+    const card = stack('VERTICAL', 10 * scale);
+    card.name = screen.name;
+    card.resize(widest, card.height);
+    card.counterAxisSizingMode = 'FIXED';
+    card.primaryAxisSizingMode = 'AUTO';
+    card.appendChild(screen.clone());
+    const caption = stack('VERTICAL', 2 * scale);
+    caption.name = 'Caption';
+    caption.appendChild(label(app ?? screen.name, 15 * scale, 'Semi Bold', INK));
+    if (type) caption.appendChild(label(type, 14 * scale, 'Regular', MUTED));
+    card.appendChild(caption);
+    grid.appendChild(card);
+  }
   return board;
 }
 

@@ -82,13 +82,9 @@ export function Settings({ prefs, changePrefs, email, canReset, onReset, onOpenS
               <span>{email ? 'Sign out' : 'Sign in'}</span>
             </button>
           </div>
-          {email ? (
-            <p class="settings-account">
-              <span class="avatar" aria-hidden="true">{email.charAt(0).toUpperCase()}</span>
-              <span>{email}</span>
-            </p>
-          ) : null}
 
+          {/* The settings sit in a grey panel that fades in from clear, as in the account menu. */}
+          <div class="settings-panel">
           <label class="setting">
             <span class="setting-text">
               <strong>Captions</strong>
@@ -179,6 +175,7 @@ export function Settings({ prefs, changePrefs, email, canReset, onReset, onOpenS
             <Icon name="reset" size={15} />
             Reset plugin
           </button>
+          </div>
         </div>
       ) : null}
     </div>
