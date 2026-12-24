@@ -1,0 +1,241 @@
+'use client';
+
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useAuth } from '@/components/shared/AuthProvider';
+import { countFiles, createProject, deleteProject, listProjects, onFilesChange, renameProject, type StudioProject } from '@/lib/studio/files';
+import { ConfirmDialog, I, Popover, type ConfirmRequest } from './common';
+
+/**
+ * The Studio's frame: the left sidebar (account, places, projects, storage)
+ * around a page. `active` marks the current place: 'files', 'templates',
+ * 'trash', 'settings' or a project id.
+ */
+
+type Props = {
+  owner: string;
+  active: string;
+  children: ReactNode;
+};
+
+export function StudioShell({ owner, active, children }: Props) {
+  const { user, signOut } = useAuth();
+  const router = useRouter();
+  const [projects, setProjects] = useState<StudioProject[]>([]);
+  const [counts, setCounts] = useState<{ all: number; trash: number; byProject: Record<string, number> }>({ all: 0, trash: 0, byProject: {} });
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  // Phones: the sidebar slides in from the left, like Framer's.
+  const [drawer, setDrawer] = useState(false);
+
+  const load = useCallback(async () => {
+    const [p, c] = await Promise.all([listProjects(owner), countFiles(owner)]);
+    setProjects(p);
+    setCounts(c);
+  }, [owner]);
+
+  useEffect(() => {
+    let live = true;
+    const run = () => void load().catch(() => live && setProjects([]));
+    run();
+    const off = onFilesChange(run);
+    return () => {
+      live = false;
+      off();
+    };
+  }, [load]);
+
+  const name = user?.displayName || user?.email?.split('@')[0] || 'You';
+  const initial = name.charAt(0).toUpperCase();
+
+  const nav = [
+    { id: 'files', label: 'My files', href: '/studio', icon: I.files, count: counts.all },
+    { id: 'templates', label: 'Templates', href: '/studio?view=templates', icon: I.template },
+    { id: 'trash', label: 'Trash', href: '/studio?view=trash', icon: I.trash, count: counts.trash || undefined },
+  ];
+
+  return (
+    <div className={`sth-app${drawer ? ' is-drawer' : ''}`}>
+      <div className="sth-mobilebar">
+        <button type="button" className="sth-mobilebar-btn" aria-label="Menu" aria-expanded={drawer} onClick={() => setDrawer(true)}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <path d="M4.5 7h15M4.5 12h15M4.5 17h15" />
+          </svg>
+        </button>
+        <span className="sth-mobilebar-title">Motvin Studio</span>
+      </div>
+      {drawer && <button type="button" className="sth-drawer-scrim" aria-label="Close menu" onClick={() => setDrawer(false)} />}
+      <aside className="sth-side" onClick={(e) => (e.target as HTMLElement).closest('a') && setDrawer(false)}>
+        <div className="sth-account">
+          <button type="button" className="sth-account-btn" onClick={() => setAccountOpen((v) => !v)} aria-expanded={accountOpen}>
+            {user?.photoURL ? (
+              // eslint-disable-next-line @next/next/no-img-element -- account photo from Google
+              <img src={user.photoURL} alt="" width={24} height={24} referrerPolicy="no-referrer" />
+            ) : (
+              <span className="sth-avatar">{initial}</span>
+            )}
+            <span className="sth-account-name">{name}</span>
+            <I.chevron />
+          </button>
+          <Popover
+            open={accountOpen}
+            onClose={() => setAccountOpen(false)}
+            align="left"
+            items={[
+              { label: 'Settings', onSelect: () => router.push('/studio/settings') },
+              { label: 'Motvin icons library', onSelect: () => router.push('/icons') },
+              null,
+              { label: 'Sign out', onSelect: () => void signOut() },
+            ]}
+          />
+        </div>
+
+        <nav className="sth-nav" aria-label="Studio">
+          {nav.map((n) => (
+            <Link key={n.id} href={n.href} className={`sth-nav-item${active === n.id ? ' is-on' : ''}`} aria-current={active === n.id ? 'page' : undefined}>
+              <n.icon />
+              <span>{n.label}</span>
+              {n.count !== undefined && <span className="sth-count">{n.count}</span>}
+            </Link>
+          ))}
+        </nav>
+
+        <div className="sth-side-head">
+          <span>Projects</span>
+          <button type="button" className="sth-icon-btn" aria-label="New project" title="New project" onClick={() => setAdding(true)}>
+            <I.plus />
+          </button>
+        </div>
+        <div className="sth-projects">
+          {projects.map((p) =>
+            renaming === p.id ? (
+              <NameInput
+                key={p.id}
+                initial={p.name}
+                onDone={async (value) => {
+                  setRenaming(null);
+                  if (value !== null) await renameProject(owner, p.id, value);
+                }}
+              />
+            ) : (
+              <div key={p.id} className={`sth-nav-item sth-project${active === p.id ? ' is-on' : ''}`}>
+                <Link href={`/studio?project=${p.id}`} className="sth-project-link" aria-current={active === p.id ? 'page' : undefined}>
+                  <I.folder />
+                  <span>{p.name}</span>
+                </Link>
+                <span className="sth-count">{counts.byProject[p.id] ?? 0}</span>
+                <button
+                  type="button"
+                  className="sth-icon-btn sth-project-more"
+                  aria-label={`${p.name} options`}
+                  onClick={() => setMenuFor(menuFor === p.id ? null : p.id)}
+                >
+                  <I.more />
+                </button>
+                <Popover
+                  open={menuFor === p.id}
+                  onClose={() => setMenuFor(null)}
+                  items={[
+                    { label: 'Rename', onSelect: () => setRenaming(p.id) },
+                    {
+                      label: 'Delete project',
+                      danger: true,
+                      onSelect: () =>
+                        setConfirm({
+                          title: `Delete “${p.name}”?`,
+                          body: 'The project goes away. Its files stay, back in My files.',
+                          action: 'Delete project',
+                          danger: true,
+                          onConfirm: async () => {
+                            await deleteProject(owner, p.id);
+                            if (active === p.id) router.push('/studio');
+                          },
+                        }),
+                    },
+                  ]}
+                />
+              </div>
+            ),
+          )}
+          {adding && (
+            <NameInput
+              initial=""
+              placeholder="Project name"
+              onDone={async (value) => {
+                setAdding(false);
+                if (value) {
+                  const p = await createProject(owner, value);
+                  router.push(`/studio?project=${p.id}`);
+                }
+              }}
+            />
+          )}
+          {!projects.length && !adding && (
+            <button type="button" className="sth-nav-item sth-nav-ghost" onClick={() => setAdding(true)}>
+              <I.plus />
+              <span>New project</span>
+            </button>
+          )}
+        </div>
+
+        <div className="sth-side-foot">
+          <Link href="/studio/settings#storage" className={`sth-storage${active === 'settings' ? ' is-on' : ''}`}>
+            <I.cloud />
+            <span>
+              <strong>Saved in this browser</strong>
+              <small>Back up to Google Drive.</small>
+            </span>
+          </Link>
+          <Link href="/studio/settings" className={`sth-nav-item${active === 'settings' ? ' is-on' : ''}`}>
+            <I.settings />
+            <span>Settings</span>
+          </Link>
+        </div>
+      </aside>
+
+      <main className="sth-main">{children}</main>
+      <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
+    </div>
+  );
+}
+
+/** An inline name field: Enter or blur saves, Escape cancels (null). */
+export function NameInput({
+  initial,
+  placeholder,
+  onDone,
+  className = 'sth-name-input',
+}: {
+  initial: string;
+  placeholder?: string;
+  onDone: (value: string | null) => void;
+  className?: string;
+}) {
+  const [value, setValue] = useState(initial);
+  const [finished, setFinished] = useState(false);
+  const finish = (v: string | null) => {
+    if (finished) return;
+    setFinished(true);
+    onDone(v);
+  };
+  return (
+    <input
+      className={className}
+      autoFocus
+      value={value}
+      placeholder={placeholder}
+      onChange={(e) => setValue(e.target.value)}
+      onFocus={(e) => e.currentTarget.select()}
+      onBlur={() => finish(value.trim() ? value : null)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') finish(value.trim() ? value : null);
+        if (e.key === 'Escape') finish(null);
+      }}
+      onClick={(e) => e.stopPropagation()}
+    />
+  );
+}

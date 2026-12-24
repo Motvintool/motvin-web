@@ -1,0 +1,275 @@
+import type { EditResult } from './edit';
+import { pathMarkup } from './edit';
+import { parsePath, serializePath } from './pathData';
+import { shapeToPathData } from './shapes';
+import { applyEdits, attr, inherited, parseSvg, removeNodeEdit, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from './svgDoc';
+
+/**
+ * Boolean shapes (Union, Subtract, Intersect, Exclude) and Outline stroke, like
+ * Figma. The curve maths comes from paper.js, loaded only when one of these runs.
+ */
+
+export type BooleanOp = 'union' | 'subtract' | 'intersect' | 'exclude';
+
+type Paper = typeof import('paper/dist/paper-core');
+let loaded: Promise<Paper> | null = null;
+let ready: Paper | null = null;
+/** One paper.js scope for the editor, set up without a canvas (geometry only). */
+async function paperScope() {
+  loaded ??= import('paper/dist/paper-core').then((m) => {
+    // The bundle is CommonJS: the scope is the module itself or its default export.
+    const paper = ((m as unknown as { default?: Paper }).default ?? m) as Paper;
+    paper.setup(new paper.Size(1, 1));
+    ready = paper;
+    return paper;
+  });
+  return loaded;
+}
+/** Starts loading paper.js (vector edit mode does this on the way in, so its tools then run at once). */
+export const loadPaper = paperScope;
+/** paper.js if it has loaded, else null. */
+export const paperNow = () => ready;
+export type PaperLib = Paper;
+
+/** paper.js path data, written absolute with short numbers, the way the rest of the editor writes it. */
+export const tidyD = (d: string) => (d ? serializePath(parsePath(d).map((seg) => ({ ...seg, rel: false, hv: undefined }))) : '');
+
+/** Selected drawable shapes (not inside another selected one), bottom-most first. */
+function chosenShapes(doc: SvgDoc, ids: number[]): SvgNode[] {
+  const set = new Set(ids);
+  return [...set]
+    .sort((a, b) => a - b)
+    .map((id) => doc.nodes[id])
+    .filter((n): n is SvgNode => Boolean(n) && SHAPE_TAGS.has(n.tag));
+}
+
+/**
+ * Combines two or more shapes into one path, like Figma's boolean operations. Subtract takes everything above the
+ * bottom-most shape away from it. The result keeps the bottom-most shape's look and sits where it was.
+ */
+export async function booleanShapes(source: string, ids: number[], op: BooleanOp): Promise<EditResult> {
+  const doc = parseSvg(source);
+  const nodes = chosenShapes(doc, ids);
+  if (nodes.length < 2) return { source };
+  const paper = await paperScope();
+  const items = nodes.map((n) => new paper.CompoundPath(shapeToPathData(n) ?? ''));
+  let result: paper.PathItem;
+  if (op === 'subtract') {
+    const rest = (items.slice(1) as paper.PathItem[]).reduce((a, b) => a.unite(b, { insert: false }));
+    result = items[0].subtract(rest, { insert: false });
+  } else {
+    const method = op === 'union' ? 'unite' : op === 'intersect' ? 'intersect' : 'exclude';
+    result = items.slice(1).reduce((a, b) => a[method](b, { insert: false }) as paper.PathItem, items[0] as paper.PathItem);
+  }
+  const d = tidyD(result.pathData);
+  items.forEach((i) => i.remove());
+  result.remove();
+  if (!d) return { source, select: ids };
+  const bottom = nodes[0];
+  // Holes and overlaps read correctly with even-odd, whatever way paper.js wound the result.
+  let markup = pathMarkup(bottom, d);
+  if (/[Mm][^Mm]*[Mm]/.test(d) && attr(bottom, 'fill-rule') === undefined) markup = markup.replace('<path ', '<path fill-rule="evenodd" ');
+  const edits = [{ start: bottom.start, end: bottom.end, text: markup }, ...nodes.slice(1).map((n) => removeNodeEdit(source, n))];
+  const next = applyEdits(source, edits);
+  const after = parseSvg(next);
+  const hit = after.shapes.find((s) => s.start === bottom.start);
+  return { source: next, select: hit ? [hit.id] : [] };
+}
+
+type PaperScope = Awaited<ReturnType<typeof paperScope>>;
+type Pt = paper.Point;
+
+/**
+ * Rebuilds a polygon (from flattened, unioned pieces) as clean path data: long edges and sharp corners stay exact,
+ * and each run of short, gently turning edges (a round end, a curve) becomes a few smooth curves again.
+ */
+export function smoothPolygon(paper: PaperScope, raw: Pt[], minLong: number, tolerance: number): paper.Path {
+  // Where the pieces were joined, the union leaves specks: points almost on top of each other, and points in the
+  // middle of a straight edge. Drop them so they don't read as corners.
+  const pts: Pt[] = [];
+  for (const p of raw) if (!pts.length || p.getDistance(pts[pts.length - 1]) > minLong / 40) pts.push(p);
+  if (pts.length > 1 && pts[0].getDistance(pts[pts.length - 1]) <= minLong / 40) pts.pop();
+  for (let k = pts.length - 1; k >= 0 && pts.length > 3; k--) {
+    const a = pts[(k - 1 + pts.length) % pts.length];
+    const b = pts[(k + 1) % pts.length];
+    const ab = b.subtract(a);
+    if (ab.length > 1e-9 && Math.abs(ab.cross(pts[k].subtract(a))) / ab.length < minLong / 400) pts.splice(k, 1);
+  }
+  const n = pts.length;
+  const out = new paper.Path({ insert: false, closed: true });
+  if (n < 3) return out;
+  // Long means much longer than the loop's usual edge: a straight side, not one step of a flattened curve.
+  const lengths = pts.map((p, i) => p.getDistance(pts[(i + 1) % n])).sort((a, b) => a - b);
+  const longEdge = Math.max(minLong, lengths[Math.floor(n / 2)] * 4);
+  const turn = (i: number) => {
+    const a = pts[i].subtract(pts[(i - 1 + n) % n]);
+    const b = pts[(i + 1) % n].subtract(pts[i]);
+    return Math.abs(a.getDirectedAngle(b));
+  };
+  const short = (i: number) => pts[i].getDistance(pts[(i + 1) % n]) < longEdge;
+  // A break is a vertex where a smooth run can't continue through: a corner, or next to a long edge.
+  const corner = (i: number) => turn(i) > 30 || !short(i) || !short((i - 1 + n) % n);
+  // A loop with no corners at all (a ring) is fitted a quarter at a time: one fit round a whole loop goes wrong.
+  const smooth = !pts.some((_, i) => corner(i));
+  const isBreak = (i: number) => (smooth ? i % Math.ceil(n / 4) === 0 : corner(i));
+  const start = pts.findIndex((_, i) => isBreak(i));
+  const add = (p: Pt) => out.add(new paper.Segment(p));
+  add(pts[start]);
+  let i = start;
+  let steps = 0;
+  while (steps < n) {
+    if (!short(i)) {
+      i = (i + 1) % n;
+      steps++;
+      if (steps < n) add(pts[i]);
+      continue;
+    }
+    // Walk the smooth run to the next break.
+    const run: Pt[] = [pts[i]];
+    do {
+      i = (i + 1) % n;
+      steps++;
+      run.push(pts[i]);
+    } while (steps < n && !isBreak(i));
+    if (run.length > 2) {
+      const fit = new paper.Path({ segments: run, insert: false });
+      fit.simplify(tolerance);
+      out.lastSegment.handleOut = fit.firstSegment.handleOut;
+      for (const seg of fit.segments.slice(1)) out.add(new paper.Segment(seg.point, seg.handleIn, seg.handleOut));
+    } else if (steps < n) add(pts[i]);
+  }
+  // The walk ends back on the start point; fold that last copy into the first.
+  if (out.segments.length > 1 && out.lastSegment.point.getDistance(out.firstSegment.point) < 1e-6) {
+    out.firstSegment.handleIn = out.lastSegment.handleIn;
+    out.lastSegment.remove();
+  }
+  return out;
+}
+
+/**
+ * Outline stroke (⌥⌘O in Figma): turns each selected shape's stroke into a filled shape of the same look, so it
+ * scales and exports like a drawn shape. Ends (round, square, butt) and corners (round, miter, bevel) are kept.
+ */
+export async function outlineStroke(source: string, ids: number[]): Promise<EditResult> {
+  const doc = parseSvg(source);
+  const nodes = chosenShapes(doc, ids);
+  if (!nodes.length) return { source };
+  const paper = await paperScope();
+  const [, , vw] = viewBoxOf(doc);
+  const origin = new paper.Point(0, 0);
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (const n of nodes) {
+    const stroke = inherited(doc, n, 'stroke');
+    const width = parseFloat(inherited(doc, n, 'stroke-width') ?? '1');
+    if (!stroke || stroke === 'none' || !(width > 0)) continue;
+    const cap = inherited(doc, n, 'stroke-linecap') ?? 'butt';
+    const join = inherited(doc, n, 'stroke-linejoin') ?? 'miter';
+    const limit = parseFloat(inherited(doc, n, 'stroke-miterlimit') ?? '4') || 4;
+    const r = width / 2;
+    // Fine enough that the flattening can't be seen at any export size.
+    const flat = Math.min(vw / 3000, r / 20);
+    const disc = (c: Pt) => {
+      const d = new paper.Path.Circle({ center: c, radius: r, insert: false });
+      d.flatten(flat);
+      return d;
+    };
+    const poly = (segments: Pt[]) => new paper.Path({ segments, closed: true, insert: false });
+    const shape = new paper.CompoundPath(shapeToPathData(n) ?? '');
+    const pieces: paper.PathItem[] = [];
+    for (const child of shape.children as paper.Path[]) {
+      const line = child.clone({ insert: false }) as paper.Path;
+      line.flatten(flat);
+      const pts = line.segments.map((s) => s.point);
+      const closed = child.closed;
+      if (closed && pts.length > 1 && pts[0].getDistance(pts[pts.length - 1]) < 1e-6) pts.pop();
+      if (pts.length < 2) continue;
+      const count = closed ? pts.length : pts.length - 1;
+      // A band along each straight piece of the (flattened) line.
+      for (let i = 0; i < count; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        if (b.getDistance(a) < 1e-9) continue;
+        const nrm = b.subtract(a).normalize(r).rotate(90, origin);
+        pieces.push(poly([a.add(nrm), b.add(nrm), b.subtract(nrm), a.subtract(nrm)]));
+      }
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (!closed && (i === 0 || i === pts.length - 1)) {
+          // Line ends.
+          const other = i === 0 ? pts[1] : pts[i - 1];
+          if (cap === 'round') pieces.push(disc(p));
+          else if (cap === 'square') {
+            const out = p.subtract(other).normalize(r);
+            const nrm = out.rotate(90, origin);
+            pieces.push(poly([p.add(nrm), p.add(out).add(nrm), p.add(out).subtract(nrm), p.subtract(nrm)]));
+          }
+          continue;
+        }
+        // Corners. Bends from flattening a curve are tiny and need only the bevel wedge.
+        const prev = pts[(i - 1 + pts.length) % pts.length];
+        const next = pts[(i + 1) % pts.length];
+        const d1 = p.subtract(prev);
+        const d2 = next.subtract(p);
+        if (d1.length < 1e-9 || d2.length < 1e-9) continue;
+        const bend = Math.abs(d1.getDirectedAngle(d2));
+        const n1 = d1.normalize(r).rotate(90, origin);
+        const n2 = d2.normalize(r).rotate(90, origin);
+        if (bend > 8 && join === 'round') {
+          pieces.push(disc(p));
+          continue;
+        }
+        const half = (180 - bend) / 2;
+        const miter = 1 / Math.sin((half * Math.PI) / 180);
+        for (const s of [1, -1]) {
+          const a = p.add(n1.multiply(s));
+          const b = p.add(n2.multiply(s));
+          if (bend > 8 && join !== 'bevel' && miter <= limit && bend < 179) {
+            const m = p.add(
+              n1
+                .add(n2)
+                .normalize(r * miter)
+                .multiply(s),
+            );
+            pieces.push(poly([p, a, m, b]));
+          } else pieces.push(poly([p, a, b]));
+        }
+      }
+    }
+    shape.remove();
+    if (!pieces.length) continue;
+    let outline = pieces[0];
+    for (const piece of pieces.slice(1)) outline = outline.unite(piece, { insert: false });
+    const loops = (outline instanceof paper.CompoundPath ? (outline.children as paper.Path[]) : [outline as paper.Path]).filter((c) => c.segments.length > 2);
+    const minLong = flat * 20;
+    const tolerance = (vw / 1500) ** 2;
+    const clean = loops.map((loop) =>
+      smoothPolygon(
+        paper,
+        loop.segments.map((s) => s.point),
+        minLong,
+        tolerance,
+      ),
+    );
+    const result = new paper.CompoundPath({ children: clean, insert: false });
+    const d = tidyD(result.pathData);
+    if (!d) continue;
+    // Filled with the stroke's colour, no stroke of its own; holes (a ring) stay open with even-odd.
+    const look = pathMarkup(n, d)
+      .replace(/\s(?:fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|fill-rule)="[^"]*"/g, '')
+      .replace('<path ', `<path fill="${stroke}" stroke="none"${clean.length > 1 ? ' fill-rule="evenodd"' : ''} `);
+    edits.push({ start: n.start, end: n.end, text: look });
+  }
+  if (!edits.length) return { source, select: ids };
+  const next = applyEdits(source, edits);
+  const after = parseSvg(next);
+  // Positions shift as edits land; reselect the changed shapes by where they now start.
+  const starts = new Set<number>();
+  let shift = 0;
+  [...edits]
+    .sort((a, b) => a.start - b.start)
+    .forEach((e) => {
+      starts.add(e.start + shift);
+      shift += e.text.length - (e.end - e.start);
+    });
+  return { source: next, select: after.shapes.filter((s) => starts.has(s.start)).map((s) => s.id) };
+}

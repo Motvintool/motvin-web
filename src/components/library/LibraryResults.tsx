@@ -13,7 +13,9 @@ import { PAGE_SIZE, type CategoryConfig } from '@/lib/config/categories';
 import { editorFromGlobals, exportSvgFor } from '@/lib/render/editor';
 import { CompareModal } from './CompareModal';
 import { DetailModal } from './DetailModal';
-import { FiltersPanel } from './FiltersPanel';
+import { FiltersPanel, styleSwatch } from './FiltersPanel';
+import { styleLabel } from '@/lib/config/categories';
+import { LibraryPromo } from './LibraryPromo';
 import { ConfirmHost } from '@/components/inspirations/ConfirmDialog';
 import { LibraryBuddy } from './LibraryBuddy';
 import { LibraryGrid } from './LibraryGrid';
@@ -29,6 +31,7 @@ import { LibraryToolbar } from './LibraryToolbar';
 import { LibraryTopHeader } from './LibraryTopHeader';
 import type { SidebarTab } from './LibrarySidebar';
 import { useRequireLogin } from './useRequireLogin';
+import { scrollResultsToTop } from './libraryScroll';
 
 /**
  * Everything on the library page that depends on the query string.
@@ -262,10 +265,18 @@ export function LibraryResults({
     [],
   );
 
+  // Style quick picks for the sort row: the styles this page has items for (as in the column).
+  const styleOptions = config.styles
+    .filter((value) => (stats.counts.style[value] ?? 0) > 0 || params.styles.includes(value))
+    .map((value) => {
+      const label = styleLabel(config, value);
+      return { value, label, icon: styleSwatch(config, value, label) };
+    });
+
   const handlePageChange = useCallback(
     (page: number) => {
       setParams({ page });
-      document.getElementById('grid-scroll')?.scrollTo({ top: 0 });
+      scrollResultsToTop();
     },
     [setParams],
   );
@@ -285,7 +296,8 @@ export function LibraryResults({
 
   return (
     <>
-      <main className="mi-main" id="discover">
+      {/* Header and search sit outside the scrolling column so they span the
+          full width above the Filters column and the grid (library-layout.css). */}
           <LibraryTopHeader config={config} onSelectSidebarTab={onSelectTab} />
 
           <LibraryToolbar
@@ -304,6 +316,7 @@ export function LibraryResults({
           onColorReset={display.resetColor}
         />
 
+      <main className="mi-main" id="discover">
         <div className="mi-main-top-wrapper">
           <SortBar
             sort={params.sort}
@@ -314,6 +327,11 @@ export function LibraryResults({
             onOpenCompare={() => setCompareOpen(true)}
             density={display.density}
             onDensityChange={display.setDensity}
+            filterCount={activeFilterCount}
+            nounPlural={config.nounPlural}
+            styleOptions={styleOptions}
+            activeStyle={params.styles[0] ?? null}
+            onStyleChange={(style) => setParams({ styles: style ? [style] : [] })}
           />
           <MultiActionsStrip
             config={config}
@@ -337,6 +355,15 @@ export function LibraryResults({
               </p>
             </div>
           ) : (
+            <>
+            {/* The plain first page only: not while searching, filtering or on Saved. */}
+            {params.page <= 1 &&
+              !params.query &&
+              !params.saved &&
+              activeFilterCount === 0 &&
+              items.length > 0 && (
+                <LibraryPromo config={config} items={items} total={stats.total} globals={globals} />
+              )}
             <LibraryGrid
               items={items}
               loading={loading}
@@ -350,6 +377,7 @@ export function LibraryResults({
               onCopy={handleCopy}
               onToggleSave={handleToggleSave}
             />
+            </>
           )}
         </div>
 
@@ -368,6 +396,7 @@ export function LibraryResults({
         open={panelOpen}
         onClose={onClosePanel}
         activeFilterCount={activeFilterCount}
+        onClearFilters={() => setParams({ sources: [], styles: [], licenses: [], categories: [] })}
         categoryCounts={stats.counts.category}
         totalItems={stats.total}
         activeCategories={params.categories}
@@ -382,12 +411,11 @@ export function LibraryResults({
             sources={params.sources}
             styles={params.styles}
             licenses={params.licenses}
+            categories={params.categories}
+            onCategoriesChange={(categories) => setParams({ categories })}
             onSourcesChange={(sources) => setParams({ sources })}
             onStylesChange={(styles) => setParams({ styles })}
             onLicensesChange={(licenses) => setParams({ licenses })}
-            onClearFilters={() =>
-              setParams({ sources: [], styles: [], licenses: [], categories: [] })
-            }
             size={display.size}
             onSizeChange={display.setSize}
             stroke={display.stroke}
@@ -440,7 +468,7 @@ export function LibraryResults({
         onCategoryClick={(category) => {
           setDetailId(null);
           setParams({ categories: [category] });
-          document.getElementById('grid-scroll')?.scrollTo({ top: 0 });
+          scrollResultsToTop();
         }}
         onTagClick={(tag) => {
           setDetailId(null);

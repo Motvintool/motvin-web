@@ -4,18 +4,12 @@
    page: where the button sits and which layer it's on. */
 
 /* The button sits in the grid's corner: 20px from the bottom, and 20px from
-   the right panel's line (--mi-buddy-edge, measured by LibraryBuddy).
-   --mi-buddy-edge-start is that same spot worked out from the layout, so the
-   button is already in place while the page loads, before it can be measured:
-   the panel's line is 42px inside it (.mi-right-panel's padding) while docked,
-   and at 1300px and below the panel is a drawer, so the corner is the window's. */
+   the main column's right edge (--mi-buddy-edge, measured by LibraryBuddy).
+   The Filters column sits on the left, so before it's measured the corner is
+   the window's own edge at every size. */
 .mi-buddy-scope {
-  --mi-buddy-edge-start: calc(var(--right-panel-w) - 42px);
+  --mi-buddy-edge-start: 0px;
 }
-@media (max-width: 1300px) {
-  .mi-buddy-scope { --mi-buddy-edge-start: 0px; }
-}
-body.is-panel-floating .mi-buddy-scope { --mi-buddy-edge-start: 0px; }
 
 .mi-buddy-scope .ins-dock-pill {
   right: calc(var(--mi-buddy-edge, var(--mi-buddy-edge-start)) + 20px);

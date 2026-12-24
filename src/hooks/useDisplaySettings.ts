@@ -40,9 +40,12 @@ export function useDisplaySettings(config: CategoryConfig): DisplaySettings {
   const parseSize = useCallback(
     (raw: string | null) => {
       const value = parseInt(raw ?? '', 10);
-      return Number.isFinite(value) && value > 0 ? value : config.defaultGlobalSize;
+      if (!Number.isFinite(value) || value <= 0) return config.defaultGlobalSize;
+      // A size saved before the range narrowed is pulled back inside it.
+      const range = config.sizeRange;
+      return range ? Math.min(range.max, Math.max(range.min, value)) : value;
     },
-    [config.defaultGlobalSize],
+    [config.defaultGlobalSize, config.sizeRange],
   );
 
   const parseStroke = useCallback(

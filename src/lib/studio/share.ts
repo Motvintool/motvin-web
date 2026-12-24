@@ -1,0 +1,249 @@
+import { lengthScale, multiply, parseTransform, transformPathData, type Matrix } from './transform';
+import { toCssMask, toDataUrl, toHtmlImg, toJsx, toVue } from '../render/editor';
+import { shapeToPathData } from './shapes';
+import { attr, cleanAttrs, escapeAttr, inherited, parseSvg, SHAPE_TAGS, CONTAINER_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from './svgDoc';
+
+/**
+ * Icons Studio links and code. A link carries the whole icon in the address
+ * (`/icons/studio?value=…&name=…`), so it opens the same icon anywhere with no
+ * storage and no request.
+ */
+
+export const STUDIO_PATH = '/icons/studio';
+
+/** UTF-8 safe, URL-safe base64. */
+export function encodeValue(svg: string): string {
+  const bytes = new TextEncoder().encode(svg);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** Reads a `value` back: URL-safe or plain base64, or raw SVG text. */
+export function decodeValue(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (trimmed.startsWith('<')) return trimmed;
+  try {
+    const b64 = trimmed.replace(/-/g, '+').replace(/_/g, '/').replace(/\s/g, '+');
+    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    const text = new TextDecoder().decode(bytes);
+    return text.includes('<svg') ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+export function studioHref(svg: string, name: string): string {
+  const params = new URLSearchParams({ value: encodeValue(svg), name: slugName(name) });
+  return `${STUDIO_PATH}?${params.toString()}`;
+}
+
+/** "Arrow Right" → "arrow-right". */
+export function slugName(name: string): string {
+  return (
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'icon'
+  );
+}
+
+/** "arrow-right" → "ArrowRight" (always starts with a letter). */
+export function componentName(name: string): string {
+  const pascal = slugName(name)
+    .split('-')
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join('');
+  return /^[A-Z]/.test(pascal) ? pascal : `Icon${pascal}`;
+}
+
+/* ------------------------------------------------------------------- code */
+
+function writeNode(doc: SvgDoc, node: SvgNode, depth: number): string {
+  const pad = '  '.repeat(depth);
+  const attrs = cleanAttrs(node)
+    .map(([k, v]) => ` ${k}="${escapeAttr(v)}"`)
+    .join('');
+  const kids = node.children.map((id) => doc.nodes[id]).filter((c) => SHAPE_TAGS.has(c.tag) || (CONTAINER_TAGS.has(c.tag) && c.tag !== 'svg'));
+  if (!kids.length) return `${pad}<${node.tag}${attrs} />`;
+  return `${pad}<${node.tag}${attrs}>\n${kids.map((c) => writeNode(doc, c, depth + 1)).join('\n')}\n${pad}</${node.tag}>`;
+}
+
+/** The icon as clean, safe SVG: allowed elements and attributes only. */
+export function exportSvg(doc: SvgDoc): string {
+  if (!doc.root) return '';
+  const root = doc.root;
+  const pairs = cleanAttrs(root).filter(([k]) => k !== 'xmlns');
+  const attrs = [['xmlns', 'http://www.w3.org/2000/svg'], ...pairs].map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('');
+  const kids = root.children.map((id) => doc.nodes[id]).filter((c) => SHAPE_TAGS.has(c.tag) || (CONTAINER_TAGS.has(c.tag) && c.tag !== 'svg'));
+  return `<svg${attrs}>\n${kids.map((c) => writeNode(doc, c, 1)).join('\n')}\n</svg>`;
+}
+
+export const CODE_FORMATS = [
+  { value: 'svg', label: 'SVG', ext: 'svg' },
+  { value: 'react', label: 'React', ext: 'jsx' },
+  { value: 'vue', label: 'Vue', ext: 'vue' },
+  { value: 'html', label: 'HTML', ext: 'html' },
+  { value: 'css', label: 'CSS', ext: 'css' },
+  { value: 'svelte', label: 'Svelte', ext: 'svelte' },
+  { value: 'native', label: 'React Native', tab: 'Native', ext: 'jsx' },
+  { value: 'android', label: 'Android', ext: 'xml' },
+] as const;
+
+export type CodeFormat = (typeof CODE_FORMATS)[number]['value'];
+
+/** A React component file, built on the site's own JSX conversion. */
+export function toReactComponent(svg: string, name: string): string {
+  const jsx = toJsx(svg).replace(/^<svg([^>]*)>/, (_m, a: string) => `<svg${a} {...props}>`);
+  const body = jsx
+    .split('\n')
+    .map((line) => `    ${line}`)
+    .join('\n');
+  return `export function ${componentName(name)}(props) {\n  return (\n${body}\n  );\n}\n`;
+}
+
+export function codeFor(svg: string, format: CodeFormat, name: string): string {
+  switch (format) {
+    case 'react':
+      return toReactComponent(svg, name);
+    case 'vue':
+      return toVue(svg);
+    case 'html':
+      return toHtmlImg(svg, slugName(name));
+    case 'css':
+      return toCssMask(svg, slugName(name));
+    case 'svelte':
+      return toSvelte(svg);
+    case 'native':
+      return toReactNative(svg, name);
+    case 'android':
+      return toAndroidVector(svg);
+    case 'svg':
+    default:
+      return svg;
+  }
+}
+
+export { toDataUrl };
+
+/** Parses once and gives the clean SVG, or '' when the source can't be read. */
+export function exportFromSource(source: string): string {
+  return exportSvg(parseSvg(source));
+}
+
+/* ------------------------------------------------- more platforms */
+
+/** A Svelte component: the SVG, taking any props given to it (size, class, colour…). */
+export function toSvelte(svg: string): string {
+  return svg.replace(/^<svg([^>]*)>/, (_m, a: string) => `<svg${a} {...$$restProps}>`) + '\n';
+}
+
+const NATIVE_TAGS: Record<string, string> = {
+  svg: 'Svg',
+  path: 'Path',
+  circle: 'Circle',
+  ellipse: 'Ellipse',
+  rect: 'Rect',
+  line: 'Line',
+  polyline: 'Polyline',
+  polygon: 'Polygon',
+  g: 'G',
+};
+
+/** A React Native component for react-native-svg (Svg, Path…); colour comes from the `color` prop. */
+export function toReactNative(svg: string, name: string): string {
+  const used = new Set<string>();
+  const jsx = toJsx(svg)
+    .replace(/<(\/?)([a-z]+)\b/g, (m, slash: string, tag: string) => {
+      const to = NATIVE_TAGS[tag];
+      if (!to) return m;
+      used.add(to);
+      return `<${slash}${to}`;
+    })
+    .replace(/^<Svg([^>]*)>/, (_m, a: string) => `<Svg${a} {...props}>`);
+  const body = jsx
+    .split('\n')
+    .map((line) => `    ${line}`)
+    .join('\n');
+  const others = [...used].filter((t) => t !== 'Svg').sort();
+  const imports = `import Svg${others.length ? `, { ${others.join(', ')} }` : ''} from 'react-native-svg';`;
+  return `${imports}\n\nexport function ${componentName(name)}(props) {\n  return (\n${body}\n  );\n}\n`;
+}
+
+const NAMED: Record<string, string> = { black: '#000000', white: '#FFFFFF', red: '#FF0000', green: '#008000', blue: '#0000FF' };
+const androidColor = (value: string, tinted: boolean) => {
+  const v = value.trim().toLowerCase();
+  if (v === 'currentcolor') return tinted ? '@android:color/white' : '#FF000000';
+  if (NAMED[v]) return NAMED[v];
+  const m = /^#([0-9a-f]{3})$/i.exec(v);
+  if (m)
+    return `#${m[1]
+      .split('')
+      .map((c) => c + c)
+      .join('')
+      .toUpperCase()}`;
+  return /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v) ? v.toUpperCase() : '#FF000000';
+};
+
+/**
+ * An Android Vector Drawable. Every shape becomes a <path> (circles, rectangles… turned into path data);
+ * currentColor icons get a theme tint, like Material's. Rotated or moved groups need flattening first.
+ */
+export function toAndroidVector(svg: string): string {
+  const doc = parseSvg(svg);
+  if (!doc.root) return '';
+  const [vx, vy, vw, vh] = viewBoxOf(doc);
+  const width = parseFloat(attr(doc.root, 'width') ?? '') || vw;
+  const height = parseFloat(attr(doc.root, 'height') ?? '') || vh;
+  const shapes = doc.shapes.filter((n) => inherited(doc, n, 'visibility') !== 'hidden' && inherited(doc, n, 'display') !== 'none');
+  const colours = shapes.flatMap((n) => [inherited(doc, n, 'fill') ?? 'black', inherited(doc, n, 'stroke') ?? 'none']).filter((c) => c !== 'none');
+  const tinted = colours.length > 0 && colours.every((c) => c.toLowerCase() === 'currentcolor');
+  // Android has no SVG transforms (and its viewport starts at 0, 0): each shape's transforms, its groups' and the
+  // viewBox's offset are built into its points, so the drawing comes out exactly the same.
+  const matrixOf = (n: SvgNode): Matrix => {
+    let m: Matrix = [1, 0, 0, 1, -vx, -vy];
+    const chain: SvgNode[] = [];
+    for (let cur: SvgNode | null = n; cur && cur !== doc.root; cur = cur.parent === null ? null : doc.nodes[cur.parent]) chain.unshift(cur);
+    for (const c of chain) m = multiply(m, parseTransform(attr(c, 'transform')));
+    return m;
+  };
+  const paths = shapes
+    .map((n) => {
+      const raw = n.tag === 'path' ? attr(n, 'd') : shapeToPathData(n);
+      if (!raw) return '';
+      const m = matrixOf(n);
+      const d = transformPathData(raw, m);
+      const fill = inherited(doc, n, 'fill') ?? 'black';
+      const stroke = inherited(doc, n, 'stroke') ?? 'none';
+      const lines = [`android:pathData="${escapeAttr(d)}"`];
+      if (fill !== 'none') lines.push(`android:fillColor="${androidColor(fill, tinted)}"`);
+      if (inherited(doc, n, 'fill-rule') === 'evenodd') lines.push('android:fillType="evenOdd"');
+      if (stroke !== 'none') {
+        lines.push(`android:strokeColor="${androidColor(stroke, tinted)}"`);
+        const sw = parseFloat(inherited(doc, n, 'stroke-width') ?? '1') * lengthScale(m);
+        lines.push(`android:strokeWidth="${Number(sw.toFixed(4))}"`);
+        const cap = inherited(doc, n, 'stroke-linecap');
+        const join = inherited(doc, n, 'stroke-linejoin');
+        if (cap && cap !== 'butt') lines.push(`android:strokeLineCap="${cap}"`);
+        if (join && join !== 'miter') lines.push(`android:strokeLineJoin="${join}"`);
+      }
+      const alpha = parseFloat(inherited(doc, n, 'opacity') ?? '1');
+      if (alpha < 1) lines.push(...(fill !== 'none' ? [`android:fillAlpha="${alpha}"`] : []), ...(stroke !== 'none' ? [`android:strokeAlpha="${alpha}"`] : []));
+      return `  <path\n      ${lines.join('\n      ')} />`;
+    })
+    .filter(Boolean);
+  return [
+    '<vector xmlns:android="http://schemas.android.com/apk/res/android"',
+    `    android:width="${width}dp"`,
+    `    android:height="${height}dp"`,
+    `    android:viewportWidth="${vw}"`,
+    `    android:viewportHeight="${vh}"${tinted ? '\n    android:tint="?attr/colorControlNormal"' : ''}>`,
+    ...paths,
+    '</vector>',
+    '',
+  ].join('\n');
+}

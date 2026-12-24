@@ -47,7 +47,7 @@ body.mi-sidebar-collapsed .mi-rp-navigation { display: flex; }
 .mi-bulk-summary-content em { color: #1d1d1d; font-style: normal; font-weight: 500; }
 .mi-bulk-controls { gap: 8px; }
 .mi-bulk-copy-group { position: relative; z-index: 1000; }
-.mi-bulk-split-button { height: 48px; padding: 0; border: 0; border-radius: 100px; overflow: hidden; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 500; cursor: var(--ins-cursor-hand, pointer); }
+.mi-bulk-split-button { height: 48px; padding: 0; border: 0; border-radius: 100px; overflow: hidden; font-family: var(--font-manrope), sans-serif; font-size: 16px; font-weight: 500; cursor: var(--ins-cursor-hand, pointer); }
 .mi-bulk-split-button span, .mi-bulk-split-button img { box-sizing: border-box; height: 48px; }
 .mi-bulk-split-button span { display: flex; align-items: center; padding: 0 22px 0 26px; }
 .mi-bulk-split-button img { width: 42px; padding: 16px 14px 16px 12px; border-left: 1px solid rgba(255, 255, 255, 0.3); }

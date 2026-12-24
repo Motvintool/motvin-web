@@ -1,0 +1,83 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+
+/**
+ * A name you can rename in place, like a Figma frame: double-click to type, Enter or click away
+ * to keep, Esc to cancel.
+ */
+export function RenameLabel({
+  value,
+  onRename,
+  className,
+  autoEdit,
+  onAutoEdit,
+}: {
+  value: string;
+  onRename: (next: string) => void;
+  className?: string;
+  /** Start editing right away (e.g. after double-clicking another icon's name, which opens it). */
+  autoEdit?: boolean;
+  onAutoEdit?: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const ref = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (editing) ref.current?.select();
+  }, [editing]);
+
+  // Asked to start editing (adjusted during render, React's pattern for reacting to a prop).
+  const [lastAuto, setLastAuto] = useState(autoEdit);
+  if (autoEdit !== lastAuto) {
+    setLastAuto(autoEdit);
+    if (autoEdit) {
+      setDraft(value);
+      setEditing(true);
+    }
+  }
+  useEffect(() => {
+    if (autoEdit) onAutoEdit?.();
+  }, [autoEdit, onAutoEdit]);
+
+  if (!editing) {
+    return (
+      <span
+        className={className}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          setDraft(value);
+          setEditing(true);
+        }}
+      >
+        {value}
+      </span>
+    );
+  }
+
+  const done = (keep: boolean) => {
+    setEditing(false);
+    const next = draft.trim();
+    if (keep && next && next !== value) onRename(next);
+  };
+
+  return (
+    <input
+      ref={ref}
+      className={`mvs-rename${className ? ` ${className}` : ''}`}
+      value={draft}
+      spellCheck={false}
+      aria-label="Icon name"
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => done(true)}
+      onKeyDown={(e) => {
+        e.stopPropagation(); // typing never triggers editor shortcuts
+        if (e.key === 'Enter') done(true);
+        else if (e.key === 'Escape') done(false);
+      }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    />
+  );
+}
