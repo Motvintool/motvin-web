@@ -8,7 +8,8 @@
  * site's other data files. Components never open the database themselves.
  */
 
-export type StudioTool = 'icon';
+/** What a file is: an icon (small, on the pixel grid) or a logo (a free canvas, any size). */
+export type StudioTool = 'icon' | 'logo';
 
 export type StudioFile = {
   id: string;
@@ -24,6 +25,8 @@ export type StudioFile = {
   updatedAt: number;
   /** Set when moved to Trash; null while the file is live. */
   trashedAt: number | null;
+  /** A logo's saved colours (its brand palette), like Illustrator's document swatches. */
+  swatches?: string[];
 };
 
 /** One icon on a file's canvas: its own name and SVG, placed at x/y (in icon pixels) like a Figma frame. */
@@ -144,15 +147,15 @@ export async function listFiles(query: FileQuery): Promise<FilePage> {
   return { items: rows.slice(offset, offset + limit), total: rows.length };
 }
 
-/** Live files per project, plus all live files and trash, for the sidebar. */
-export async function countFiles(owner: string): Promise<{ all: number; trash: number; byProject: Record<string, number> }> {
+/** Live files per project, plus all live files and trash, for the sidebar. With `tool`, live files of that kind only (Trash stays every file). */
+export async function countFiles(owner: string, tool?: StudioTool): Promise<{ all: number; trash: number; byProject: Record<string, number> }> {
   const rows = await allOf<StudioFile>(FILES, owner);
   const byProject: Record<string, number> = {};
   let all = 0;
   let trash = 0;
   for (const f of rows) {
     if (f.trashedAt !== null) trash++;
-    else {
+    else if (!tool || f.tool === tool) {
       all++;
       if (f.projectId) byProject[f.projectId] = (byProject[f.projectId] ?? 0) + 1;
     }
@@ -196,7 +199,7 @@ export async function createFile(
 export async function updateFile(
   owner: string,
   id: string,
-  patch: Partial<Pick<StudioFile, 'name' | 'source' | 'frames' | 'projectId' | 'trashedAt'>>,
+  patch: Partial<Pick<StudioFile, 'name' | 'source' | 'frames' | 'projectId' | 'trashedAt' | 'tool' | 'swatches'>>,
   { touch = true }: { touch?: boolean } = {},
 ): Promise<StudioFile | null> {
   const file = await getFile(owner, id);
@@ -363,9 +366,20 @@ export type StudioSettings = {
   sort: FileSort;
   /** Light, dark (like Spline) or follow the computer. */
   theme: 'light' | 'dark' | 'system';
+  /** The home page's Icon / Logo tab, kept between visits. */
+  homeTool: StudioTool;
 };
 
-export const DEFAULT_SETTINGS: StudioSettings = { defaultSize: 24, defaultStroke: 2, showGrid: true, showPoints: true, view: 'grid', sort: 'updated', theme: 'dark' };
+export const DEFAULT_SETTINGS: StudioSettings = {
+  defaultSize: 24,
+  defaultStroke: 2,
+  showGrid: true,
+  showPoints: true,
+  view: 'grid',
+  sort: 'updated',
+  theme: 'dark',
+  homeTool: 'icon',
+};
 const SETTINGS_KEY = 'motvin-studio-settings';
 
 export function readSettings(): StudioSettings {
@@ -381,6 +395,14 @@ export function writeSettings(patch: Partial<StudioSettings>): StudioSettings {
   const next = { ...readSettings(), ...patch };
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
   return next;
+}
+
+/** Size new logos start at: a free canvas, big enough to draw without the pixel grid. */
+export const LOGO_SIZE = 512;
+
+/** A blank logo document: like an icon's, on a big canvas (the stroke scaled to match). */
+export function blankLogo(size = LOGO_SIZE): string {
+  return blankIcon(size, Math.round((size / 24) * 1.5));
 }
 
 /** A blank icon document at the given size and stroke. */

@@ -295,6 +295,8 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-search input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 13px; color: var(--sth-ink); outline: 0; }
 .sth-search kbd { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; background: var(--st-surface); font: inherit; font-size: 11px; box-shadow: inset 0 0 0 1px var(--sth-edge); }
 .sth-head-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.sth-head-left { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.sth-kind button { min-width: 64px; padding: 0 12px; }
 .sth-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--sth-soft); }
 .sth-seg button {
   display: grid;
@@ -585,7 +587,7 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-create-text strong { font-size: 13px; font-weight: 500; color: var(--sth-ink); }
 .sth-create-text small { font-size: 12px; color: var(--sth-muted); }
 .sth-tool-tile { display: inline-grid; place-items: center; flex: none; border-radius: 9px; color: #fff; }
-.sth-tool-tile--icon { background: linear-gradient(180deg, var(--st-btn-top) 0%, var(--st-btn) 100%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2); }
+.sth-tool-tile--icon, .sth-tool-tile--logo { background: linear-gradient(180deg, var(--st-btn-top) 0%, var(--st-btn) 100%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2); }
 .sth-tool-tile--import { background: linear-gradient(180deg, #4a4c55 0%, #35373e 100%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
 .sth-tool-cards { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 28px; }
 .sth-app .sth-tool-card {

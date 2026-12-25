@@ -1,3 +1,4 @@
+import { POLYGON_DEFAULT, spikyMarkup, STAR_DEFAULT } from './logo';
 import { fmt, parsePath, serializePath, splitPathAt, splitSubpaths, type Point } from './pathData';
 import { normalizePath, pieceLength, piecesOf, type Piece } from './vector';
 import { GEOMETRY_ATTRS, deleteHandle, mapShape, moveHandle, rotateShape, scaleShape, shapeBounds, shapeHandles, shapeToPathData } from './shapes';
@@ -434,7 +435,7 @@ function strokeLook(doc: SvgDoc): string {
   return look.length ? ` ${look.join(' ')}` : '';
 }
 
-export type DrawKind = 'rect' | 'ellipse' | 'line';
+export type DrawKind = 'rect' | 'ellipse' | 'line' | 'polygon' | 'star';
 
 /** Rectangle, ellipse (a circle when square) or line tool: a new shape from corner `a` to corner `b`. */
 export function addShape(source: string, kind: DrawKind, a: Point, b: Point): EditResult {
@@ -445,7 +446,8 @@ export function addShape(source: string, kind: DrawKind, a: Point, b: Point): Ed
   const w = x2 - x1;
   const h = y2 - y1;
   let markup: string;
-  if (kind === 'line') markup = `<line x1="${fmt(a[0])}" y1="${fmt(a[1])}" x2="${fmt(b[0])}" y2="${fmt(b[1])}"${extra} />`;
+  if (kind === 'polygon' || kind === 'star') markup = spikyMarkup(kind === 'star' ? STAR_DEFAULT : POLYGON_DEFAULT, x1, y1, w, h, extra);
+  else if (kind === 'line') markup = `<line x1="${fmt(a[0])}" y1="${fmt(a[1])}" x2="${fmt(b[0])}" y2="${fmt(b[1])}"${extra} />`;
   else if (kind === 'rect') markup = `<rect x="${fmt(x1)}" y="${fmt(y1)}" width="${fmt(w)}" height="${fmt(h)}"${extra} />`;
   else if (Math.abs(w - h) < 1e-6) markup = `<circle cx="${fmt(x1 + w / 2)}" cy="${fmt(y1 + h / 2)}" r="${fmt(w / 2)}"${extra} />`;
   else markup = `<ellipse cx="${fmt(x1 + w / 2)}" cy="${fmt(y1 + h / 2)}" rx="${fmt(w / 2)}" ry="${fmt(h / 2)}"${extra} />`;
@@ -520,7 +522,8 @@ export function listColors(doc: SvgDoc): ColorUse[] {
   for (const node of scope) {
     for (const name of ['stroke', 'fill'] as const) {
       const value = attr(node, name);
-      if (!value || value === 'none') continue;
+      // Gradients (logos) aren't one colour: they're changed in the Fill section instead.
+      if (!value || value === 'none' || value.trim().startsWith('url(')) continue;
       const key = `${name}|${value.toLowerCase()}`;
       const hit = map.get(key);
       if (hit) hit.count++;

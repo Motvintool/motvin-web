@@ -94,7 +94,13 @@ describe('paint bucket', () => {
     const painted = paintFace(paper, house, ids(house), roof);
     expect(painted.source).toContain('data-paint="true"');
     expect(isPainted(paper, painted.source, roof)).toBe(true);
-    expect(isPainted(paper, painted.source, faces.find((f) => f.inner[1] > 11)!)).toBe(false);
+    expect(
+      isPainted(
+        paper,
+        painted.source,
+        faces.find((f) => f.inner[1] > 11)!,
+      ),
+    ).toBe(false);
   });
 
   it('finds an area closed in by separate lines', async () => {

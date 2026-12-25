@@ -1,5 +1,5 @@
 import type { ReactNode, SVGProps } from 'react';
-import { cleanAttrs, CONTAINER_TAGS, SHAPE_TAGS, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
+import { cleanAttrs, CONTAINER_TAGS, GRADIENT_TAGS, SHAPE_TAGS, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
 
 /**
  * Draws a parsed icon as React SVG elements — never as raw markup, so a shared
@@ -38,6 +38,15 @@ export function renderChildren(doc: SvgDoc, node: SvgNode, prefix = 'n'): ReactN
     if (SHAPE_TAGS.has(child.tag)) {
       const Tag = child.tag as 'path';
       return <Tag key={key} {...toProps(cleanAttrs(child))} />;
+    }
+    if (GRADIENT_TAGS.has(child.tag)) {
+      // A logo's gradients: drawn as they are (the attributes are already limited to safe gradient ones).
+      const Tag = child.tag as 'linearGradient';
+      return (
+        <Tag key={key} {...toProps(cleanAttrs(child))}>
+          {renderChildren(doc, child, prefix)}
+        </Tag>
+      );
     }
     if (CONTAINER_TAGS.has(child.tag) && child.tag !== 'svg') {
       return (

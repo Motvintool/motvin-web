@@ -1,7 +1,9 @@
 import { fmt, parsePath, serializePath } from './pathData';
 import {
   isEditorAttr,
-  ALLOWED_ATTRS,
+  keepAttr,
+  gradientRef,
+  GRADIENT_TAGS,
   CONTAINER_TAGS,
   SHAPE_TAGS,
   applyEdits,
@@ -57,18 +59,18 @@ function build(doc: SvgDoc, node: SvgNode, isRoot: boolean): TNode {
   const attrs = new Map<string, string>();
   for (const a of node.attrs) {
     if (a.name === 'style') {
-      for (const [k, v] of styleToAttrs(a.value)) if (ALLOWED_ATTRS.has(k) && safeValue(v)) attrs.set(k, v);
+      for (const [k, v] of styleToAttrs(a.value)) if (keepAttr(node.tag, k, v)) attrs.set(k, v);
       continue;
     }
     // The editor's own notes (lock, variable width…) stay while editing; exports drop them: they aren't SVG settings.
-    if ((!ALLOWED_ATTRS.has(a.name) && !isEditorAttr(a.name)) || !safeValue(a.value)) continue;
+    if (!keepAttr(node.tag, a.name, a.value) && !(isEditorAttr(a.name) && safeValue(a.value))) continue;
     if (a.name === 'xmlns' && !isRoot) continue;
     // A style rule wins over the attribute it repeats, so don't let the attribute overwrite it.
     if (!attrs.has(a.name)) attrs.set(a.name, a.value.trim());
   }
   const children = node.children
     .map((id) => doc.nodes[id])
-    .filter((c) => SHAPE_TAGS.has(c.tag) || (CONTAINER_TAGS.has(c.tag) && c.tag !== 'svg'))
+    .filter((c) => SHAPE_TAGS.has(c.tag) || GRADIENT_TAGS.has(c.tag) || (CONTAINER_TAGS.has(c.tag) && c.tag !== 'svg'))
     .map((c) => build(doc, c, false));
   return { tag: node.tag, attrs, children };
 }
@@ -115,9 +117,37 @@ function prune(node: TNode): TNode {
   return { ...node, children: node.children.map(prune).filter((c) => !isEmpty(c)) };
 }
 
+/** Gradients: links to missing ones go, unused ones go, then empty <defs> go. */
+function pruneGradients(root: TNode) {
+  const all: TNode[] = [];
+  const walk = (n: TNode) => {
+    all.push(n);
+    n.children.forEach(walk);
+  };
+  walk(root);
+  const held = new Set(all.filter((n) => n.tag === 'linearGradient' || n.tag === 'radialGradient').map((n) => n.attrs.get('id')));
+  const used = new Set<string>();
+  for (const n of all) {
+    for (const name of ['fill', 'stroke']) {
+      const ref = gradientRef(n.attrs.get(name));
+      if (!ref) continue;
+      if (held.has(ref)) used.add(ref);
+      else n.attrs.delete(name);
+    }
+  }
+  const drop = (n: TNode): TNode => ({
+    ...n,
+    children: n.children
+      .filter((c) => !((c.tag === 'linearGradient' || c.tag === 'radialGradient') && !used.has(c.attrs.get('id') ?? '')))
+      .map(drop)
+      .filter((c) => !(c.tag === 'defs' && !c.children.length)),
+  });
+  root.children = drop(root).children;
+}
+
 /** Moves a stroke or fill every top-level element shares up to the root, then drops repeats. */
 function hoist(root: TNode) {
-  const kids = root.children;
+  const kids = root.children.filter((k) => k.tag !== 'defs');
   if (kids.length) {
     for (const name of PRESENTATION) {
       const first = kids[0].attrs.get(name);
@@ -174,6 +204,7 @@ export function tidySvg(source: string): TidyResult {
   const root: TNode = { ...built, children: built.children.flatMap(unwrapGroups) };
   roundNumbers(root, precision);
   const clean = prune(root);
+  pruneGradients(clean);
   hoist(clean);
 
   clean.attrs.set('xmlns', 'http://www.w3.org/2000/svg');

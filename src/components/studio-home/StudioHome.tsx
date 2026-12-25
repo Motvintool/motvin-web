@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   blankIcon,
+  blankLogo,
   createFile,
   deleteFileForever,
   duplicateFile,
@@ -57,8 +58,13 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
   const [sort, setSort] = useState<FileSort>(() => readSettings().sort);
   const [createOpen, setCreateOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
-  const [tool, setTool] = useState<StudioTool | 'all'>('all');
-  const [toolOpen, setToolOpen] = useState(false);
+  // Icon / Logo tab, like two studios in one: My files and projects show that kind; Trash shows every file.
+  const [kind, setKind] = useState<StudioTool>(() => readSettings().homeTool);
+  const setKindSaved = (k: StudioTool) => {
+    setKind(k);
+    writeSettings({ homeTool: k });
+  };
+  const tool: StudioTool | 'all' = view === 'trash' ? 'all' : kind;
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [moveFor, setMoveFor] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -110,6 +116,12 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
   /** Start a new file with a tool. Each tool adds its own case as it lands. */
   const createWith = (t: StudioTool) => {
     if (t === 'icon') void newIcon();
+    else void newLogo();
+  };
+
+  const newLogo = async () => {
+    const file = await createFile(owner, { name: 'Untitled', source: blankLogo(), tool: 'logo', projectId });
+    router.push(`/studio/icon/${file.id}`);
   };
 
   const newIcon = async (size = readSettings().defaultSize) => {
@@ -125,7 +137,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     const mod = e.metaKey || e.ctrlKey;
     if (!mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n') {
       e.preventDefault();
-      createWith('icon');
+      createWith(kind);
     } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       fileInput.current?.click();
@@ -147,7 +159,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     for (const f of svgs) {
       const text = await f.text();
       if (!parseSvg(text).root) continue;
-      await createFile(owner, { name: slugName(f.name.replace(/\.svg$/i, '')), source: prettifySvg(text), projectId });
+      await createFile(owner, { name: slugName(f.name.replace(/\.svg$/i, '')), source: prettifySvg(text), tool: kind, projectId });
       added++;
     }
     showToast(added ? `Added ${added} file${added === 1 ? '' : 's'}` : 'Those files are not SVGs Studio can read');
@@ -236,6 +248,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     <StudioShell
       owner={owner}
       active={active}
+      tool={kind}
       search={
         <label className="sth-side-search-box">
           <I.search />
@@ -262,7 +275,25 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
       }
     >
       <header className="sth-head">
-        <h1 className="sth-title">{title}</h1>
+        <div className="sth-head-left">
+          <h1 className="sth-title">{title}</h1>
+          {view !== 'trash' && view !== 'templates' && (
+            <div className="sth-seg sth-seg--text sth-kind" role="tablist" aria-label="File kind">
+              {STUDIO_TOOLS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={kind === t.id}
+                  className={kind === t.id ? 'is-on' : ''}
+                  onClick={() => setKindSaved(t.id)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <div className="sth-head-right">
           {view !== 'templates' && (
             <>
@@ -288,23 +319,6 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                   <I.list />
                 </button>
               </div>
-              {view === 'files' && (
-                <div className="sth-rel">
-                  <button type="button" className="sth-btn sth-btn--soft" onClick={() => setToolOpen((v) => !v)} aria-haspopup="menu" aria-expanded={toolOpen}>
-                    {tool === 'all' ? 'All' : STUDIO_TOOLS.find((t) => t.id === tool)?.plural}
-                    <I.chevron />
-                  </button>
-                  <Popover
-                    open={toolOpen}
-                    onClose={() => setToolOpen(false)}
-                    items={[
-                      { label: `All files`, checked: tool === 'all', onSelect: () => setTool('all') },
-                      null,
-                      ...STUDIO_TOOLS.map((t) => ({ label: `${t.plural}`, checked: tool === t.id, onSelect: () => setTool(t.id) })),
-                    ]}
-                  />
-                </div>
-              )}
               <div className="sth-rel">
                 <button type="button" className="sth-btn sth-btn--soft" onClick={() => setSortOpen((v) => !v)} aria-haspopup="menu" aria-expanded={sortOpen}>
                   {SORTS.find((s) => s.value === sort)?.label}
@@ -422,7 +436,8 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
         ) : !loaded ? null : files.length === 0 ? (
           <Empty
             view={view}
-            searching={Boolean(search) || tool !== 'all'}
+            searching={Boolean(search)}
+            kind={kind}
             onCreate={createWith}
             onImport={() => fileInput.current?.click()}
             onProject={() => window.dispatchEvent(new Event(NEW_PROJECT_EVENT))}
@@ -585,6 +600,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
 function Empty({
   view,
   searching,
+  kind,
   onCreate,
   onImport,
   onProject,
@@ -592,6 +608,7 @@ function Empty({
 }: {
   view: View;
   searching: boolean;
+  kind: StudioTool;
   onCreate: (tool: StudioTool) => void;
   onImport: () => void;
   onProject: () => void;
@@ -615,11 +632,11 @@ function Empty({
     <div className="sth-start">
       <h2>Get started</h2>
       <div className="sth-start-list">
-        <button type="button" className="sth-start-row" onClick={() => onCreate(STUDIO_TOOLS[0].id)}>
+        <button type="button" className="sth-start-row" onClick={() => onCreate(kind)}>
           <span className="sth-start-icon">
             <I.pen />
           </span>
-          <span className="sth-start-text">New icon</span>
+          <span className="sth-start-text">New {kind}</span>
           <kbd>N</kbd>
         </button>
         <button type="button" className="sth-start-row" onClick={onImport}>

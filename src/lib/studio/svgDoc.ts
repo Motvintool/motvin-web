@@ -203,7 +203,7 @@ export const NAME_ATTR = 'data-name';
 
 const LAYER_TAGS = /<(path|line|polyline|polygon|circle|ellipse|rect|g)[\s/>]/g;
 const NAMES = /\sdata-name="([^"]*)"/g;
-const AUTO_NAME = /^(Path|Line|Polyline|Polygon|Circle|Ellipse|Rect|Group) \d+$/;
+const AUTO_NAME = /^(Path|Line|Polyline|Polygon|Star|Circle|Ellipse|Rect|Group) \d+$/;
 
 /**
  * Gives every shape and group a lasting name: ones without a name (new, pasted, or from an older file) get the
@@ -217,7 +217,8 @@ export function nameLayers(source: string): string {
   const numbered = auto.filter((n) => AUTO_NAME.test(n));
   if (auto.length === layers && new Set(numbered).size === numbered.length) return source;
   const doc = parseSvg(source);
-  const kindOf = (n: SvgNode) => (n.tag === 'g' ? 'Group' : n.tag.charAt(0).toUpperCase() + n.tag.slice(1));
+  // A star drawn with the Star tool is named so (it's a polygon underneath).
+  const kindOf = (n: SvgNode) => (n.tag === 'g' ? 'Group' : attr(n, 'data-mvs-shape') === 'star' ? 'Star' : n.tag.charAt(0).toUpperCase() + n.tag.slice(1));
   const layerNodes = doc.nodes.filter((n) => SHAPE_TAGS.has(n.tag) || n.tag === 'g');
   const top = new Map<string, number>();
   for (const n of layerNodes) {
@@ -244,7 +245,7 @@ export function nameLayers(source: string): string {
 
 /** The editor's own notes on an element (lock, a painted fill, a variable-width line): kept while editing, never exported. */
 export function isEditorAttr(name: string): boolean {
-  return name === LOCK_ATTR || name === NAME_ATTR || name === 'data-paint' || name.startsWith('data-vw-');
+  return name === LOCK_ATTR || name === NAME_ATTR || name === 'data-paint' || name.startsWith('data-vw-') || name.startsWith('data-mvs-');
 }
 
 /** Whether a node, or a group it sits in, is locked. */
@@ -260,9 +261,66 @@ export function safeValue(value: string): boolean {
   return !/url\s*\(|javascript:|expression\s*\(|[<>]/i.test(value);
 }
 
-/** Allowed attributes of a node, as plain name/value pairs. */
-export function cleanAttrs(node: SvgNode): [string, string][] {
-  return node.attrs.filter((a) => ALLOWED_ATTRS.has(a.name) && safeValue(a.value)).map((a) => [a.name, a.value]);
+/**
+ * Gradients (logos): <defs> holding linear or radial gradients and their stops. Only these tags and the attributes
+ * below are kept, and a fill or stroke may point at one only as `url(#id)` (a gradient in the same file), so a shared
+ * link still can't reach anything outside the icon.
+ */
+export const GRADIENT_TAGS = new Set(['defs', 'linearGradient', 'radialGradient', 'stop']);
+const GRADIENT_ATTRS = new Set([
+  'id',
+  'x1',
+  'y1',
+  'x2',
+  'y2',
+  'cx',
+  'cy',
+  'r',
+  'fx',
+  'fy',
+  'gradientUnits',
+  'gradientTransform',
+  'spreadMethod',
+  'offset',
+  'stop-color',
+  'stop-opacity',
+]);
+const LOCAL_REF = /^url\(#[A-Za-z][\w-]{0,63}\)$/;
+
+/** Whether an attribute may be kept: allowed for its tag, with a safe value (a fill or stroke may name a gradient here). */
+export function keepAttr(tag: string, name: string, value: string): boolean {
+  if (GRADIENT_TAGS.has(tag)) return GRADIENT_ATTRS.has(name) && safeValue(value) && (name !== 'id' || /^[A-Za-z][\w-]{0,63}$/.test(value));
+  if (!ALLOWED_ATTRS.has(name)) return false;
+  if ((name === 'fill' || name === 'stroke') && LOCAL_REF.test(value.trim())) return true;
+  return safeValue(value);
+}
+
+/** The gradient id a fill or stroke value points at, if any. */
+export function gradientRef(value: string | undefined): string | null {
+  const m = value?.trim().match(/^url\(#([A-Za-z][\w-]{0,63})\)$/);
+  return m ? m[1] : null;
+}
+
+/** Ids of the gradients a file holds. */
+export function gradientIds(doc: SvgDoc): Set<string> {
+  return new Set(
+    doc.nodes
+      .filter((n) => n.tag === 'linearGradient' || n.tag === 'radialGradient')
+      .map((n) => n.attrs.find((a) => a.name === 'id')?.value)
+      .filter((v): v is string => !!v),
+  );
+}
+
+/** Allowed attributes of a node, as plain name/value pairs. With `doc`, a fill or stroke naming a gradient the file doesn't hold is dropped. */
+export function cleanAttrs(node: SvgNode, doc?: SvgDoc): [string, string][] {
+  const ids = doc ? gradientIds(doc) : null;
+  return node.attrs
+    .filter((a) => keepAttr(node.tag, a.name, a.value))
+    .filter((a) => {
+      const ref = ids && (a.name === 'fill' || a.name === 'stroke') ? gradientRef(a.value) : null;
+      return !ref || ids!.has(ref);
+    })
+    .map((a) => [a.name, a.value]);
 }
 
 /** Effective (inherited) value of a presentation attribute on a node. */

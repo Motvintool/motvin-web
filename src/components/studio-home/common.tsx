@@ -420,7 +420,7 @@ export function PopoverPanel({
 }
 
 /** A tool's coloured tile with its glyph, as in the Create menu. */
-export function ToolTile({ tool, size = 32 }: { tool: 'icon' | 'import'; size?: number }) {
+export function ToolTile({ tool, size = 32 }: { tool: 'icon' | 'logo' | 'import'; size?: number }) {
   return (
     <span className={`sth-tool-tile sth-tool-tile--${tool}`} style={{ width: size, height: size }} aria-hidden="true">
       {tool === 'icon' ? (
@@ -429,6 +429,12 @@ export function ToolTile({ tool, size = 32 }: { tool: 'icon' | 'import'; size?: 
           <path d="M12 3.5v7.2" />
           <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
           <path d="M9.5 21h5" />
+        </svg>
+      ) : tool === 'logo' ? (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          {/* A brand mark: a ring and a square overlapping. */}
+          <circle cx="9.5" cy="9.5" r="5.5" />
+          <rect x="10.5" y="10.5" width="9" height="9" rx="2" />
         </svg>
       ) : (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">

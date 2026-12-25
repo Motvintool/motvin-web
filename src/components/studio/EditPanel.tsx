@@ -20,6 +20,11 @@ import { shapeHandles } from '@/lib/studio/shapes';
 import { attr, inherited, nodeMarkup, viewBoxOf, type SvgDoc } from '@/lib/studio/svgDoc';
 import { layerNames } from './LayersPanel';
 import { canRound, roundPoints } from '@/lib/studio/points';
+import { DEFAULT_GRADIENT, gradientOf, setGradient, setSpiky, spikyOf, type Gradient } from '@/lib/studio/logo';
+import { addFontFile, listFonts, LOGO_FONTS, removeFont, textOf, type LogoFont, type LogoText, type TextAlign } from '@/lib/studio/text';
+import { ContextMenu, type MenuItem } from './MenuBar';
+import type { StudioTool } from '@/lib/studio/files';
+import { STUDIO_TOOLS } from '@/lib/studio/tools';
 import type { Selection } from './StudioCanvas';
 
 /**
@@ -49,6 +54,26 @@ type Props = {
   icons?: IconsGroup | null;
   /** The open icon's spot on the canvas (X, Y), shown when nothing inside it is selected. */
   place?: { x: number; y: number; onPlace: (x: number, y: number) => void } | null;
+  /** Logo files only: Illustrator-like tools for the picked shapes. */
+  logo?: LogoTools | null;
+};
+
+export type LogoTools = {
+  /** Copies spread evenly around the logo's centre (the count includes the picked shapes). */
+  onRepeat: (count: number) => void;
+  /** A flipped copy across the logo's centre line. */
+  onMirror: (axis: 'h' | 'v') => void;
+  /** A new shape grown (or shrunk, when negative) evenly all round. */
+  onOffset: (by: number, corners: 'round' | 'miter') => void;
+  /** The logo's saved colours. */
+  swatches: string[];
+  onSwatches: (list: string[]) => void;
+  /** Redraws editable text with new settings (typing joins one undo step). */
+  onText: (id: number, text: LogoText) => void;
+  /** Create outlines: the picked text becomes plain paths. */
+  onOutlineText: (ids: number[]) => void;
+  /** A short message for something that couldn't be done (a font file that isn't a font). */
+  onError: (message: string) => void;
 };
 
 export type IconsGroup = {
@@ -95,39 +120,74 @@ export function EditPanel(props: Props) {
   );
 }
 
-/** Edit / Code as icons on a grey track, like Figma's mode buttons; lives in the bottom tool bar. */
-export function ModeSwitch({ mode, onMode }: { mode: PanelMode; onMode: (mode: PanelMode) => void }) {
-  const modes: { id: PanelMode; label: string; icon: ReactNode }[] = [
-    {
-      id: 'edit',
-      label: 'Edit',
-      icon: (
-        <>
-          <path d="M8 3.5v13M3.5 8h13" />
-          <path d="M12.9 12.2l7 2.6c.5.2.5.9 0 1.1l-2.7 1.1c-.2.1-.4.3-.5.5l-1.1 2.7c-.2.5-.9.5-1.1 0l-2.6-7c-.2-.6.4-1.2 1-1z" />
-        </>
-      ),
-    },
+/** The same glyphs as the home page's Create menu: a pen nib for icons, a ring and square for logos. */
+const KIND_ICONS: Record<StudioTool, ReactNode> = {
+  icon: (
+    <>
+      <path d="M12 3.5l5.6 6.2c.5.6.6 1.4.2 2.1L14 18.5h-4l-3.8-6.7c-.4-.7-.3-1.5.2-2.1z" />
+      <path d="M12 3.5v7.2" />
+      <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+      <path d="M9.5 21h5" />
+    </>
+  ),
+  logo: (
+    <>
+      <circle cx="9.5" cy="9.5" r="5.5" />
+      <rect x="10.5" y="10.5" width="9" height="9" rx="2" />
+    </>
+  ),
+};
+
+/**
+ * Icon / Logo / Code, like Figma's Design / Dev buttons, in the bottom tool bar. Icon and Logo show the design panel
+ * and say what the open file is (a logo is a free canvas, no pixel snapping); Code shows the code panel.
+ * `onKind` is left out when the kind can't change (no saved file): then only Icon and Code show.
+ */
+export function ModeSwitch({
+  kind,
+  mode,
+  onKind,
+  onMode,
+}: {
+  kind: StudioTool;
+  mode: PanelMode;
+  onKind?: (kind: StudioTool) => void;
+  onMode: (mode: PanelMode) => void;
+}) {
+  const kinds = onKind ? STUDIO_TOOLS : STUDIO_TOOLS.filter((t) => t.id === kind);
+  const items: { id: string; label: string; on: boolean; icon: ReactNode; pick: () => void }[] = [
+    ...kinds.map((t) => ({
+      id: t.id,
+      label: t.label,
+      on: mode === 'edit' && kind === t.id,
+      icon: KIND_ICONS[t.id],
+      pick: () => {
+        onMode('edit');
+        onKind?.(t.id);
+      },
+    })),
     {
       id: 'code',
       label: 'Code',
+      on: mode === 'code',
       icon: (
         <path d="M8.5 7.5c-1.7 1.4-3 2.7-3.8 3.6-.4.5-.4 1.3 0 1.8.8.9 2.1 2.2 3.8 3.6M15.5 7.5c1.7 1.4 3 2.7 3.8 3.6.4.5.4 1.3 0 1.8-.8.9-2.1 2.2-3.8 3.6M13.2 5.5l-2.4 13" />
       ),
+      pick: () => onMode('code'),
     },
   ];
   return (
     <div className="mvs-mode" role="tablist" aria-label="Panel mode">
-      {modes.map((m) => (
+      {items.map((m) => (
         <button
           key={m.id}
           type="button"
           role="tab"
           aria-label={m.label}
           data-tip={m.label}
-          aria-selected={mode === m.id}
-          className={mode === m.id ? 'is-on' : ''}
-          onClick={() => onMode(m.id)}
+          aria-selected={m.on}
+          className={m.on ? 'is-on' : ''}
+          onClick={m.pick}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             {m.icon}
@@ -140,7 +200,7 @@ export function ModeSwitch({ mode, onMode }: { mode: PanelMode; onMode: (mode: P
 
 /* ================================================================= Edit */
 
-function EditTab({ doc, selection, apply, onDuplicate, onDelete, onConvert, place }: Props) {
+function EditTab({ doc, selection, apply, onDuplicate, onDelete, onConvert, place, logo }: Props) {
   const root = doc.root;
   const hasSel = selection.ids.length > 0;
   const targets = hasSel ? selection.ids : root ? [root.id] : [];
@@ -268,6 +328,57 @@ function EditTab({ doc, selection, apply, onDuplicate, onDelete, onConvert, plac
         )}
       </Section>
 
+      {(() => {
+        // A star or polygon keeps its point count and inner radius editable, like Illustrator's and Figma's.
+        const id = selection.ids.length === 1 ? selection.ids[0] : null;
+        const spec = id !== null ? spikyOf(doc.nodes[id]) : null;
+        if (id === null || !spec) return null;
+        return (
+          <Section title={spec.kind === 'star' ? 'Star' : 'Polygon'}>
+            <Row label="Points">
+              <NumberField
+                value={spec.count}
+                min={3}
+                max={60}
+                step={1}
+                onChange={(v) => apply((src) => setSpiky(src, id, { count: v }), `spiky:count:${id}`)}
+              />
+            </Row>
+            {spec.kind === 'star' && (
+              <Row label="Inner">
+                <NumberField
+                  value={Math.round(spec.ratio * 100)}
+                  suffix="%"
+                  min={5}
+                  max={99}
+                  step={1}
+                  onChange={(v) => apply((src) => setSpiky(src, id, { ratio: v / 100 }), `spiky:ratio:${id}`)}
+                />
+              </Row>
+            )}
+          </Section>
+        );
+      })()}
+
+      {(() => {
+        // Logo text, kept editable until Create outlines, like Illustrator's type.
+        const id = selection.ids.length === 1 ? selection.ids[0] : null;
+        const t = id !== null ? textOf(doc.nodes[id]) : null;
+        if (!logo || id === null || !t) return null;
+        return <TextSection key={id} t={t} onChange={(next) => logo.onText(id, next)} onOutline={() => logo.onOutlineText([id])} onError={logo.onError} />;
+      })()}
+
+      {hasSel && logo && <LogoSection tools={logo} unit={unit} />}
+
+      {logo && (
+        <Swatches
+          list={logo.swatches}
+          used={colors.map((c) => c.value).filter((v) => HEX.test(v))}
+          onChange={logo.onSwatches}
+          onPick={hasSel ? (c, stroke) => (stroke ? set({ stroke: c }) : set({ fill: c })) : undefined}
+        />
+      )}
+
       {!hasSel && (
         <Section title="Colours">
           {colors.length === 0 && <p className="mvs-side-hint">No colours set.</p>}
@@ -387,9 +498,57 @@ function EditTab({ doc, selection, apply, onDuplicate, onDelete, onConvert, plac
         >
           {hasFill && (
             <>
-              <Row label="Colour">
-                <ColorField value={fill} onChange={(v, key) => set({ fill: v }, key)} />
-              </Row>
+              {(() => {
+                // Logos: a solid colour or a gradient, like Illustrator's fill types.
+                const grad = gradientOf(doc, doc.nodes[selection.ids[0]], 'fill');
+                if (!logo && !grad) return null;
+                const solid = grad ? null : fill;
+                const base: Gradient = grad ?? {
+                  ...DEFAULT_GRADIENT,
+                  stops:
+                    solid && solid !== MIXED && solid !== 'currentColor' && solid !== 'black'
+                      ? [{ offset: 0, color: solid }, DEFAULT_GRADIENT.stops[1]]
+                      : DEFAULT_GRADIENT.stops,
+                };
+                const put = (g: Gradient | null, key: string | null = null) => apply((src) => setGradient(src, selection.ids, g, 'fill'), key);
+                const stop = (i: number, color: string, key: string | null) =>
+                  put({ ...base, stops: base.stops.map((st, k) => (k === i ? { ...st, color } : st)) }, key ? `grad:${i}` : null);
+                return (
+                  <>
+                    <Row label="Type">
+                      <Segmented
+                        value={grad ? grad.kind : 'solid'}
+                        options={['solid', 'linear', 'radial']}
+                        labels={['Solid', 'Linear', 'Radial']}
+                        onChange={(v) => put(v === 'solid' ? null : { ...base, kind: v as Gradient['kind'] })}
+                      />
+                    </Row>
+                    {grad && (
+                      <>
+                        <Row label="From">
+                          <ColorField value={grad.stops[0]?.color ?? '#000000'} onChange={(v, key) => stop(0, v, key)} />
+                        </Row>
+                        <Row label="To">
+                          <ColorField
+                            value={grad.stops[grad.stops.length - 1]?.color ?? '#ffffff'}
+                            onChange={(v, key) => stop(grad.stops.length - 1, v, key)}
+                          />
+                        </Row>
+                        {grad.kind === 'linear' && (
+                          <Row label="Angle">
+                            <NumberField value={grad.angle} suffix="°" step={15} onChange={(v) => put({ ...grad, angle: Math.round(v) % 360 }, 'grad:angle')} />
+                          </Row>
+                        )}
+                      </>
+                    )}
+                  </>
+                );
+              })()}
+              {!gradientOf(doc, doc.nodes[selection.ids[0]], 'fill') && (
+                <Row label="Colour">
+                  <ColorField value={fill} onChange={(v, key) => set({ fill: v }, key)} />
+                </Row>
+              )}
               <Row label="Rule">
                 <Segmented
                   value={shared('fill-rule', 'nonzero')}
@@ -807,6 +966,256 @@ function ColorField({ value, onChange }: { value: string; onChange: (value: stri
         </button>
       )}
     </div>
+  );
+}
+
+/**
+ * A logo's saved colours, like Illustrator's swatches: click one to fill the picked shapes (⇧-click: stroke). Add
+ * any colour, or every colour the logo already uses.
+ */
+function Swatches({
+  list,
+  used,
+  onChange,
+  onPick,
+}: {
+  list: string[];
+  used: string[];
+  onChange: (list: string[]) => void;
+  onPick?: (color: string, stroke: boolean) => void;
+}) {
+  // The picker reports every move while open: one open adds one swatch, which follows the picker until it closes.
+  const picking = useRef<string | null>(null);
+  const add = (c: string) => {
+    const color = c.toLowerCase();
+    const rest = list.filter((x) => x !== picking.current && x !== color);
+    picking.current = color;
+    onChange([...rest, color]);
+  };
+  const missing = [...new Set(used.map((c) => c.toLowerCase()))].filter((c) => !list.includes(c));
+  return (
+    <Section
+      title="Swatches"
+      action={
+        <label className="mvs-swatch-add" aria-label="Add swatch">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <input
+            type="color"
+            defaultValue="#6555dc"
+            onChange={(e) => add(e.target.value)}
+            onBlur={() => {
+              picking.current = null;
+            }}
+          />
+        </label>
+      }
+    >
+      {list.length > 0 && (
+        <div className="mvs-swatches">
+          {list.map((c) => (
+            <span key={c} className="mvs-swatch-chip">
+              <button
+                type="button"
+                className="mvs-swatch-dot"
+                style={{ background: c }}
+                aria-label={`Use ${c}`}
+                disabled={!onPick}
+                onClick={(e) => onPick?.(c, e.shiftKey)}
+              />
+              <button type="button" className="mvs-swatch-x" aria-label={`Remove ${c}`} onClick={() => onChange(list.filter((x) => x !== c))}>
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      {missing.length > 0 && (
+        <button type="button" className="mvs-side-btn" onClick={() => onChange([...list, ...missing])}>
+          Add colours from logo
+        </button>
+      )}
+      {!list.length && !missing.length && <p className="mvs-side-hint">Save your brand colours here.</p>}
+    </Section>
+  );
+}
+
+const ALIGN_GLYPHS: Record<TextAlign, ReactNode> = {
+  left: <path d="M4 6h16M4 10h10M4 14h16M4 18h10" />,
+  center: <path d="M4 6h16M7 10h10M4 14h16M7 18h10" />,
+  right: <path d="M4 6h16M10 10h10M4 14h16M10 18h10" />,
+};
+
+/**
+ * Logo type settings, like Illustrator's Character panel: font (ours, or your own font files), size, letter spacing,
+ * line height, alignment and slant. The words are typed on the canvas (double-click the text) or here.
+ */
+function TextSection({
+  t,
+  onChange,
+  onOutline,
+  onError,
+}: {
+  t: LogoText;
+  onChange: (t: LogoText) => void;
+  onOutline: () => void;
+  onError: (message: string) => void;
+}) {
+  const [fonts, setFonts] = useState<LogoFont[]>(LOGO_FONTS);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [draft, setDraft] = useState(t.text);
+  const [seen, setSeen] = useState(t.text);
+  const upload = useRef<HTMLInputElement | null>(null);
+  // Typed on the canvas (or undone): show the new words, unless this box is the one being typed in.
+  if (t.text !== seen) {
+    setSeen(t.text);
+    if (typeof document === 'undefined' || !document.activeElement?.classList.contains('mvs-text-draft')) setDraft(t.text);
+  }
+  useEffect(() => {
+    let live = true;
+    void listFonts().then((list) => live && setFonts(list));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const put = (patch: Partial<LogoText>) => onChange({ ...t, ...patch });
+  const current = fonts.find((f) => f.id === t.font);
+  const items: MenuItem[] = [
+    ...fonts.map((f) => ({ label: f.label, checked: f.id === t.font, onSelect: () => put({ font: f.id }) })),
+    { kind: 'separator' as const },
+    { label: 'Add your own font…', onSelect: () => upload.current?.click() },
+    ...(current?.own
+      ? [
+          {
+            label: `Remove ${current.label}`,
+            onSelect: () =>
+              void removeFont(current.id).then(() => {
+                setFonts((list) => list.filter((f) => f.id !== current.id));
+                put({ font: LOGO_FONTS[1].id });
+              }),
+          },
+        ]
+      : []),
+  ];
+  return (
+    <Section title="Text">
+      <Row label="Font">
+        <button
+          type="button"
+          className="mvs-field mvs-field--wide mvs-font-pick"
+          aria-haspopup="menu"
+          aria-expanded={!!menu}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setMenu(menu ? null : { x: r.left, y: r.bottom + 4 });
+          }}
+        >
+          <span>{current?.label ?? 'Font not in this browser'}</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <path d="m7 10 5 5 5-5" />
+          </svg>
+        </button>
+        <input
+          ref={upload}
+          type="file"
+          accept=".otf,.ttf,.woff"
+          hidden
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (!file) return;
+            void addFontFile(file)
+              .then((f) => {
+                setFonts((list) => [...list, f]);
+                put({ font: f.id });
+              })
+              .catch((err: Error) => onError(err.message));
+          }}
+        />
+        <ContextMenu at={menu} items={items} onClose={() => setMenu(null)} />
+      </Row>
+      <Row label="Text">
+        <textarea
+          className="mvs-field mvs-field--wide mvs-text-draft"
+          rows={Math.min(4, draft.split('\n').length)}
+          value={draft}
+          aria-label="Text"
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (e.target.value.trim()) put({ text: e.target.value });
+          }}
+        />
+      </Row>
+      <Row label="Size">
+        <NumberField value={t.size} min={4} max={2000} step={1} onChange={(v) => put({ size: Math.max(4, Math.round(v)) })} />
+        <NumberField value={t.slant} suffix="°" min={-30} max={30} step={1} onChange={(v) => put({ slant: Math.max(-30, Math.min(30, Math.round(v))) })} />
+      </Row>
+      <Row label="Spacing">
+        <NumberField value={t.spacing} suffix="%" min={-50} max={200} step={1} onChange={(v) => put({ spacing: Math.round(v) })} />
+        <NumberField value={t.leading} suffix="%" min={50} max={300} step={5} onChange={(v) => put({ leading: Math.max(50, Math.round(v)) })} />
+      </Row>
+      <Row label="Align">
+        <div className="mvs-seg" role="radiogroup" aria-label="Text align">
+          {(['left', 'center', 'right'] as TextAlign[]).map((a) => (
+            <button
+              key={a}
+              type="button"
+              role="radio"
+              aria-checked={t.align === a}
+              aria-label={`Align ${a}`}
+              className={t.align === a ? 'is-on' : ''}
+              onClick={() => put({ align: a })}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                {ALIGN_GLYPHS[a]}
+              </svg>
+            </button>
+          ))}
+        </div>
+      </Row>
+      <button type="button" className="mvs-side-btn" onClick={onOutline}>
+        Create outlines
+      </button>
+      <p className="mvs-side-hint">Double-click the text to type on the canvas. Size row: size and slant. Spacing row: letters and lines.</p>
+    </Section>
+  );
+}
+
+/** Logo tools for the picked shapes, like Illustrator's rotate-copy, reflect-copy and Offset Path. */
+function LogoSection({ tools, unit }: { tools: LogoTools; unit: number }) {
+  const [count, setCount] = useState(6);
+  const [by, setBy] = useState(() => Math.max(1, Math.round(unit)));
+  const [corners, setCorners] = useState<'round' | 'miter'>('round');
+  return (
+    <Section title="Logo tools">
+      <Row label="Repeat">
+        <NumberField value={count} min={2} max={72} step={1} suffix="×" onChange={(v) => setCount(Math.round(v))} />
+        <button type="button" className="mvs-side-btn" onClick={() => tools.onRepeat(count)}>
+          Repeat
+        </button>
+      </Row>
+      <Row label="Mirror">
+        <div className="mvs-side-actions mvs-side-actions--two">
+          <button type="button" className="mvs-side-btn" onClick={() => tools.onMirror('h')}>
+            Left ↔ right
+          </button>
+          <button type="button" className="mvs-side-btn" onClick={() => tools.onMirror('v')}>
+            Top ↕ bottom
+          </button>
+        </div>
+      </Row>
+      <Row label="Offset">
+        <NumberField value={by} step={1} onChange={setBy} />
+        <button type="button" className="mvs-side-btn" onClick={() => tools.onOffset(by, corners)} disabled={!by}>
+          Offset
+        </button>
+      </Row>
+      <Row label="Corners">
+        <Segmented value={corners} options={['round', 'miter']} labels={['Round', 'Sharp']} onChange={(v) => setCorners(v as 'round' | 'miter')} />
+      </Row>
+      <p className="mvs-side-hint">Repeat and Mirror copy around the logo’s centre. A minus offset shrinks the shape.</p>
+    </Section>
   );
 }
 

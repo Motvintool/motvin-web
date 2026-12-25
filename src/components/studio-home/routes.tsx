@@ -36,7 +36,18 @@ function FileLoader({ owner, id }: { owner: string; id: string }) {
         if (!f || f.trashedAt !== null) return setState('missing');
         const s = readSettings();
         setState({
-          file: { id: f.id, owner, source: f.source, frames: f.frames, name: f.name, projectId: f.projectId, showGrid: s.showGrid, showPoints: s.showPoints },
+          file: {
+            id: f.id,
+            owner,
+            tool: f.tool,
+            swatches: f.swatches,
+            source: f.source,
+            frames: f.frames,
+            name: f.name,
+            projectId: f.projectId,
+            showGrid: s.showGrid,
+            showPoints: s.showPoints,
+          },
         });
       })
       .catch(() => live && setState('missing'));

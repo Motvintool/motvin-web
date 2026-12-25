@@ -1,7 +1,7 @@
 import { lengthScale, multiply, parseTransform, transformPathData, type Matrix } from './transform';
 import { toCssMask, toDataUrl, toHtmlImg, toJsx, toVue } from '../render/editor';
 import { shapeToPathData } from './shapes';
-import { attr, cleanAttrs, escapeAttr, inherited, parseSvg, SHAPE_TAGS, CONTAINER_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from './svgDoc';
+import { attr, cleanAttrs, escapeAttr, inherited, parseSvg, SHAPE_TAGS, CONTAINER_TAGS, GRADIENT_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from './svgDoc';
 
 /**
  * Icons Studio links and code. A link carries the whole icon in the address
@@ -63,12 +63,16 @@ export function componentName(name: string): string {
 
 /* ------------------------------------------------------------------- code */
 
+/** Shapes, groups and a logo's gradients (an empty <defs> is left out). */
+const keptChild = (c: SvgNode) =>
+  SHAPE_TAGS.has(c.tag) || (GRADIENT_TAGS.has(c.tag) && !(c.tag === 'defs' && !c.children.length)) || (CONTAINER_TAGS.has(c.tag) && c.tag !== 'svg');
+
 function writeNode(doc: SvgDoc, node: SvgNode, depth: number): string {
   const pad = '  '.repeat(depth);
-  const attrs = cleanAttrs(node)
+  const attrs = cleanAttrs(node, doc)
     .map(([k, v]) => ` ${k}="${escapeAttr(v)}"`)
     .join('');
-  const kids = node.children.map((id) => doc.nodes[id]).filter((c) => SHAPE_TAGS.has(c.tag) || (CONTAINER_TAGS.has(c.tag) && c.tag !== 'svg'));
+  const kids = node.children.map((id) => doc.nodes[id]).filter(keptChild);
   if (!kids.length) return `${pad}<${node.tag}${attrs} />`;
   return `${pad}<${node.tag}${attrs}>\n${kids.map((c) => writeNode(doc, c, depth + 1)).join('\n')}\n${pad}</${node.tag}>`;
 }
@@ -79,7 +83,7 @@ export function exportSvg(doc: SvgDoc): string {
   const root = doc.root;
   const pairs = cleanAttrs(root).filter(([k]) => k !== 'xmlns');
   const attrs = [['xmlns', 'http://www.w3.org/2000/svg'], ...pairs].map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('');
-  const kids = root.children.map((id) => doc.nodes[id]).filter((c) => SHAPE_TAGS.has(c.tag) || (CONTAINER_TAGS.has(c.tag) && c.tag !== 'svg'));
+  const kids = root.children.map((id) => doc.nodes[id]).filter(keptChild);
   return `<svg${attrs}>\n${kids.map((c) => writeNode(doc, c, 1)).join('\n')}\n</svg>`;
 }
 

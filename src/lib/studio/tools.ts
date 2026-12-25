@@ -16,7 +16,10 @@ export type StudioToolInfo = {
   tint: string;
 };
 
-export const STUDIO_TOOLS: StudioToolInfo[] = [{ id: 'icon', label: 'Icon', plural: 'Icons', blurb: 'Vector icons on a pixel grid', tint: '#6555dc' }];
+export const STUDIO_TOOLS: StudioToolInfo[] = [
+  { id: 'icon', label: 'Icon', plural: 'Icons', blurb: 'Vector icons on a pixel grid', tint: '#6555dc' },
+  { id: 'logo', label: 'Logo', plural: 'Logos', blurb: 'Logos on a free canvas, any size', tint: '#d9583b' },
+];
 
 export function toolInfo(id: StudioTool): StudioToolInfo {
   return STUDIO_TOOLS.find((t) => t.id === id) ?? STUDIO_TOOLS[0];

@@ -5,7 +5,17 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAuthModal } from '@/components/shared/AuthModal';
 import { useOwner } from '@/components/studio-home/common';
-import { blankIcon, createFile, createProject, listProjects, readSettings, updateFile, type StudioFrame, type StudioProject } from '@/lib/studio/files';
+import {
+  blankIcon,
+  createFile,
+  createProject,
+  listProjects,
+  readSettings,
+  updateFile,
+  type StudioFrame,
+  type StudioProject,
+  type StudioTool,
+} from '@/lib/studio/files';
 import { toDataUrl, toPngDataUrl } from '@/lib/render/editor';
 import {
   addPath,
@@ -31,13 +41,16 @@ import { parsePath, type Point } from '@/lib/studio/pathData';
 import { shapeHandles } from '@/lib/studio/shapes';
 import { continueFrom, joinEnds, openEnds } from '@/lib/studio/points';
 import { CODE_FORMATS, codeFor, componentName, decodeValue, exportSvg, slugName, studioHref, type CodeFormat } from '@/lib/studio/share';
-import { attr, inherited, isLocked, NAME_ATTR, nameLayers, parseSvg, viewBoxOf } from '@/lib/studio/svgDoc';
+import { applyEdits, attr, inherited, isLocked, NAME_ATTR, nameLayers, parseSvg, viewBoxOf } from '@/lib/studio/svgDoc';
 import { convertToStroke, strokeTargets } from '@/lib/studio/centerline';
 import { prettifySvg, tidySvg } from '@/lib/studio/tidy';
-import { EditPanel, ModeSwitch, type PanelMode } from './EditPanel';
+import { EditPanel, ModeSwitch, type LogoTools, type PanelMode } from './EditPanel';
+import { mirrorCopy, repeatAround } from '@/lib/studio/logo';
+import { addText, DEFAULT_TEXT, loadFont, outlineText, setText, textOf } from '@/lib/studio/text';
+import type { TypingState } from './TextTyping';
 import { AssetsPanel } from './AssetsPanel';
 import { isPastableSvg, pasteShapes, shapesToSvg } from '@/lib/studio/clipboard';
-import { booleanShapes, loadPaper, outlineStroke, type BooleanOp } from '@/lib/studio/boolean';
+import { booleanShapes, loadPaper, offsetPath, outlineStroke, type BooleanOp } from '@/lib/studio/boolean';
 import { simplifyPaths } from '@/lib/studio/regions';
 import { pixelFit } from '@/lib/studio/vector';
 import { VectorBar } from './VectorBar';
@@ -126,6 +139,10 @@ export type StudioFileRef = {
   projectId?: string | null;
   showGrid: boolean;
   showPoints: boolean;
+  /** Icon or logo (files made before logos are icons). */
+  tool?: StudioTool;
+  /** A logo's saved colours. */
+  swatches?: string[];
 };
 
 /** One undo step: the whole file as it was (every icon, its name and place) and which icon was open. Like Figma, one
@@ -160,6 +177,9 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     if (file) document.title = `${fileName.trim() || 'Untitled'} · Motvin Studio`;
   }, [file, fileName]);
   const [projectId, setProjectId] = useState(() => file?.projectId ?? null);
+  // Icon or logo: a logo is a free canvas, so nothing snaps to the pixel grid.
+  const [kind, setKind] = useState<StudioTool>(() => file?.tool ?? 'icon');
+  const [swatches, setSwatches] = useState<string[]>(() => file?.swatches ?? []);
   const [frames, setFrames] = useState<StudioFrame[]>(() => (file?.frames?.length ? file.frames : [{ id: newFrameId(), name, source, x: 0, y: 0 }]));
   const [activeId, setActiveId] = useState(() => frames[0].id);
   const [saveState, setSaveState] = useState<SaveState>('saved');
@@ -181,7 +201,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   }, []);
   const [tool, setTool] = useState<Tool>('select');
   // The shape button keeps showing the last shape used, like Figma's.
-  const [lastShape, setLastShape] = useState<'rect' | 'ellipse' | 'line'>('rect');
+  const [lastShape, setLastShape] = useState<'rect' | 'ellipse' | 'line' | 'polygon' | 'star'>('rect');
   // Vector edit mode (Enter or double-click a shape), with Figma's bar of tools over the toolbar.
   const [vector, setVector] = useState<VectorTool | null>(null);
   const [keylines, setKeylines] = useState(false);
@@ -434,6 +454,12 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     setFolders((list) => [...(list ?? []), made].sort((a, b) => a.name.localeCompare(b.name)));
     moveToFolder(made.id);
     flash(`Moved to ${made.name}`);
+  };
+  const changeKind = (k: StudioTool) => {
+    if (!file || k === kind) return;
+    setKind(k);
+    void updateFile(file.owner, file.id, { tool: k }, { touch: false });
+    flash(k === 'logo' ? 'Logo: free canvas, no pixel snapping' : 'Icon: snaps to the pixel grid');
   };
   const moveToFolder = (id: string | null) => {
     if (!file) return;
@@ -841,6 +867,32 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       flash('Could not outline that stroke');
     }
   }, [sel, applyResult, flash]);
+  /** Logo files: Illustrator-like repeat, mirror and offset for the picked shapes, around the logo's centre. */
+  const logoTools = useMemo<LogoTools | null>(() => {
+    if (kind !== 'logo') return null;
+    const [vx, vy, vw, vh] = viewBoxOf(doc);
+    const center: Point = [vx + vw / 2, vy + vh / 2];
+    return {
+      onRepeat: (count) => applyResult(repeatAround(sourceRef.current, sel.ids, count, center)),
+      onMirror: (axis) => applyResult(mirrorCopy(sourceRef.current, sel.ids, axis, center)),
+      swatches,
+      onSwatches: (list) => {
+        setSwatches(list);
+        if (file) void updateFile(file.owner, file.id, { swatches: list }, { touch: false });
+      },
+      onText: (id, t) =>
+        void loadFont(t.font)
+          .then((font) => commit(setText(sourceRef.current, id, font, t), `text:${id}`))
+          .catch(() => flash('Could not load that font')),
+      onOutlineText: (ids) => commit(outlineText(sourceRef.current, ids)),
+      onError: flash,
+      onOffset: (by, corners) =>
+        void offsetPath(sourceRef.current, sel.ids, by, corners)
+          .then((result) => (result.source === sourceRef.current ? flash('Nothing to offset') : applyResult(result)))
+          .catch(() => flash('Could not offset that shape')),
+    };
+  }, [kind, doc, sel, applyResult, flash, swatches, file, commit]);
+
   /** Convert to stroke: the reverse of Outline stroke; a filled outline becomes lines down its middle, with a stroke. */
   const toStroke = useCallback(async () => {
     if (!sel.ids.length) return;
@@ -882,11 +934,15 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     const hiddenNow = sel.ids.every((id) => d.nodes[id] && attr(d.nodes[id], 'visibility') === 'hidden');
     commit(setAttrsOn(sourceRef.current, sel.ids, { visibility: hiddenNow ? null : 'hidden' }));
   }, [sel, commit]);
+  /** Text being typed on the canvas: placed with the Text tool, or opened with a double-click or Enter. */
+  const [typingText, setTypingText] = useState<{ id: number; fresh: boolean } | null>(null);
   /** Vector edit mode is on while something is selected; deselecting leaves it, like Figma. */
   const vectorOn = vector !== null && sel.ids.length > 0 && tool === 'select';
   const enterVector = useCallback(() => {
     if (!sel.ids.length) return;
     const d = parseSvg(sourceRef.current);
+    // Editable text opens for typing instead (its points come with Create outlines).
+    if (sel.ids.length === 1 && textOf(d.nodes[sel.ids[0]])) return setTypingText({ id: sel.ids[0], fresh: false });
     // Point tools work on paths, so rectangles, circles and lines become paths (Figma does the same).
     if (sel.ids.some((id) => d.nodes[id] && d.nodes[id].tag !== 'path')) commit(convertToPath(sourceRef.current, sel.ids));
     void loadPaper();
@@ -943,12 +999,55 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
 
   const chooseTool = useCallback((next: Tool) => {
     penOut.current = null;
-    if (next === 'rect' || next === 'ellipse' || next === 'line') setLastShape(next);
+    if (next === 'rect' || next === 'ellipse' || next === 'line' || next === 'polygon' || next === 'star') setLastShape(next);
     setTool(next);
     setPenPath(null);
     setVector(null);
   }, []);
 
+  /** Logos: the Text tool's click places text there and starts typing (its placeholder picked), like Illustrator. */
+  const textClick = useCallback(
+    (at: Point) => {
+      const [, , vw] = viewBoxOf(doc);
+      const t = { ...DEFAULT_TEXT, text: 'Text', size: Math.max(8, Math.round(vw * 0.15)) };
+      void loadFont(t.font)
+        .then((font) => {
+          const result = addText(sourceRef.current, font, t, at);
+          applyResult(result);
+          chooseTool('select');
+          if (result.select?.length) setTypingText({ id: result.select[0], fresh: true });
+        })
+        .catch(() => flash('Could not load the font'));
+    },
+    [doc, applyResult, chooseTool, flash],
+  );
+  const typing = useMemo<TypingState | null>(() => {
+    // Typing ends when that text is no longer the one picked (another pick, undo, delete).
+    if (!typingText || sel.ids.length !== 1 || sel.ids[0] !== typingText.id || !textOf(doc.nodes[typingText.id])) return null;
+    const id = typingText.id;
+    return {
+      id,
+      fresh: typingText.fresh,
+      onChange: (text) => {
+        const t = textOf(parseSvg(sourceRef.current).nodes[id]);
+        if (!t) return;
+        void loadFont(t.font)
+          .then((font) => commit(setText(sourceRef.current, id, font, { ...t, text }), `text:${id}`))
+          .catch(() => flash('Could not load that font'));
+      },
+      onDone: (text) => {
+        setTypingText(null);
+        // Nothing typed: the empty text goes, like Illustrator.
+        if (!text.trim()) {
+          const n = parseSvg(sourceRef.current).nodes[id];
+          if (n) {
+            commit(applyEdits(sourceRef.current, [{ start: n.start, end: n.end, text: '' }]));
+            setSelection(EMPTY_SELECTION);
+          }
+        }
+      },
+    };
+  }, [typingText, sel, doc, commit, flash]);
   /** Enter or Esc ends the pen, like Figma: the path you drew stays picked as a whole (not its last point). */
   const finishPen = useCallback(() => {
     setSelection((s) => ({ ids: s.ids, point: null }));
@@ -1367,6 +1466,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       } else if (!mod && !e.shiftKey && k === 'v') chooseTool('select');
       else if (!mod && !e.shiftKey && k === 'c') copyMain();
       else if (!mod && k === 'p') chooseTool('pen');
+      else if (!mod && !e.shiftKey && k === 't' && kind === 'logo') chooseTool('text');
       else if (!mod && !e.shiftKey && k === 'r') chooseTool('rect');
       else if (!mod && !e.shiftKey && k === 'o') chooseTool('ellipse');
       else if (!mod && !e.shiftKey && k === 'l') chooseTool('line');
@@ -1379,6 +1479,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [
+    kind,
     finishPen,
     undo,
     commit,
@@ -1542,6 +1643,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         { label: 'Rectangle', shortcut: 'R', checked: tool === 'rect', onSelect: () => chooseTool('rect') },
         { label: 'Ellipse', shortcut: 'O', checked: tool === 'ellipse', onSelect: () => chooseTool('ellipse') },
         { label: 'Line', shortcut: 'L', checked: tool === 'line', onSelect: () => chooseTool('line') },
+        { label: 'Polygon', checked: tool === 'polygon', onSelect: () => chooseTool('polygon') },
+        { label: 'Star', checked: tool === 'star', onSelect: () => chooseTool('star') },
       ],
     },
     {
@@ -1587,7 +1690,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       items: [
         { label: 'Grid', onSelect: () => setShowGrid((v) => !v), checked: showGrid },
         { label: 'Points', onSelect: () => setShowPoints((v) => !v), checked: showPoints },
-        { label: 'Keylines', shortcut: '⇧K', onSelect: () => setKeylines((v) => !v), checked: keylines },
+        { label: kind === 'logo' ? 'Logo grid' : 'Keylines', shortcut: '⇧K', onSelect: () => setKeylines((v) => !v), checked: keylines },
         { label: 'Rulers', shortcut: '⇧R', onSelect: () => setRulers((v) => !v), checked: rulers },
         { kind: 'separator' },
         { label: 'Zoom to fit', shortcut: `${mod}0`, onSelect: () => setFitSignal((n) => n + 1) },
@@ -1727,18 +1830,23 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     {
       // Shape tools, grouped like Figma's: the button shows the one last picked.
       id: 'shape',
-      label: lastShape === 'ellipse' ? 'Ellipse (O)' : lastShape === 'line' ? 'Line (L)' : 'Rectangle (R)',
-      icon: lastShape === 'ellipse' ? ToolIcon.ellipse : lastShape === 'line' ? ToolIcon.line : ToolIcon.rect,
-      active: tool === 'rect' || tool === 'ellipse' || tool === 'line',
+      label: { rect: 'Rectangle (R)', ellipse: 'Ellipse (O)', line: 'Line (L)', polygon: 'Polygon', star: 'Star' }[lastShape],
+      icon: ToolIcon[lastShape],
+      active: tool === 'rect' || tool === 'ellipse' || tool === 'line' || tool === 'polygon' || tool === 'star',
       current: lastShape,
       onClick: () => chooseTool(lastShape),
       group: [
         { id: 'rect', label: 'Rectangle', shortcut: 'R', icon: ToolIcon.rect, active: tool === 'rect', onClick: () => chooseTool('rect') },
         { id: 'ellipse', label: 'Ellipse', shortcut: 'O', icon: ToolIcon.ellipse, active: tool === 'ellipse', onClick: () => chooseTool('ellipse') },
         { id: 'line', label: 'Line', shortcut: 'L', icon: ToolIcon.line, active: tool === 'line', onClick: () => chooseTool('line') },
+        // Polygon and star, like Figma's and Illustrator's: point count and inner radius stay editable in the panel.
+        { id: 'polygon', label: 'Polygon', icon: ToolIcon.polygon, active: tool === 'polygon', onClick: () => chooseTool('polygon') },
+        { id: 'star', label: 'Star', icon: ToolIcon.star, active: tool === 'star', onClick: () => chooseTool('star') },
       ],
     },
     { id: 'pen', label: 'Pen (P)', icon: ToolIcon.pen, active: tool === 'pen', onClick: () => chooseTool('pen') },
+    // Logos get Illustrator-like type: click to place words, drawn as paths you can still edit.
+    ...(kind === 'logo' ? [{ id: 'text', label: 'Text (T)', icon: ToolIcon.text, active: tool === 'text', onClick: () => chooseTool('text') }] : []),
     {
       id: 'path',
       label: 'Path',
@@ -1915,7 +2023,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           <AppMenu
             // eslint-disable-next-line @next/next/no-img-element -- small static logo
             logo={<img src="/ASSET/Icons/nav-icon-motvin-logo.svg" alt="" width={18} height={18} />}
-            name="Icons Studio"
+            name="Vector Studio"
             quick={quickItems}
             menus={menus}
           />
@@ -2045,9 +2153,12 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           onLive={live}
           onPenClick={penClick}
           onPenBend={penBendAt}
+          onTextClick={textClick}
+          typing={typing}
           penFrom={penFrom}
           fitSignal={fitSignal}
-          modes={<ModeSwitch mode={mode} onMode={setMode} />}
+          modes={<ModeSwitch kind={kind} mode={mode} onKind={file ? changeKind : undefined} onMode={setMode} />}
+          pixelSnap={kind === 'icon'}
           vectorTool={vectorOn ? vector : null}
           onEnterVector={enterVector}
           showKeylines={keylines}
@@ -2080,6 +2191,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           onDuplicate={duplicate}
           onDelete={remove}
           onConvert={toPath}
+          logo={logoTools}
           sourceView={sourceView}
           codeView={codeView}
           assetsView={assetsView}

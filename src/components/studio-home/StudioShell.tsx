@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useAuth } from '@/components/shared/AuthProvider';
-import { countFiles, createProject, deleteProject, listProjects, onFilesChange, renameProject, type StudioProject } from '@/lib/studio/files';
+import { countFiles, createProject, deleteProject, listProjects, onFilesChange, renameProject, type StudioProject, type StudioTool } from '@/lib/studio/files';
 import { ConfirmDialog, I, Popover, type ConfirmRequest } from './common';
 
 /**
@@ -19,13 +19,15 @@ type Props = {
   active: string;
   /** The files search, shown under the account between two lines (like Framer). */
   search?: ReactNode;
+  /** The home page's Icon / Logo tab: My files and project counts follow it. */
+  tool?: StudioTool;
   children: ReactNode;
 };
 
 /** Ask the sidebar to open its New project box (the empty page's quick-start list sends it). */
 export const NEW_PROJECT_EVENT = 'motvin-studio:new-project';
 
-export function StudioShell({ owner, active, search, children }: Props) {
+export function StudioShell({ owner, active, search, tool, children }: Props) {
   const { theme, setTheme } = useStudioTheme();
   const { user, signOut } = useAuth();
   const router = useRouter();
@@ -40,10 +42,10 @@ export function StudioShell({ owner, active, search, children }: Props) {
   const [drawer, setDrawer] = useState(false);
 
   const load = useCallback(async () => {
-    const [p, c] = await Promise.all([listProjects(owner), countFiles(owner)]);
+    const [p, c] = await Promise.all([listProjects(owner), countFiles(owner, tool)]);
     setProjects(p);
     setCounts(c);
-  }, [owner]);
+  }, [owner, tool]);
 
   useEffect(() => {
     let live = true;

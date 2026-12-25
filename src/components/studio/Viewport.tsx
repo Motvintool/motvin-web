@@ -12,6 +12,7 @@ import { shapeHandles } from '@/lib/studio/shapes';
 import { fmt } from '@/lib/studio/pathData';
 import { attr, isLocked, viewBoxOf, type SvgDoc } from '@/lib/studio/svgDoc';
 import { RenameLabel } from './RenameLabel';
+import type { TypingState } from './TextTyping';
 import { EMPTY_SELECTION, FRAME_SELECTION, PAD_FRAC, StudioCanvas, type Selection, type Tool } from './StudioCanvas';
 
 /**
@@ -87,6 +88,12 @@ type Props = {
   onPenBend: (out: Point) => void;
   /** The last point of the path the pen is drawing, for the line to the pointer. */
   penFrom?: Point | null;
+  /** Icons snap to the pixel grid; a logo's free canvas doesn't. */
+  pixelSnap?: boolean;
+  /** The Text tool's click (logos). */
+  onTextClick?: (at: Point) => void;
+  /** Text being typed on the canvas (logos). */
+  typing?: TypingState | null;
   /** Bumped by View → Zoom to fit. */
   fitSignal: number;
   /** The Edit / Code / Assets switch, at the toolbar's right end like Figma's mode buttons. */
@@ -142,6 +149,9 @@ export function Viewport({
   onPenClick,
   onPenBend,
   penFrom = null,
+  pixelSnap = true,
+  onTextClick,
+  typing,
   fitSignal,
   modes,
   zoomSlot,
@@ -1082,6 +1092,9 @@ export function Viewport({
             onPenClick={onPenClick}
             onPenBend={onPenBend}
             penFrom={penFrom}
+            pixelSnap={pixelSnap}
+            onTextClick={onTextClick}
+            typing={typing}
           />
           {(frameOn || resizing) && (
             <>

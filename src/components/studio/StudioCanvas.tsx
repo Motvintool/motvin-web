@@ -26,6 +26,8 @@ import { CutMark, VectorLayer, type VectorTool } from './VectorLayer';
 import { evenSpacing, nearestOnLines, type Box, type Gap } from '@/lib/studio/snap';
 import { insertPointAt, nearestOn, pathSegs, piecesOf, pointOn, setPathSegs, type Piece } from '@/lib/studio/vector';
 import { isSmoothPoint, openEnds, setPointSmooth, transformPointsIn } from '@/lib/studio/points';
+import { TEXT_ATTR } from '@/lib/studio/text';
+import { TextTyping, type TypingState } from './TextTyping';
 
 /** `frame` = the icon's frame itself is selected (no shapes), like a Figma frame. */
 export type Selection = {
@@ -37,17 +39,17 @@ export type Selection = {
 };
 export const EMPTY_SELECTION: Selection = { ids: [], point: null };
 export const FRAME_SELECTION: Selection = { ids: [], point: null, frame: true };
-export type Tool = 'select' | 'pen' | 'hand' | DrawKind;
+export type Tool = 'select' | 'pen' | 'hand' | 'text' | DrawKind;
 /** Rectangle (R), ellipse (O) and line (L): drag on the canvas to draw. */
 /** Shapes the selection box changes in place of their points. */
 const BOXED_TAGS = new Set(['rect', 'circle', 'ellipse']);
-export const DRAW_TOOLS: readonly DrawKind[] = ['rect', 'ellipse', 'line'];
+export const DRAW_TOOLS: readonly DrawKind[] = ['rect', 'ellipse', 'line', 'polygon', 'star'];
 const isDraw = (tool: Tool): tool is DrawKind => (DRAW_TOOLS as readonly string[]).includes(tool);
 /** Room around the icon frame, as a share of its size, so edge points stay grabbable. */
 export const PAD_FRAC = 0.06;
 
 /** ⌘ (Ctrl on Windows) held: place freely, off the pixel grid and guides. */
-const free = (event: { metaKey: boolean; ctrlKey: boolean }) => event.metaKey || event.ctrlKey;
+const freeKey = (event: { metaKey: boolean; ctrlKey: boolean }) => event.metaKey || event.ctrlKey;
 
 type Drag =
   | {
@@ -153,6 +155,12 @@ type Props = {
   onPenClick: (at: Point) => void;
   onPenBend: (out: Point) => void;
   penFrom?: Point | null;
+  /** Icons snap to the pixel grid; a logo's free canvas doesn't. */
+  pixelSnap?: boolean;
+  /** The Text tool's click (logos). */
+  onTextClick?: (at: Point) => void;
+  /** Text being typed on the canvas (logos). */
+  typing?: TypingState | null;
   /** A shape tool finished drawing: select the new shape and go back to Move, like Figma. */
   onDrawn?: (ids: number[]) => void;
   /** Vector edit mode's tool (Figma's bar over the toolbar), or null outside it. */
@@ -186,6 +194,9 @@ export function StudioCanvas({
   onPenClick,
   onPenBend,
   penFrom = null,
+  pixelSnap = true,
+  onTextClick,
+  typing,
   onDrawn,
   vectorTool = null,
   onEnterVector,
@@ -202,6 +213,8 @@ export function StudioCanvas({
   const pad = Math.max(vw, vh) * PAD_FRAC;
   const unit = (vw + pad * 2) / pxWidth; // viewBox units per screen pixel
   const step = snapStep(doc);
+  // ⌘ (Ctrl) skips snapping; a logo's free canvas never snaps to the pixel grid.
+  const free = (event: { metaKey: boolean; ctrlKey: boolean }) => !pixelSnap || freeKey(event);
 
   useEffect(() => {
     const el = svgRef.current;
@@ -823,6 +836,12 @@ export function StudioCanvas({
       startDrag(event, { mode: 'draw', kind: tool, base: doc.source, from: snap(toSvg(event), free(event)), started: false });
       return;
     }
+    if (tool === 'text') {
+      // Logos: a click places text there (its top-left corner), like Illustrator's type tool.
+      event.stopPropagation();
+      onTextClick?.(snap(toSvg(event), free(event)));
+      return;
+    }
     if (tool === 'pen') {
       event.stopPropagation();
       // Clicking near the first point of the path being drawn lands exactly on it, so the path can close.
@@ -1103,7 +1122,7 @@ export function StudioCanvas({
   return (
     <svg
       ref={svgRef}
-      className={`mvs-canvas${tool === 'pen' ? ' is-pen' : ''}${isDraw(tool) ? ' is-draw' : ''}${vt ? ` is-v-${vt}` : ''}`}
+      className={`mvs-canvas${tool === 'pen' ? ' is-pen' : ''}${tool === 'text' ? ' is-text' : ''}${isDraw(tool) ? ' is-draw' : ''}${vt ? ` is-v-${vt}` : ''}`}
       style={{ width, height }}
       viewBox={`${vx - pad} ${vy - pad} ${vw + pad * 2} ${vh + pad * 2}`}
       onPointerDown={onBackgroundDown}
@@ -1138,7 +1157,7 @@ export function StudioCanvas({
     >
       <rect x={vx} y={vy} width={vw} height={vh} className="mvs-canvas-board" />
       {grid}
-      {showKeylines && <Keylines x={vx} y={vy} w={vw} h={vh} />}
+      {showKeylines && (pixelSnap ? <Keylines x={vx} y={vy} w={vw} h={vh} /> : <LogoGrid x={vx} y={vy} w={vw} h={vh} />)}
 
       {/* Halo under each selected element. */}
       <g {...look} className="mvs-halos" pointerEvents="none">
@@ -1161,6 +1180,9 @@ export function StudioCanvas({
         <g {...look} className="mvs-art" pointerEvents="none">
           {renderChildren(doc, doc.root)}
         </g>
+      )}
+      {typing && doc.nodes[typing.id] && (
+        <TextTyping key={typing.id} node={doc.nodes[typing.id]} fresh={typing.fresh} onChange={typing.onChange} onDone={typing.onDone} />
       )}
 
       {/* Path line, like Figma: a thin accent line along each picked shape, drawn over the ink. */}
@@ -1264,6 +1286,9 @@ export function StudioCanvas({
         doc.shapes
           // A variable-width line's points are its outline's: it's changed with the Variable width tool instead.
           .filter((n) => !(bb && selected.has(n.id) && BOXED_TAGS.has(n.tag)) && !grouped.has(n.id) && attr(n, 'data-vw-d') === undefined)
+          // Logos are busy (text, many curves): points show on the picked shape only, like Illustrator. Editable
+          // text shows none: it's changed in the Text section until Create outlines.
+          .filter((n) => (pixelSnap || selected.has(n.id)) && attr(n, TEXT_ATTR) === undefined)
           .map((n) => (
             <NodeHandles
               key={`h${n.id}`}
@@ -1448,6 +1473,37 @@ function SplitGuide({ guide, unit, step }: { guide: NonNullable<SplitPreview>; u
         ) : (
           <circle cx={guide.cut[0]} cy={guide.cut[1]} r={unit * 3.5} className="mvs-cut-dot" vectorEffect="non-scaling-stroke" />
         ))}
+    </g>
+  );
+}
+
+/**
+ * A logo's construction grid (⇧K on a logo), like the ones logo designers draw: centre lines and diagonals, thirds,
+ * golden-ratio lines, and golden-ratio circles (each 1/φ of the one before) round the centre.
+ */
+function LogoGrid({ x, y, w, h }: { x: number; y: number; w: number; h: number }) {
+  const phi = (1 + Math.sqrt(5)) / 2;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const r0 = Math.min(w, h) / 2;
+  const radii = [0, 1, 2, 3, 4].map((k) => r0 / phi ** k);
+  const gx = [x + w / phi, x + w - w / phi];
+  const gy = [y + h / phi, y + h - h / phi];
+  const tx = [x + w / 3, x + (2 * w) / 3];
+  const ty = [y + h / 3, y + (2 * h) / 3];
+  const lines = [
+    `M${x} ${y}L${x + w} ${y + h}M${x + w} ${y}L${x} ${y + h}M${cx} ${y}V${y + h}M${x} ${cy}H${x + w}`,
+    ...tx.map((v) => `M${v} ${y}V${y + h}`),
+    ...ty.map((v) => `M${x} ${v}H${x + w}`),
+  ].join('');
+  const golden = [...gx.map((v) => `M${v} ${y}V${y + h}`), ...gy.map((v) => `M${x} ${v}H${x + w}`)].join('');
+  return (
+    <g className="mvs-keylines mvs-logo-grid" pointerEvents="none" fill="none">
+      <path d={lines} vectorEffect="non-scaling-stroke" />
+      <path d={golden} vectorEffect="non-scaling-stroke" className="is-golden" />
+      {radii.map((r) => (
+        <circle key={r} cx={cx} cy={cy} r={r} vectorEffect="non-scaling-stroke" className="is-golden" />
+      ))}
     </g>
   );
 }

@@ -453,6 +453,16 @@ export const ToolIcon = {
       <rect x="4.5" y="4.5" width="15" height="15" rx="2.5" />
     </Glyph>
   ),
+  polygon: () => (
+    <Glyph>
+      <path d="M12 4.5l7.6 13.4c.3.6-.1 1.1-.7 1.1H5.1c-.6 0-1-.5-.7-1.1z" />
+    </Glyph>
+  ),
+  star: () => (
+    <Glyph>
+      <path d="M12 4l2.4 5.1 5.6.7-4.1 3.8 1.1 5.5L12 16.4l-5 2.7 1.1-5.5L4 9.8l5.6-.7z" />
+    </Glyph>
+  ),
   ellipse: () => (
     <Glyph>
       <circle cx="12" cy="12" r="7.5" />
@@ -472,6 +482,11 @@ export const ToolIcon = {
           strokeWidth="1.42"
         />
       </g>
+    </Glyph>
+  ),
+  text: () => (
+    <Glyph>
+      <path d="M5.5 6.5V5h13v1.5M12 5v14M9.5 19h5" />
     </Glyph>
   ),
   pen: () => (

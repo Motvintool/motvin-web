@@ -2,7 +2,19 @@ import type { EditResult } from './edit';
 import { pathMarkup } from './edit';
 import { parsePath, serializePath } from './pathData';
 import { shapeToPathData } from './shapes';
-import { applyEdits, attr, inherited, parseSvg, removeNodeEdit, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from './svgDoc';
+import {
+  applyEdits,
+  attr,
+  inherited,
+  NAME_ATTR,
+  parseSvg,
+  removeNodeEdit,
+  setAttrEdit,
+  SHAPE_TAGS,
+  viewBoxOf,
+  type SvgDoc,
+  type SvgNode,
+} from './svgDoc';
 
 /**
  * Boolean shapes (Union, Subtract, Intersect, Exclude) and Outline stroke, like
@@ -272,4 +284,53 @@ export async function outlineStroke(source: string, ids: number[]): Promise<Edit
       shift += e.text.length - (e.end - e.start);
     });
   return { source: next, select: after.shapes.filter((s) => starts.has(s.start)).map((s) => s.id) };
+}
+
+/**
+ * Offset path, like Illustrator's: a new shape grown (positive `by`) or shrunk (negative) evenly all round each
+ * picked shape, with round or sharp corners. The copy sits just above its shape, with the same look, and is picked.
+ */
+export async function offsetPath(source: string, ids: number[], by: number, corners: 'round' | 'miter' = 'round'): Promise<EditResult> {
+  const doc = parseSvg(source);
+  const nodes = chosenShapes(doc, ids);
+  if (!nodes.length || !by) return { source, select: ids };
+  const paper = await paperScope();
+  const copies: { after: SvgNode; markup: string }[] = [];
+  for (const n of nodes) {
+    // The band all round the outline, as wide as the offset on each side: outline stroke of a stroke 2 × |by| wide.
+    const widened = applyEdits(source, [
+      setAttrEdit(n, 'stroke', '#000'),
+      setAttrEdit(n, 'stroke-width', String(Math.abs(by) * 2)),
+      setAttrEdit(n, 'stroke-linejoin', corners),
+      setAttrEdit(n, 'stroke-miterlimit', '10'),
+    ]);
+    const band = await outlineStroke(widened, [n.id]);
+    const bandNode = band.select?.length ? parseSvg(band.source).nodes[band.select[0]] : null;
+    const bandD = bandNode ? attr(bandNode, 'd') : null;
+    if (!bandD) continue;
+    const area = new paper.CompoundPath(shapeToPathData(n) ?? '');
+    const ring = new paper.CompoundPath(bandD);
+    ring.fillRule = 'evenodd';
+    const result = by > 0 ? area.unite(ring, { insert: false }) : area.subtract(ring, { insert: false });
+    const d = tidyD(result.pathData);
+    area.remove();
+    ring.remove();
+    result.remove();
+    if (!d) continue;
+    let markup = pathMarkup(n, d).replace(new RegExp(`\\s${NAME_ATTR}="[^"]*"`), '');
+    if (/[Mm][^Mm]*[Mm]/.test(d) && attr(n, 'fill-rule') === undefined) markup = markup.replace('<path ', '<path fill-rule="evenodd" ');
+    copies.push({ after: n, markup });
+  }
+  if (!copies.length) return { source, select: ids };
+  const out = applyEdits(
+    source,
+    // Like Illustrator's Offset Path, each copy goes right behind its shape, so the shape stays on top.
+    copies.map((c) => {
+      const lineStart = source.lastIndexOf('\n', c.after.start - 1) + 1;
+      const indent = /^[ \t]*$/.test(source.slice(lineStart, c.after.start)) ? source.slice(lineStart, c.after.start) : '';
+      return { start: c.after.start, end: c.after.start, text: `${c.markup}\n${indent}` };
+    }),
+  );
+  // Each copy takes its shape's place: its id is the shape's own, plus the copies already placed before it.
+  return { source: out, select: copies.map((c, k) => c.after.id + k) };
 }

@@ -1488,6 +1488,8 @@ body .mvs-app .mvs-viewport .mvs-canvas.is-v-cut .mvs-cut-catch { cursor: crossh
 .mvs-width-bar.is-ghost { opacity: 0.55; }
 .mvs-keylines rect, .mvs-keylines circle, .mvs-keylines path { stroke: rgba(242, 72, 34, 0.45); stroke-width: 1; }
 .mvs-keylines .is-safe { stroke: rgba(var(--st-accent-rgb), 0.35); stroke-dasharray: 3 3; }
+.mvs-logo-grid path:not(.is-golden) { stroke: rgba(242, 72, 34, 0.3); }
+.mvs-logo-grid .is-golden { stroke: rgba(var(--st-accent-rgb), 0.5); }
 /* Cursors for the vector tools. */
 body .mvs-app .mvs-viewport .mvs-canvas.is-v-lasso .mvs-lasso-catch { cursor: crosshair; }
 body .mvs-app .mvs-viewport .mvs-canvas.is-v-cut .mvs-seg-hit { cursor: crosshair; }
@@ -1637,3 +1639,30 @@ body .mvs-app .mvs-viewport .mvs-canvas.is-v-width .mvs-width-bar circle { curso
 }
 /* An empty colour box (Auto / None) shows a see-through checker. */
 .mvs-swatch.is-empty { background: repeating-conic-gradient(var(--st-edge) 0 25%, var(--st-surface) 0 50%) 0 0 / 8px 8px; }
+
+/* Logo swatches: round colour chips; a small × shows on hover to remove one. */
+.mvs-swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.mvs-swatch-chip { position: relative; }
+.mvs-app .mvs-swatch-dot { display: block; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.12); cursor: pointer; }
+.mvs-app .mvs-swatch-dot:disabled { cursor: default; }
+.mvs-app .mvs-swatch-x {
+  position: absolute; top: -5px; right: -5px; display: none; place-items: center; width: 14px; height: 14px; padding: 0; border: 0;
+  border-radius: 50%; background: var(--st-solid); color: #fff; font-size: 11px; line-height: 1; cursor: pointer;
+}
+.mvs-swatch-chip:hover .mvs-swatch-x { display: grid; }
+.mvs-swatch-add { position: relative; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--mvs-muted); cursor: pointer; }
+.mvs-swatch-add:hover { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-swatch-add input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+/* Logo Text tool: a text cursor over the canvas. */
+body .mvs-app .mvs-viewport .mvs-canvas.is-text { cursor: text; }
+
+/* Logo text: the font picker opens our menu; the canvas text box is see-through over the drawing. */
+.mvs-app .mvs-font-pick { display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; cursor: pointer; }
+.mvs-app .mvs-font-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app textarea.mvs-text-draft { height: auto; min-height: 28px; padding-top: 5px; padding-bottom: 5px; resize: none; line-height: 18px; font-family: inherit; }
+.mvs-typing textarea {
+  display: block; width: 100%; margin: 0; padding: 0; border: 0; outline: none; resize: none; overflow: hidden; white-space: pre;
+  background: transparent; color: transparent; caret-color: var(--mvs-accent); transform-origin: 0 100%;
+}
+.mvs-typing textarea::selection { background: rgba(var(--st-accent-rgb), 0.35); color: transparent; }
