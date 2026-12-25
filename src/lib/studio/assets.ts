@@ -1,35 +1,181 @@
-import { toPngDataUrl } from '@/lib/render/editor';
 import { iconSize } from './edit';
-import { codeFor, componentName, exportSvg, slugName } from './share';
+import { CODE_FORMATS, codeFor, componentName, exportSvg, slugName, type CodeFormat } from './share';
 import { parseSvg } from './svgDoc';
 
-/** What the Assets panel downloads: the icon as an SVG file, a PNG, or a React component. */
-export type AssetFormat = 'svg' | 'png' | 'react';
-export const PNG_SCALES = [1, 2, 3, 4] as const;
+/**
+ * What the Assets panel downloads. Like Figma's export rows: each row is a format and a size, and one Download gets
+ * every row (one file, or a ZIP when there are more). A shared look (colour, padding, background) applies to all.
+ */
+
+export type ImageFormat = 'png' | 'jpg' | 'webp';
+export type AssetFormat = 'svg' | ImageFormat | 'ico' | Exclude<CodeFormat, 'svg' | 'html' | 'css'>;
+export const ASSET_FORMATS: { value: AssetFormat; label: string }[] = [
+  { value: 'svg', label: 'SVG' },
+  { value: 'png', label: 'PNG' },
+  { value: 'jpg', label: 'JPG' },
+  { value: 'webp', label: 'WebP' },
+  { value: 'ico', label: 'ICO' },
+  ...CODE_FORMATS.filter((f) => !['svg', 'html', 'css'].includes(f.value)).map((f) => ({ value: f.value as AssetFormat, label: f.label })),
+];
+export const isImage = (f: AssetFormat): f is ImageFormat => f === 'png' || f === 'jpg' || f === 'webp';
+export const isCode = (f: AssetFormat) => !isImage(f) && f !== 'svg' && f !== 'ico';
+
+/** Sizes: a scale of the icon (1x–4x), or an exact width in pixels. */
+export const ASSET_SIZES = ['1x', '2x', '3x', '4x', '16', '24', '32', '48', '64', '128', '256', '512', '1024'] as const;
+export const sizeLabel = (size: string) => (size.endsWith('x') ? size : `${size} px`);
+
+export type ExportRow = { format: AssetFormat; size: string };
+export type BackgroundShape = 'square' | 'rounded' | 'circle';
+export type ExportLook = {
+  /** Replaces currentColor (null keeps it, so the icon takes the text colour where it's used). */
+  color: string | null;
+  /** Space around the icon, in icon pixels. */
+  padding: number;
+  /** A tile behind the icon, in every format (null is see-through; JPG then gets white). */
+  background: string | null;
+  /** The tile's shape: square, rounded like an app icon, or a circle. */
+  shape: BackgroundShape;
+};
+export const DEFAULT_LOOK: ExportLook = { color: null, padding: 0, background: null, shape: 'rounded' };
 
 export type IconAsset = { name: string; source: string };
+export type AssetOut = { filename: string; blob: Blob };
 
-/** One icon as a downloadable file. PNGs are `scale` × the icon's own pixel size, drawn in Motvin ink. */
-export async function assetFile(icon: IconAsset, format: AssetFormat, scale: number): Promise<{ filename: string; blob: Blob }> {
-  const svg = exportSvg(parseSvg(icon.source));
-  if (format === 'react') {
-    return { filename: `${componentName(icon.name)}.jsx`, blob: new Blob([codeFor(svg, 'react', icon.name)], { type: 'text/plain' }) };
+/** The icon's SVG with the look worked in: colour, padding (a bigger box around it), and a background tile. */
+export function lookSvg(source: string, look: ExportLook): string {
+  let svg = exportSvg(parseSvg(source));
+  if (look.color) svg = svg.replace(/currentColor/g, look.color);
+  if (look.padding > 0) {
+    const doc = parseSvg(svg);
+    const root = doc.root;
+    const vb = root?.attrs.find((a) => a.name === 'viewBox');
+    if (root && vb) {
+      const [x, y, w, h] = vb.value
+        .trim()
+        .split(/[\s,]+/)
+        .map(Number);
+      const p = look.padding;
+      const { w: pw, h: ph } = iconSize(svg);
+      const k = pw / w;
+      const next = `${x - p} ${y - p} ${w + 2 * p} ${h + 2 * p}`;
+      svg = svg.slice(0, vb.valueStart) + next + svg.slice(vb.valueEnd);
+      svg = svg
+        .replace(/(<svg\b[^>]*?\swidth=")([\d.]+)(")/, (_, a, v, b) => `${a}${Number((Number(v) + 2 * p * k).toFixed(3))}${b}`)
+        .replace(/(<svg\b[^>]*?\sheight=")([\d.]+)(")/, (_, a, v, b) => `${a}${Number((Number(v) + 2 * p * (ph / h)).toFixed(3))}${b}`);
+    }
   }
-  if (format === 'svg') return { filename: `${slugName(icon.name)}.svg`, blob: new Blob([svg], { type: 'image/svg+xml' }) };
-  const size = Math.round(iconSize(icon.source).w * scale);
-  // currentColor has no colour inside an image, so the PNG uses Motvin ink.
-  const url = await toPngDataUrl(svg.replace(/currentColor/g, '#0b0c0e'), size);
-  const blob = await (await fetch(url)).blob(); // a data: address, read locally
-  return { filename: `${slugName(icon.name)}${scale === 1 ? '' : `@${scale}x`}.png`, blob };
+  if (look.background) {
+    // The tile covers the whole (padded) box, drawn first so the icon sits on top.
+    const vb = parseSvg(svg).root?.attrs.find((at) => at.name === 'viewBox');
+    if (vb) {
+      const [x, y, w, h] = vb.value
+        .trim()
+        .split(/[\s,]+/)
+        .map(Number);
+      const tile =
+        look.shape === 'circle'
+          ? `<circle cx="${x + w / 2}" cy="${y + h / 2}" r="${Math.min(w, h) / 2}" fill="${look.background}" stroke="none"/>`
+          : `<rect x="${x}" y="${y}" width="${w}" height="${h}"${look.shape === 'rounded' ? ` rx="${Number((Math.min(w, h) * 0.22).toFixed(3))}"` : ''} fill="${look.background}" stroke="none"/>`;
+      svg = svg.replace(/(<svg\b[^>]*>)/, `$1${tile}`);
+    }
+  }
+  return svg;
 }
 
-/** Every icon in one ZIP, same format and scale; names that repeat get -2, -3… */
-export async function assetsZip(icons: IconAsset[], format: AssetFormat, scale: number): Promise<Blob> {
+/** Pixel size for a row: the icon's own size times a scale, or an exact width (height keeps the shape). */
+export function pixelSize(svg: string, size: string): { w: number; h: number } {
+  const { w, h } = iconSize(svg);
+  if (size.endsWith('x')) {
+    const k = Number(size.slice(0, -1)) || 1;
+    return { w: Math.round(w * k), h: Math.round(h * k) };
+  }
+  const width = Number(size) || w;
+  return { w: width, h: Math.round((width * h) / w) };
+}
+
+const EXT: Partial<Record<AssetFormat, string>> = { svg: 'svg', png: 'png', jpg: 'jpg', webp: 'webp', ico: 'ico' };
+
+/** The file name a row makes: icon-name@2x.png, icon-name-64.png, IconName.jsx… */
+export function assetName(name: string, row: ExportRow): string {
+  if (isCode(row.format)) {
+    const f = CODE_FORMATS.find((c) => c.value === row.format)!;
+    return row.format === 'android' ? `ic_${slugName(name).replace(/-/g, '_')}.xml` : `${componentName(name)}.${f.ext}`;
+  }
+  const suffix = row.format === 'ico' || row.format === 'svg' || row.size === '1x' ? '' : row.size.endsWith('x') ? `@${row.size}` : `-${row.size}`;
+  return `${slugName(name)}${suffix}.${EXT[row.format]}`;
+}
+
+/** Draws an SVG to an image file of the given pixel size. */
+async function raster(svg: string, w: number, h: number, type: 'image/png' | 'image/jpeg' | 'image/webp'): Promise<Blob> {
+  // currentColor has no colour inside an image, so images use Motvin ink unless a colour was chosen.
+  const ink = svg.replace(/currentColor/g, '#0b0c0e');
+  const image = new Image();
+  await new Promise<void>((resolve, reject) => {
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error('Could not draw the icon'));
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(ink)}`;
+  });
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas unavailable');
+  const fill = type === 'image/jpeg' ? '#ffffff' : null;
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fillRect(0, 0, w, h);
+  }
+  ctx.drawImage(image, 0, 0, w, h);
+  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not make the image'))), type, 0.92));
+}
+
+/** A Windows / browser .ico holding PNGs at 16, 32 and 48 px. */
+async function icoFile(svg: string): Promise<Blob> {
+  const sizes = [16, 32, 48];
+  const pngs = await Promise.all(sizes.map(async (s) => new Uint8Array(await (await raster(svg, s, s, 'image/png')).arrayBuffer())));
+  const head = new DataView(new ArrayBuffer(6 + 16 * sizes.length));
+  head.setUint16(0, 0, true);
+  head.setUint16(2, 1, true); // icon
+  head.setUint16(4, sizes.length, true);
+  let offset = head.byteLength;
+  sizes.forEach((s, i) => {
+    const at = 6 + 16 * i;
+    head.setUint8(at, s % 256);
+    head.setUint8(at + 1, s % 256);
+    head.setUint16(at + 4, 1, true); // colour planes
+    head.setUint16(at + 6, 32, true); // bits per pixel
+    head.setUint32(at + 8, pngs[i].byteLength, true);
+    head.setUint32(at + 12, offset, true);
+    offset += pngs[i].byteLength;
+  });
+  return new Blob([head.buffer, ...pngs.map((p) => p.buffer as ArrayBuffer)], { type: 'image/x-icon' });
+}
+
+/** One icon, one export row, as a file. */
+export async function assetFile(icon: IconAsset, row: ExportRow, look: ExportLook): Promise<AssetOut> {
+  const svg = lookSvg(icon.source, look);
+  const filename = assetName(icon.name, row);
+  if (row.format === 'svg') {
+    if (row.size === '1x') return { filename, blob: new Blob([svg], { type: 'image/svg+xml' }) };
+    const { w, h } = pixelSize(svg, row.size);
+    const sized = svg.replace(/(<svg\b[^>]*?\s)width="[^"]*"/, `$1width="${w}"`).replace(/(<svg\b[^>]*?\s)height="[^"]*"/, `$1height="${h}"`);
+    return { filename, blob: new Blob([sized], { type: 'image/svg+xml' }) };
+  }
+  if (row.format === 'ico') return { filename, blob: await icoFile(svg) };
+  if (isImage(row.format)) {
+    const { w, h } = pixelSize(svg, row.size);
+    const type = row.format === 'png' ? 'image/png' : row.format === 'jpg' ? 'image/jpeg' : 'image/webp';
+    return { filename, blob: await raster(svg, w, h, type) };
+  }
+  return { filename, blob: new Blob([codeFor(svg, row.format as CodeFormat, icon.name)], { type: 'text/plain' }) };
+}
+
+/** Files into one ZIP; names that repeat get -2, -3… */
+async function zipFiles(files: AssetOut[]): Promise<Blob> {
   const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const used = new Set<string>();
-  for (const icon of icons) {
-    const { filename, blob } = await assetFile(icon, format, scale);
+  for (const { filename, blob } of files) {
     let name = filename;
     const dot = filename.lastIndexOf('.');
     for (let n = 2; used.has(name); n++) name = `${filename.slice(0, dot)}-${n}${filename.slice(dot)}`;
@@ -37,4 +183,12 @@ export async function assetsZip(icons: IconAsset[], format: AssetFormat, scale: 
     zip.file(name, blob);
   }
   return zip.generateAsync({ type: 'blob' });
+}
+
+/** Every row for every icon given: one file when that's all it is, else a ZIP named `zipName`. */
+export async function exportAssets(icons: IconAsset[], rows: ExportRow[], look: ExportLook, zipName: string): Promise<AssetOut> {
+  const files: AssetOut[] = [];
+  for (const icon of icons) for (const row of rows) files.push(await assetFile(icon, row, look));
+  if (files.length === 1) return files[0];
+  return { filename: `${zipName}.zip`, blob: await zipFiles(files) };
 }

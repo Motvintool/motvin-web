@@ -85,6 +85,8 @@ type Props = {
   onPenClick: (at: Point) => void;
   /** Dragging out from the pen's new point: bends the path through it. */
   onPenBend: (out: Point) => void;
+  /** The last point of the path the pen is drawing, for the line to the pointer. */
+  penFrom?: Point | null;
   /** Bumped by View → Zoom to fit. */
   fitSignal: number;
   /** The Edit / Code / Assets switch, at the toolbar's right end like Figma's mode buttons. */
@@ -139,6 +141,7 @@ export function Viewport({
   onLive,
   onPenClick,
   onPenBend,
+  penFrom = null,
   fitSignal,
   modes,
   zoomSlot,
@@ -1078,6 +1081,7 @@ export function Viewport({
             onLive={onLive}
             onPenClick={onPenClick}
             onPenBend={onPenBend}
+            penFrom={penFrom}
           />
           {(frameOn || resizing) && (
             <>

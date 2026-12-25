@@ -69,9 +69,26 @@ export function flipNodes(source: string, ids: number[], axis: 'h' | 'v'): strin
   );
 }
 
+/** Removes elements. A group left with nothing in it goes too (and so on up), like Figma. */
 export function deleteNodes(source: string, ids: number[]): string {
   const doc = parseSvg(source);
-  const nodes = ids.map((id) => doc.nodes[id]).filter((n) => n && n !== doc.root);
+  const gone = new Set(ids.filter((id) => doc.nodes[id] && doc.nodes[id] !== doc.root));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const id of [...gone]) {
+      const parent = doc.nodes[id].parent === null ? null : doc.nodes[doc.nodes[id].parent!];
+      if (!parent || parent === doc.root || parent.tag !== 'g' || gone.has(parent.id)) continue;
+      if (parent.children.every((c) => gone.has(c))) {
+        gone.add(parent.id);
+        grew = true;
+      }
+    }
+  }
+  const inGone = (n: SvgNode) => {
+    for (let p = n.parent; p !== null; p = doc.nodes[p].parent) if (gone.has(p)) return true;
+    return false;
+  };
+  const nodes = [...gone].map((id) => doc.nodes[id]).filter((n) => !inGone(n));
   return applyEdits(
     source,
     nodes.map((n) => removeNodeEdit(source, n)),
@@ -290,22 +307,24 @@ export function pathMarkup(node: SvgNode, d: string): string {
  * either can be picked, sized and dragged alone. The rest of the path stays as it was. A cut loop (a ring opened)
  * stays put, since it's still one piece. Gives the path's id plus the new layers' ids to keep selected.
  */
-export function separateCut(source: string, nodeId: number, spot: Point): EditResult {
+export function separateCut(source: string, nodeId: number, spot: Point | Point[]): EditResult {
   const doc = parseSvg(source);
   const node = doc.nodes[nodeId];
   if (!node || node.tag !== 'path') return { source, select: [nodeId] };
   const parts = splitSubpaths(parsePath(attr(node, 'd') ?? '')).map((p) => serializePath(p));
-  const near = (a: Point) => Math.abs(a[0] - spot[0]) < 1e-3 && Math.abs(a[1] - spot[1]) < 1e-3;
+  // A drag-cut can cut a path in several places at once: every piece touching any of the spots goes its own way.
+  const spots: Point[] = typeof spot[0] === 'number' ? [spot as Point] : (spot as Point[]);
+  const near = (a: Point) => spots.some((q) => Math.abs(a[0] - q[0]) < 1e-3 && Math.abs(a[1] - q[1]) < 1e-3);
   const touches = parts.map((d) => {
     const ps = piecesOf(normalizePath(d));
     return ps.length > 0 && (near(ps[0].p0) || near(ps[ps.length - 1].p3));
   });
   const cut = parts.filter((_, i) => touches[i]);
-  if (cut.length !== 2) return { source, select: [nodeId] };
+  if (cut.length < 2) return { source, select: [nodeId] };
   const rest = parts.filter((_, i) => !touches[i]);
   // The path keeps the rest; if the cut line was all it had, it keeps the first half.
   const keep = rest.length ? rest.join('') : cut[0];
-  const added = rest.length ? cut : [cut[1]];
+  const added = rest.length ? cut : cut.slice(1);
   const indent = '\n' + (source.slice(source.lastIndexOf('\n', node.start - 1) + 1, node.start).match(/^\s*/)?.[0] ?? '  ');
   const edits: TextEdit[] = [setAttrEdit(node, 'd', keep), { start: node.end, end: node.end, text: added.map((d) => indent + pathMarkup(node, d)).join('') }];
   return { source: applyEdits(source, edits), select: [nodeId, ...added.map((_, k) => nodeId + 1 + k)] };

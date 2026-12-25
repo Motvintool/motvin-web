@@ -119,7 +119,14 @@ export function StudioSettings({ owner }: { owner: string }) {
               </div>
               <div className="sth-seg sth-seg--text" role="radiogroup" aria-label="New icon size">
                 {SIZES.map((s) => (
-                  <button key={s} type="button" role="radio" aria-checked={settings.defaultSize === s} className={settings.defaultSize === s ? 'is-on' : ''} onClick={() => save({ defaultSize: s })}>
+                  <button
+                    key={s}
+                    type="button"
+                    role="radio"
+                    aria-checked={settings.defaultSize === s}
+                    className={settings.defaultSize === s ? 'is-on' : ''}
+                    onClick={() => save({ defaultSize: s })}
+                  >
                     {s}
                   </button>
                 ))}
@@ -143,8 +150,18 @@ export function StudioSettings({ owner }: { owner: string }) {
                 }}
               />
             </div>
-            <Toggle label="Show the pixel grid" help="When a file opens. View → Grid switches it any time." on={settings.showGrid} onChange={(v) => save({ showGrid: v })} />
-            <Toggle label="Show points" help="Path points on every element, not just the selected one." on={settings.showPoints} onChange={(v) => save({ showPoints: v })} />
+            <Toggle
+              label="Show the pixel grid"
+              help="When a file opens. View → Grid switches it any time."
+              on={settings.showGrid}
+              onChange={(v) => save({ showGrid: v })}
+            />
+            <Toggle
+              label="Show points"
+              help="Path points on every element, not just the selected one."
+              on={settings.showPoints}
+              onChange={(v) => save({ showPoints: v })}
+            />
           </section>
 
           <section id="storage" className="sth-card-box">
@@ -161,10 +178,16 @@ export function StudioSettings({ owner }: { owner: string }) {
               <span className="sth-badge">Coming soon</span>
             </div>
             <p className="sth-help">
-              Files stay on this computer, in this browser. They don&rsquo;t sync to your other devices yet, and clearing this site&rsquo;s data removes them. Keep a backup in Google Drive or as a file.
+              Files stay on this computer, in this browser. They don&rsquo;t sync to your other devices yet, and clearing this site&rsquo;s data removes them.
+              Keep a backup in Google Drive or as a file.
             </p>
             <div className="sth-actions">
-              <button type="button" className="sth-btn sth-btn--soft" disabled={busy !== null} onClick={() => void run('export', async () => `Downloaded a backup of ${await downloadBackup()} files`)}>
+              <button
+                type="button"
+                className="sth-btn sth-btn--soft"
+                disabled={busy !== null}
+                onClick={() => void run('export', async () => `Downloaded a backup of ${await downloadBackup()} files`)}
+              >
                 Download backup
               </button>
               <button type="button" className="sth-btn sth-btn--soft" disabled={busy !== null} onClick={() => importRef.current?.click()}>
@@ -201,7 +224,11 @@ export function StudioSettings({ owner }: { owner: string }) {
                     body: `${counts.all + counts.trash} file${counts.all + counts.trash === 1 ? '' : 's'} and your projects are removed for good. Download a backup first if you might want them.`,
                     action: 'Delete everything',
                     danger: true,
-                    onConfirm: () => void run('delete', async () => { await deleteAllLocal(owner); return 'All files deleted from this browser'; }),
+                    onConfirm: () =>
+                      void run('delete', async () => {
+                        await deleteAllLocal(owner);
+                        return 'All files deleted from this browser';
+                      }),
                   })
                 }
               >
@@ -214,19 +241,44 @@ export function StudioSettings({ owner }: { owner: string }) {
             <h2>Google Drive</h2>
             <div className="sth-service">
               <span className="sth-service-logo" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="22" height="22"><path fill="#0f9d58" d="M8 3h8l6 10h-8z" /><path fill="#4285f4" d="M22 13l-4 7H6l4-7z" /><path fill="#f4b400" d="M8 3l6 10-4 7-8-7z" opacity=".9" /></svg>
+                <svg viewBox="0 0 24 24" width="22" height="22">
+                  <path fill="#0f9d58" d="M8 3h8l6 10h-8z" />
+                  <path fill="#4285f4" d="M22 13l-4 7H6l4-7z" />
+                  <path fill="#f4b400" d="M8 3l6 10-4 7-8-7z" opacity=".9" />
+                </svg>
               </span>
               <div className="sth-service-text">
                 <strong>Google Drive</strong>
-                <small>{drive ? `Connected as ${drive} for this visit` : 'Back up all your files to a “Motvin Studio” folder in your Drive, and bring them back on any computer. Studio can only see files it made.'}</small>
+                <small>
+                  {drive
+                    ? `Connected as ${drive} for this visit`
+                    : 'Back up all your files to a “Motvin Studio” folder in your Drive, and bring them back on any computer. Studio can only see files it made.'}
+                </small>
               </div>
               {driveAvailable ? (
                 drive ? (
-                  <button type="button" className="sth-btn sth-btn--soft" onClick={() => { disconnectDrive(); setDrive(null); }}>
+                  <button
+                    type="button"
+                    className="sth-btn sth-btn--soft"
+                    onClick={() => {
+                      disconnectDrive();
+                      setDrive(null);
+                    }}
+                  >
                     Disconnect
                   </button>
                 ) : (
-                  <button type="button" className="sth-btn sth-btn--primary" disabled={busy !== null} onClick={() => void run('connect', async () => { await connectDrive(); return 'Google Drive connected'; })}>
+                  <button
+                    type="button"
+                    className="sth-btn sth-btn--primary"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      void run('connect', async () => {
+                        await connectDrive();
+                        return 'Google Drive connected';
+                      })
+                    }
+                  >
                     Connect
                   </button>
                 )
@@ -240,7 +292,12 @@ export function StudioSettings({ owner }: { owner: string }) {
                   type="button"
                   className="sth-btn sth-btn--soft"
                   disabled={busy !== null || !counts.all}
-                  onClick={() => void run('backup', async () => { const r = await backupToDrive(owner); return `Backed up ${r.files} file${r.files === 1 ? '' : 's'} to Google Drive`; })}
+                  onClick={() =>
+                    void run('backup', async () => {
+                      const r = await backupToDrive(owner);
+                      return `Backed up ${r.files} file${r.files === 1 ? '' : 's'} to Google Drive`;
+                    })
+                  }
                 >
                   {busy === 'backup' ? 'Backing up…' : 'Back up to Drive now'}
                 </button>
@@ -248,7 +305,12 @@ export function StudioSettings({ owner }: { owner: string }) {
                   type="button"
                   className="sth-btn sth-btn--soft"
                   disabled={busy !== null}
-                  onClick={() => void run('restore', async () => { const r = await restoreFromDrive(owner); return `Brought back ${r.files} file${r.files === 1 ? '' : 's'} from Google Drive`; })}
+                  onClick={() =>
+                    void run('restore', async () => {
+                      const r = await restoreFromDrive(owner);
+                      return `Brought back ${r.files} file${r.files === 1 ? '' : 's'} from Google Drive`;
+                    })
+                  }
                 >
                   {busy === 'restore' ? 'Restoring…' : 'Restore from Drive'}
                 </button>

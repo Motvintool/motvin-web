@@ -91,7 +91,10 @@ function SignIn() {
 
         <button type="button" className="sth-signin-google" disabled={busy} onClick={() => void attempt(signInWithGoogle)}>
           <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="currentColor" d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.8h5.4a4.6 4.6 0 01-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.3zM12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 1-3.4 1-2.6 0-4.8-1.8-5.6-4.1H3.1v2.6A10 10 0 0012 22zM6.4 14a6 6 0 010-3.9V7.5H3.1a10 10 0 000 9zM12 6c1.5 0 2.8.5 3.8 1.5l2.9-2.9A10 10 0 003.1 7.5L6.4 10C7.2 7.8 9.4 6 12 6z" />
+            <path
+              fill="currentColor"
+              d="M21.6 12.2c0-.7-.1-1.4-.2-2H12v3.8h5.4a4.6 4.6 0 01-2 3v2.5h3.2c1.9-1.7 3-4.3 3-7.3zM12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.5c-.9.6-2 1-3.4 1-2.6 0-4.8-1.8-5.6-4.1H3.1v2.6A10 10 0 0012 22zM6.4 14a6 6 0 010-3.9V7.5H3.1a10 10 0 000 9zM12 6c1.5 0 2.8.5 3.8 1.5l2.9-2.9A10 10 0 003.1 7.5L6.4 10C7.2 7.8 9.4 6 12 6z"
+            />
           </svg>
           Continue with Google
         </button>
@@ -140,22 +143,44 @@ function SignIn() {
           </button>
         </form>
 
-        {error && <p className="sth-signin-error" role="alert">{error}</p>}
-        {note && <p className="sth-signin-note" role="status">{note}</p>}
+        {error && (
+          <p className="sth-signin-error" role="alert">
+            {error}
+          </p>
+        )}
+        {note && (
+          <p className="sth-signin-note" role="status">
+            {note}
+          </p>
+        )}
 
         {step === 'password' && (
           <div className="sth-signin-links">
-            <button type="button" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(null); }}>
+            <button
+              type="button"
+              onClick={() => {
+                setMode(mode === 'login' ? 'register' : 'login');
+                setError(null);
+              }}
+            >
               {mode === 'login' ? 'New to Motvin? Create an account' : 'Have an account? Log in'}
             </button>
             {mode === 'login' && (
-              <button type="button" disabled={busy} onClick={() => void attempt(async () => { await sendPasswordReset(email.trim()); setNote(`We sent a reset link to ${email.trim()}.`); })}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void attempt(async () => {
+                    await sendPasswordReset(email.trim());
+                    setNote(`We sent a reset link to ${email.trim()}.`);
+                  })
+                }
+              >
                 Forgot password?
               </button>
             )}
           </div>
         )}
-
       </div>
 
       <p className="sth-signin-fine">
@@ -182,10 +207,10 @@ export function relTime(at: number, now = Date.now()): string {
 }
 
 /** The icon as a safe image (only allow-listed SVG parts, so nothing runs). */
-export function thumbUrl(source: string): string | null {
+export function thumbUrl(source: string, ink = '#0b0c0e'): string | null {
   const svg = exportSvg(parseSvg(source));
   if (!svg) return null;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.replace(/currentColor/g, '#0b0c0e'))}`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.replace(/currentColor/g, ink))}`;
 }
 
 export function formatBytes(n: number): string {
@@ -219,7 +244,16 @@ export function Toast({ message }: { message: string | null }) {
 /* ------------------------------------------------------------------- menu */
 
 /** `checked` marks the chosen option in a pick-one menu (sort, filter, move). */
-export type MenuItem = { label: string; onSelect: () => void; danger?: boolean; disabled?: boolean; hint?: string; checked?: boolean } | null;
+export type MenuItem = {
+  label: string;
+  onSelect: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  hint?: string;
+  checked?: boolean;
+  /** A side menu that opens on hover (like Spline's Theme ›); onSelect is not used then. */
+  items?: MenuItem[];
+} | null;
 
 /** A small floating menu; closes on outside click, Escape or after a choice. */
 export function Popover({
@@ -241,6 +275,8 @@ export function Popover({
       {items.map((item, i) =>
         item === null ? (
           <div key={`sep${i}`} className="sth-pop-sep" />
+        ) : item.items ? (
+          <SubMenu key={item.label} item={item} onClose={onClose} />
         ) : (
           <button
             key={item.label}
@@ -261,6 +297,81 @@ export function Popover({
         ),
       )}
     </PopoverPanel>
+  );
+}
+
+/** A row that opens a side menu on hover, focus or click (pick-one items show a tick). */
+function SubMenu({ item, onClose }: { item: NonNullable<MenuItem>; onClose: () => void }) {
+  // Where the side menu sits on screen: fixed, so a scrolling sidebar never cuts it off.
+  const [at, setAt] = useState<{ top: number; left: number } | null>(null);
+  const open = at !== null;
+  const setOpen = (next: boolean | ((v: boolean) => boolean), row?: HTMLElement | null) => {
+    const want = typeof next === 'function' ? next(open) : next;
+    const r = (row ?? rowRef.current)?.getBoundingClientRect();
+    setAt(want && r ? { top: r.top - 6, left: r.right + 10 } : null);
+  };
+  const rowRef = useRef<HTMLButtonElement | null>(null);
+  const sub = item.items ?? [];
+  const picks = sub.some((s) => s && s.checked !== undefined);
+  return (
+    <div className="sth-pop-subwrap" onPointerEnter={() => setOpen(true)} onPointerLeave={() => setOpen(false)}>
+      <button
+        ref={rowRef}
+        type="button"
+        role="menuitem"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={`sth-pop-item${open ? ' is-open' : ''}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+        onKeyDown={(e) => e.key === 'ArrowRight' && setOpen(true)}
+      >
+        <span className="sth-pop-label">{item.label}</span>
+        <span className="sth-pop-more">
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M10 7l5 5-5 5" />
+          </svg>
+        </span>
+      </button>
+      {open && (
+        <div className="sth-pop sth-pop-sub" role="menu" style={at} onKeyDown={(e) => e.key === 'ArrowLeft' && setOpen(false)}>
+          {sub.map((s, i) =>
+            s === null ? (
+              <div key={`sep${i}`} className="sth-pop-sep" />
+            ) : (
+              <button
+                key={s.label}
+                type="button"
+                role={picks ? 'menuitemradio' : 'menuitem'}
+                aria-checked={picks ? !!s.checked : undefined}
+                disabled={s.disabled}
+                className="sth-pop-item"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                  s.onSelect();
+                }}
+              >
+                {picks && <span className="sth-pop-check">{s.checked && <I.check />}</span>}
+                <span className="sth-pop-label">{s.label}</span>
+              </button>
+            ),
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -374,7 +485,17 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | 
 /* Soft, rounded glyphs: round caps and joins, curved corners, nothing sharp. */
 function G({ children, size = 18 }: { children: ReactNode; size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
       {children}
     </svg>
   );
@@ -461,6 +582,21 @@ export const I = {
     <G>
       <path d="M12 15.5V5M7.5 9.5L12 5l4.5 4.5" />
       <path d="M4.5 15v1.5A2.5 2.5 0 0 0 7 19h10a2.5 2.5 0 0 0 2.5-2.5V15" />
+    </G>
+  ),
+  /** The Studio Pen tool's nib (toolbar), point at the top-left, scaled in to sit with the other glyphs. */
+  pen: () => (
+    <G>
+      <g transform="translate(12 12) scale(0.86) translate(-12 -12)" strokeWidth="1.9">
+        <path d="M12.1369 11.6987L3.38802 2.94986M21.4382 14.3395L18.615 6.3613C18.5134 6.0734 18.339 5.8167 18.1088 5.61612C17.8786 5.41555 17.6004 5.27792 17.3013 5.21661L4.59926 2.58782C4.38341 2.54341 4.15992 2.55329 3.94883 2.61656C3.73775 2.67984 3.54567 2.79454 3.38985 2.95036C3.23403 3.10618 3.11933 3.29826 3.05605 3.50934C2.99278 3.72043 2.9829 3.94392 3.02731 4.15977L5.6561 16.8618C5.78121 17.4701 6.21646 17.9666 6.80079 18.1755L14.779 21L21.4382 14.3395Z" />
+        <circle cx="12.137" cy="11.699" r="1.331" fill="currentColor" stroke="none" />
+      </g>
+    </G>
+  ),
+  folderPlus: () => (
+    <G>
+      <path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.2c.7 0 1.3.3 1.8.8l1 1.2c.5.5 1.1.8 1.8.8H18a2.5 2.5 0 0 1 2.5 2.5v6.2A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5z" />
+      <path d="M12 10.5v5M9.5 13h5" />
     </G>
   ),
   icon: () => (

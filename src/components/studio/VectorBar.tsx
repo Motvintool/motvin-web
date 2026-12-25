@@ -30,7 +30,13 @@ function G({ children }: { children: ReactNode }) {
 export const VectorIcon = {
   move: () => (
     <G>
-      <path d="M5.5 4.5l5.8 14.2c.3.7 1.2.6 1.4-.1l1.6-5.1 5.1-1.6c.7-.2.8-1.1.1-1.4z" />
+      {/* The toolbar's soft cursor (Move), so both bars use the same icon. */}
+      <g transform="translate(3.6 3.6) scale(1.2)">
+        <path
+          d="M13.246 4.973c0-1.126-10.832-5.333-12.222-3.945C-.362 2.413 3.902 13.25 5.02 13.25c1.303 0 2.068-4.965 2.377-5.854c.886-.313 5.849-1.115 5.849-2.423"
+          strokeWidth="1.42"
+        />
+      </g>
     </G>
   ),
   lasso: () => (

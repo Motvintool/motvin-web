@@ -5,12 +5,24 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 /** File / Edit / View / Share menus. Click opens; hovering moves between open menus. */
 
 export type MenuItem =
-  { kind?: 'item'; label: string; shortcut?: string; onSelect: () => void; disabled?: boolean; checked?: boolean; icon?: ReactNode } | { kind: 'separator' };
+  | {
+      kind?: 'item';
+      label: string;
+      shortcut?: string;
+      onSelect: () => void;
+      disabled?: boolean;
+      checked?: boolean;
+      icon?: ReactNode;
+      /** A side menu that opens on hover (onSelect is then not used). */
+      items?: MenuItem[];
+    }
+  | { kind: 'separator' };
 
 export type Menu = { label: string; items: MenuItem[] };
 
 /** The rows of a menu; shared by the menu bar and the right-click menu so both look the same. */
 export function MenuList({ items, onDone }: { items: MenuItem[]; onDone: () => void }) {
+  const [sub, setSub] = useState<{ label: string; row: DOMRect } | null>(null);
   // The check column only in menus that have checkable items (View), so others line up with the edge.
   const checks = items.some((it) => it.kind !== 'separator' && it.checked !== undefined);
   // No line at the start or end of a menu, and never two in a row (items that are left out leave none behind).
@@ -20,10 +32,42 @@ export function MenuList({ items, onDone }: { items: MenuItem[]; onDone: () => v
       {rows.map((item, k) =>
         item.kind === 'separator' ? (
           <div key={`s${k}`} className="mvs-menu-sep" role="separator" />
+        ) : item.items ? (
+          <div key={item.label} className="mvs-menu-subrow">
+            <button
+              type="button"
+              role="menuitem"
+              aria-haspopup="menu"
+              aria-expanded={sub?.label === item.label}
+              className={`mvs-menu-item${sub?.label === item.label ? ' is-open' : ''}`}
+              disabled={item.disabled}
+              onPointerEnter={(e) => setSub({ label: item.label, row: e.currentTarget.getBoundingClientRect() })}
+              onClick={(e) => setSub({ label: item.label, row: e.currentTarget.getBoundingClientRect() })}
+            >
+              {checks && <span className="mvs-menu-check" />}
+              {item.icon && <span className="mvs-menu-icon">{item.icon}</span>}
+              <span className="mvs-menu-label">{item.label}</span>
+              <svg
+                className="mvs-appmenu-more"
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M10.2 8c1.5 1.4 2.6 2.6 3.2 3.3.4.4.4 1 0 1.4-.6.7-1.7 1.9-3.2 3.3" />
+              </svg>
+            </button>
+            {sub?.label === item.label && <SideMenu row={sub.row} items={item.items} onDone={onDone} />}
+          </div>
         ) : (
           <button
             key={item.label}
             type="button"
+            onPointerEnter={() => setSub(null)}
             role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
             aria-checked={item.checked}
             className="mvs-menu-item"
@@ -41,6 +85,31 @@ export function MenuList({ items, onDone }: { items: MenuItem[]; onDone: () => v
         ),
       )}
     </>
+  );
+}
+
+/** A side menu beside its row: to the right, or to the left when there's no room; kept inside the window. */
+function SideMenu({ row, items, onDone }: { row: DOMRect; items: MenuItem[]; onDone: () => void }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const right = row.right + 10;
+    const x = right + r.width + 8 > window.innerWidth ? Math.max(8, row.left - r.width - 10) : right;
+    const y = Math.max(8, Math.min(row.top - 6, window.innerHeight - r.height - 8));
+    setPos({ x, y });
+  }, [row]);
+  return (
+    <div
+      ref={ref}
+      className="mvs-menu-pop mvs-context mvs-menu-side"
+      role="menu"
+      style={{ left: pos?.x ?? row.right, top: pos?.y ?? row.top, visibility: pos ? 'visible' : 'hidden' }}
+    >
+      <MenuList items={items} onDone={onDone} />
+    </div>
   );
 }
 
@@ -290,12 +359,12 @@ export function AppMenu({ logo, name, quick, menus }: { logo: ReactNode; name: s
                       <span className="mvs-menu-label">{menu.label}</span>
                       <svg
                         className="mvs-appmenu-more"
-                        width="14"
-                        height="14"
+                        width="18"
+                        height="18"
                         viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
-                        strokeWidth="2"
+                        strokeWidth="1.8"
                         strokeLinecap="round"
                         aria-hidden="true"
                       >
@@ -448,6 +517,13 @@ export const ToolIcon = {
         <path d="M34.928 60H47.5a8.5 8.5 0 0 0 0-17h-20C21.149 43 16 37.851 16 31.5S21.149 20 27.5 20h21.572" />
         <path d="M24.536 66a6.928 6.928 0 1 0 6.928-12a6.928 6.928 0 0 0-6.928 12m28-40a6.928 6.928 0 1 0 6.928-12a6.928 6.928 0 0 0-6.928 12" />
       </g>
+    </Glyph>
+  ),
+  toStroke: () => (
+    <Glyph>
+      {/* A filled outline (the capsule) and the single line down its middle that it becomes. */}
+      <path d="M7 7.5h10a4.5 4.5 0 0 1 0 9H7a4.5 4.5 0 0 1 0-9Z" />
+      <path d="M7.5 12h9" />
     </Glyph>
   ),
   flipH: () => (

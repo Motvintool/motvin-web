@@ -92,6 +92,128 @@ export function faceRegions(paper: PaperLib, source: string, ids: number[]): Fac
   );
 }
 
+/**
+ * A hairline-thin closed band along a line, so the line can cut areas apart. Its ends run a little past the line's
+ * ends, so a line that stops on an edge still cuts right through.
+ */
+function bandOf(paper: PaperLib, d: string, w: number): paper.PathItem | null {
+  const cp = new paper.CompoundPath({ pathData: d, insert: false });
+  let band: paper.PathItem | null = null;
+  for (const kid of cp.children as paper.Path[]) {
+    const path = kid.clone({ insert: false }) as paper.Path;
+    path.flatten(w * 20);
+    const pts = path.segments
+      .map((sg) => [sg.point.x, sg.point.y] as Point)
+      .filter((q, i, a) => i === 0 || Math.hypot(q[0] - a[i - 1][0], q[1] - a[i - 1][1]) > 1e-9);
+    if (pts.length < 2) continue;
+    const dir = (a: Point, b: Point): Point => {
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      return [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+    };
+    const ext = w * 6;
+    const d0 = dir(pts[1], pts[0]);
+    const d1 = dir(pts[pts.length - 2], pts[pts.length - 1]);
+    pts[0] = [pts[0][0] + d0[0] * ext, pts[0][1] + d0[1] * ext];
+    pts[pts.length - 1] = [pts[pts.length - 1][0] + d1[0] * ext, pts[pts.length - 1][1] + d1[1] * ext];
+    // One thin quad per piece of the line, joined together.
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const [a, b] = [pts[i], pts[i + 1]];
+      const t = dir(a, b);
+      const n: Point = [-t[1] * (w / 2), t[0] * (w / 2)];
+      const quad = new paper.Path({
+        segments: [
+          [a[0] - t[0] * (w / 2) + n[0], a[1] - t[1] * (w / 2) + n[1]],
+          [b[0] + t[0] * (w / 2) + n[0], b[1] + t[1] * (w / 2) + n[1]],
+          [b[0] + t[0] * (w / 2) - n[0], b[1] + t[1] * (w / 2) - n[1]],
+          [a[0] - t[0] * (w / 2) - n[0], a[1] - t[1] * (w / 2) - n[1]],
+        ],
+        closed: true,
+        insert: false,
+      });
+      band = band ? band.unite(quad, { insert: false }) : quad;
+    }
+  }
+  return band;
+}
+
+/** The open lines a shape draws: a path's open pieces, or a line or an unfilled polyline. */
+function lineData(doc: SvgDoc, n: SvgNode): string {
+  if (n.tag === 'line' || (n.tag === 'polyline' && (inherited(doc, n, 'fill') ?? 'black') === 'none')) return shapeToPathData(n) ?? '';
+  return openLines(doc, n);
+}
+
+/**
+ * Paint's areas, like Figma's paint bucket: every area the shapes close, cut apart by their open lines too (a line
+ * across a box makes two areas), plus the areas lines close in by themselves, with or without the shapes.
+ */
+export function paintRegions(paper: PaperLib, source: string, ids: number[]): Face[] {
+  const doc = parseSvg(source);
+  const [vx, vy, vw, vh] = viewBoxOf(doc);
+  const w = vw / 4000;
+  const tiny = (vw * vw) / 1e6;
+  const areaOfItem = (it: paper.PathItem) => Math.abs((it as paper.CompoundPath).area);
+  const base = faceRegions(paper, source, ids);
+  const lines = [...new Set(ids)]
+    .map((id) => doc.nodes[id])
+    .filter((n): n is SvgNode => Boolean(n) && SHAPE_TAGS.has(n.tag) && !isPaint(n))
+    .slice(0, 16)
+    .map((n) => ({ id: n.id, d: lineData(doc, n) }))
+    .map(({ id, d }) => ({ id, band: d ? bandOf(paper, d, w) : null }))
+    .filter((x): x is { id: number; band: paper.PathItem } => x.band !== null);
+  if (!lines.length) return base;
+  let cutter: paper.PathItem = lines[0].band;
+  for (const l of lines.slice(1)) cutter = cutter.unite(l.band, { insert: false });
+  const out: Face[] = [];
+  const add = (item: paper.PathItem, owners: number[]) => {
+    for (const p of pieces(paper, item)) {
+      if (areaOfItem(p) <= tiny) continue;
+      out.push({ d: tidyD(p.pathData), owners, inner: [p.interiorPoint.x, p.interiorPoint.y] });
+    }
+  };
+  for (const f of base) {
+    const item = new paper.CompoundPath({ pathData: f.d, insert: false });
+    add(item.bounds.intersects(cutter.bounds) ? item.subtract(cutter, { insert: false }) : item, f.owners);
+  }
+  // Areas closed in by lines (with the shapes' edges or on their own): what's left of a big sheet once the lines
+  // and shapes are taken out, apart from the open outside.
+  const sheet = new paper.Path.Rectangle({ point: [vx - vw, vy - vh], size: [vw * 3, vh * 3], insert: false });
+  let rest: paper.PathItem = sheet.subtract(cutter, { insert: false });
+  const areas = areaShapes(paper, doc, ids);
+  for (const { area } of areas) rest = rest.subtract(area, { insert: false });
+  const edge = sheet.bounds;
+  for (const p of pieces(paper, rest)) {
+    const b = p.bounds;
+    if (areaOfItem(p) <= tiny || b.left <= edge.left + w || b.top <= edge.top + w || b.right >= edge.right - w || b.bottom >= edge.bottom - w) continue;
+    const near = b.expand(w * 8);
+    const owners = [
+      ...lines.filter((l) => l.band.bounds.intersects(near)).map((l) => l.id),
+      ...areas.filter((a) => a.area.bounds.intersects(near)).map((a) => a.n.id),
+    ];
+    out.push({ d: tidyD(p.pathData), owners: [...new Set(owners)].sort((a, c) => a - c), inner: [p.interiorPoint.x, p.interiorPoint.y] });
+  }
+  return out;
+}
+
+/** Whether an area already has a painted fill. */
+export function isPainted(paper: PaperLib, source: string, face: Face): boolean {
+  const doc = parseSvg(source);
+  const hit = new paper.Point(face.inner[0], face.inner[1]);
+  return doc.shapes.some((n) => isPaint(n) && areaOf(paper, doc, n)?.contains(hit));
+}
+
+/**
+ * Paint several areas in one go (a drag across them): fill them, or clear their fills. Areas already that way are
+ * left alone.
+ */
+export function paintFaces(paper: PaperLib, source: string, ids: number[], faces: Face[], mode: 'fill' | 'clear'): EditResult {
+  let result: EditResult = { source, select: ids };
+  for (const f of faces) {
+    if (isPainted(paper, result.source, f) === (mode === 'fill')) continue;
+    result = paintFace(paper, result.source, result.select ?? [], f);
+  }
+  return result;
+}
+
 /** The colour a fill made from a shape takes: its line colour, else its fill, else the icon's colour. */
 function colourOf(doc: SvgDoc, n: SvgNode): string {
   const stroke = inherited(doc, n, 'stroke');

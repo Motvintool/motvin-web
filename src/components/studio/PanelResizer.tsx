@@ -7,7 +7,7 @@ import { useEffect, type RefObject } from 'react';
 type Side = 'left' | 'right';
 
 const KEY = 'mvs-panel-widths';
-const LIMITS: Record<Side, [number, number]> = { left: [200, 420], right: [260, 480] };
+const LIMITS: Record<Side, [number, number]> = { left: [200, 420], right: [300, 480] };
 
 const clamp = (side: Side, w: number) => Math.round(Math.min(LIMITS[side][1], Math.max(LIMITS[side][0], w)));
 

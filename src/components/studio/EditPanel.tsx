@@ -19,6 +19,7 @@ import { exportSvg } from '@/lib/studio/share';
 import { shapeHandles } from '@/lib/studio/shapes';
 import { attr, inherited, nodeMarkup, viewBoxOf, type SvgDoc } from '@/lib/studio/svgDoc';
 import { layerNames } from './LayersPanel';
+import { canRound, roundPoints } from '@/lib/studio/points';
 import type { Selection } from './StudioCanvas';
 
 /**
@@ -175,6 +176,8 @@ function EditTab({ doc, selection, apply, onDuplicate, onDelete, onConvert, plac
   // Rotation counts from the moment the selection was made, so the slider can go back to 0.
   const selKey = selection.ids.join(',');
   const [rotation, setRotation] = useState({ key: selKey, deg: 0, base: '' });
+  // The corner radius being typed or scrubbed for the picked points, and the file it rounds from.
+  const [round, setRound] = useState<{ key: string; base: string; out: string; r: number } | null>(null);
   const deg = rotation.key === selKey ? rotation.deg : 0;
   const rotate = (next: number) => {
     const base = rotation.key === selKey && rotation.base ? rotation.base : doc.source;
@@ -279,16 +282,34 @@ function EditTab({ doc, selection, apply, onDuplicate, onDelete, onConvert, plac
       {selection.point &&
         (() => {
           const point = selection.point;
+          const pts = selection.points?.length ? selection.points : [point];
           const handle = shapeHandles(doc.nodes[point.id]).find((h) => h.key === point.key);
           if (!handle) return null;
           const move = (axis: 0 | 1, v: number) =>
             apply((src) => moveHandleIn(src, point.id, point.key, axis === 0 ? [v, handle.at[1]] : [handle.at[0], v]), `point:${axis}`);
+          // Corner radius of the picked corners, like Figma's: typed or scrubbed, each sharp corner rounds from where it started.
+          const ptsKey = pts.map((p) => `${p.id}:${p.key}`).join(',');
+          const live = round && round.key === ptsKey && round.out === doc.source ? round : null;
+          const showRadius = live !== null || canRound(doc, pts);
+          const setRadius = (v: number) => {
+            const base = live?.base ?? doc.source;
+            const out = v > 0 ? roundPoints(base, pts, v) : base;
+            apply(() => out, `radius:${ptsKey}`);
+            setRound({ key: ptsKey, base, out, r: Math.max(0, v) });
+          };
           return (
-            <Section title="Point">
-              <Row label="Position">
-                <NumberField value={handle.at[0]} suffix="X" step={unit / 2} onChange={(v) => move(0, v)} />
-                <NumberField value={handle.at[1]} suffix="Y" step={unit / 2} onChange={(v) => move(1, v)} />
-              </Row>
+            <Section title={pts.length > 1 ? `${pts.length} points` : 'Point'}>
+              {pts.length === 1 && (
+                <Row label="Position">
+                  <NumberField value={handle.at[0]} suffix="X" step={unit / 2} onChange={(v) => move(0, v)} />
+                  <NumberField value={handle.at[1]} suffix="Y" step={unit / 2} onChange={(v) => move(1, v)} />
+                </Row>
+              )}
+              {showRadius && (
+                <Row label="Radius">
+                  <NumberField value={live?.r ?? 0} suffix="R" min={0} step={unit / 2} onChange={setRadius} />
+                </Row>
+              )}
             </Section>
           );
         })()}
@@ -520,7 +541,7 @@ function InspectElement({ doc, selection, onCopy }: Props) {
         <div className="mvs-swatch-list">
           {colors.map((c) => (
             <button key={`${c.attr}${c.value}`} type="button" className="mvs-swatch-item" onClick={() => onCopy(c.value, `${c.value} copied`)}>
-              <span className="mvs-swatch-dot" style={{ background: c.value === 'currentColor' ? '#0b0c0e' : c.count === 0 ? '#000' : c.value }} />
+              <span className="mvs-swatch-dot" style={{ background: c.value === 'currentColor' ? 'var(--st-icon-ink)' : c.count === 0 ? '#000' : c.value }} />
               <span className="mvs-swatch-name">{c.value}</span>
               <span className="mvs-swatch-attr">{c.attr}</span>
             </button>
@@ -689,7 +710,7 @@ export function Row({ label, children }: { label: string; children: ReactNode })
  * A number box. Drag sideways on its letter to scrub the value (Shift for
  * bigger steps); type and press Enter to set it.
  */
-function NumberField({
+export function NumberField({
   value,
   suffix,
   onChange,
@@ -757,7 +778,7 @@ function NumberField({
 
 function ColorField({ value, onChange }: { value: string; onChange: (value: string, key: string | null) => void }) {
   const mixed = value === MIXED;
-  const swatch = value === 'currentColor' || mixed ? '#0b0c0e' : value === 'black' ? '#000' : value;
+  const swatch = value === 'currentColor' || mixed ? 'var(--st-icon-ink)' : value === 'black' ? '#000' : value;
   return (
     <div className="mvs-colorfield">
       <label className="mvs-swatch mvs-swatch--small" style={{ background: swatch }}>

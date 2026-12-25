@@ -19,10 +19,13 @@ import {
 } from '@/lib/studio/edit';
 import { fmt, parsePath, pathBounds, type Point } from '@/lib/studio/pathData';
 import { shapeHandles } from '@/lib/studio/shapes';
-import { attr, inherited, isLocked, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
+import { attr, inherited, isLocked, parseSvg, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
 import { renderChildren, rootLook, ShapeGeometry } from './renderTree';
 import type { splitPreview } from '@/lib/studio/edit';
 import { CutMark, VectorLayer, type VectorTool } from './VectorLayer';
+import { evenSpacing, nearestOnLines, type Box, type Gap } from '@/lib/studio/snap';
+import { insertPointAt, nearestOn, pathSegs, piecesOf, pointOn, setPathSegs, type Piece } from '@/lib/studio/vector';
+import { isSmoothPoint, openEnds, setPointSmooth, transformPointsIn } from '@/lib/studio/points';
 
 /** `frame` = the icon's frame itself is selected (no shapes), like a Figma frame. */
 export type Selection = {
@@ -57,21 +60,70 @@ type Drag =
       targets?: Targets;
       glued?: { id: number; key: string }[];
       control?: boolean;
+      /** Where the point started (or, for a curve handle, its point): Shift keeps the drag straight from here. */
+      start?: Point;
+      /** Path lines the point can be pulled onto. */
+      pieces?: Piece[];
       /** A smooth point's other handle: it turns with the one dragged (keeping its length), like Figma. ⌥ breaks it. */
       twin?: { key: string; anchor: Point; len: number };
     }
-  | { mode: 'move'; base: string; ids: number[]; started: boolean; from: Point; anchor?: Point; size?: Point; targets?: Targets }
-  | { mode: 'scale'; base: string; ids: number[]; box: [number, number, number, number]; handle: string; started: boolean; from: Point }
-  | { mode: 'rotate'; base: string; ids: number[]; center: Point; start: number; started: boolean; from: Point }
+  | { mode: 'move'; base: string; ids: number[]; started: boolean; from: Point; anchor?: Point; size?: Point; targets?: Targets; boxes?: Box[] }
+  | {
+      mode: 'scale';
+      base: string;
+      ids: number[];
+      box: [number, number, number, number];
+      handle: string;
+      started: boolean;
+      from: Point;
+      targets?: Targets;
+      /** Picked points (in point editing): the box resizes them instead of whole shapes. */
+      points?: { id: number; key: string }[];
+    }
+  | { mode: 'rotate'; base: string; ids: number[]; center: Point; start: number; started: boolean; from: Point; points?: { id: number; key: string }[] }
   | { mode: 'radius'; base: string; id: number; corner: Point; dir: Point; max: number; started: boolean; from: Point }
-  | { mode: 'draw'; kind: DrawKind; base: string; from: Point; started: boolean; select?: number[] }
+  | { mode: 'draw'; kind: DrawKind; base: string; from: Point; started: boolean; select?: number[]; targets?: Targets }
   | { mode: 'pen'; anchor: Point; started: boolean }
-  | { mode: 'points'; base: string; list: { id: number; key: string }[]; grabbed: Point; started: boolean; from: Point };
+  | { mode: 'points'; base: string; list: { id: number; key: string }[]; grabbed: Point; started: boolean; from: Point; targets?: Targets; pieces?: Piece[] };
 
 /** Lines things can line up with while dragging: x (vertical lines) and y (horizontal), each with the span it covers. */
 type Line = { v: number; lo: number; hi: number };
 type Targets = { xs: Line[]; ys: Line[] };
 type Guide = { x1: number; y1: number; x2: number; y2: number };
+
+/**
+ * Shift while dragging a point, like Figma: it moves straight across, straight up and down, or at 45° from where it
+ * started. Says which way, so guides only pull it along the way it can still move.
+ */
+function straighten(p: Point, start: Point): 'x' | 'y' | 'd' {
+  const dx = p[0] - start[0];
+  const dy = p[1] - start[1];
+  const k = Math.round(Math.atan2(Math.abs(dy), Math.abs(dx)) / (Math.PI / 4));
+  if (k === 0) {
+    p[1] = start[1];
+    return 'x';
+  }
+  if (k === 2) {
+    p[0] = start[0];
+    return 'y';
+  }
+  const m = Math.max(Math.abs(dx), Math.abs(dy));
+  p[0] = start[0] + (dx < 0 ? -m : m);
+  p[1] = start[1] + (dy < 0 ? -m : m);
+  return 'd';
+}
+
+/** How far a guide runs: across every target on the same line, so it passes through all the points lined up there. */
+function spanAt(lines: Line[], v: number): [number, number] {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const l of lines) {
+    if (Math.abs(l.v - v) > 1e-6) continue;
+    lo = Math.min(lo, l.lo);
+    hi = Math.max(hi, l.hi);
+  }
+  return [lo, hi];
+}
 
 /** The closest target to any of `values` within `tol`: how far to shift, and which line it hit. */
 function nearest(values: number[], lines: Line[], tol: number): { shift: number; line: Line } | null {
@@ -100,6 +152,7 @@ type Props = {
   onLive: (source: string) => void;
   onPenClick: (at: Point) => void;
   onPenBend: (out: Point) => void;
+  penFrom?: Point | null;
   /** A shape tool finished drawing: select the new shape and go back to Move, like Figma. */
   onDrawn?: (ids: number[]) => void;
   /** Vector edit mode's tool (Figma's bar over the toolbar), or null outside it. */
@@ -132,6 +185,7 @@ export function StudioCanvas({
   onLive,
   onPenClick,
   onPenBend,
+  penFrom = null,
   onDrawn,
   vectorTool = null,
   onEnterVector,
@@ -171,6 +225,10 @@ export function StudioCanvas({
   })();
   const hoverBox = hoverIds.length > 1 ? selectionBounds(doc, hoverIds) : null;
   const [guides, setGuides] = useState<Guide[]>([]);
+  /** Equal gaps while moving, like Figma's spacing marks. */
+  const [gaps, setGaps] = useState<Gap[]>([]);
+  /** Where a dragged point sticks to a path line. */
+  const [onLine, setOnLine] = useState<Point | null>(null);
   // Option held: measure from the selection to what's under the pointer, like Figma.
   const [measuring, setMeasuring] = useState(false);
   /** The angle while a selection is being turned, for the label under it. */
@@ -209,6 +267,92 @@ export function StudioCanvas({
     }
     return { xs, ys };
   };
+  /** Like Figma, a dragged point also lines up with every other point, the ones on its own path too. */
+  const withPoints = (t: Targets, moving: { id: number; key: string }[]): Targets => {
+    const skip = new Set(moving.map((m) => `${m.id}:${m.key}`));
+    for (const n of doc.shapes) {
+      if (locked.has(n.id)) continue;
+      for (const h of shapeHandles(n)) {
+        if (h.kind !== 'point' || skip.has(`${n.id}:${h.key}`)) continue;
+        t.xs.push({ v: h.at[0], lo: h.at[1], hi: h.at[1] });
+        t.ys.push({ v: h.at[1], lo: h.at[0], hi: h.at[0] });
+      }
+    }
+    return t;
+  };
+  /** Pulls a point onto lines within reach (other points, shape edges, the frame) and gives the red guides through it. */
+  const alignPoint = (p: Point, t: Targets, axes: { x: boolean; y: boolean } = { x: true, y: true }): Guide[] => {
+    const tol = unit * 6;
+    const out: Guide[] = [];
+    const gx = axes.x ? nearest([p[0]], t.xs, tol) : null;
+    const gy = axes.y ? nearest([p[1]], t.ys, tol) : null;
+    if (gx) p[0] = Number((p[0] + gx.shift).toFixed(4));
+    if (gy) p[1] = Number((p[1] + gy.shift).toFixed(4));
+    if (gx) {
+      const [lo, hi] = spanAt(t.xs, gx.line.v);
+      out.push({ x1: gx.line.v, y1: Math.min(lo, p[1]), x2: gx.line.v, y2: Math.max(hi, p[1]) });
+    }
+    if (gy) {
+      const [lo, hi] = spanAt(t.ys, gy.line.v);
+      out.push({ x1: Math.min(lo, p[0]), y1: gy.line.v, x2: Math.max(hi, p[0]), y2: gy.line.v });
+    }
+    return out;
+  };
+
+  /** Every path line a moving point can stick to, leaving out the lines that move with it. */
+  const piecesFor = (moving: Point[]): Piece[] => {
+    const out: Piece[] = [];
+    const touches = (q: Point) => moving.some((m) => Math.abs(m[0] - q[0]) < 1e-6 && Math.abs(m[1] - q[1]) < 1e-6);
+    for (const n of doc.shapes) {
+      if (n.tag !== 'path' || locked.has(n.id)) continue;
+      for (const pc of piecesOf(pathSegs(doc, n.id))) if (!touches(pc.p0) && !touches(pc.p3)) out.push(pc);
+    }
+    return out;
+  };
+  /** The other shapes' boxes, for equal spacing. */
+  const boxesFor = (skip: number[]): Box[] =>
+    doc.shapes
+      .filter((n) => !skip.includes(n.id))
+      .flatMap((n) => {
+        const b = selectionBounds(doc, [n.id]);
+        return b ? [[b[0], b[1], b[2], b[3]] as Box] : [];
+      });
+
+  /** Where the pen would put its next point, and the guides it lines up with. Shown before the click, like Figma. */
+  const [penAim, setPenAim] = useState<{ at: Point; guides: Guide[] } | null>(null);
+  const penTargets = useRef<{ source: string; t: Targets } | null>(null);
+  /**
+   * The first point of the path being drawn (so it can close), or a loose end of any open line (to carry on from it,
+   * or join to it, like Figma's pen): clicking near one lands right on it.
+   */
+  const penFirst = (at: Point): Point | null => {
+    const drawing = selection.ids.length === 1 ? doc.nodes[selection.ids[0]] : undefined;
+    const first = drawing?.tag === 'path' ? shapeHandles(drawing).find((h) => h.key === '0:end') : undefined;
+    const spots = [
+      ...(first ? [first.at] : []),
+      ...openEnds(doc, (id) => locked.has(id))
+        .map((e) => e.at)
+        .filter((q) => !penFrom || Math.hypot(q[0] - penFrom[0], q[1] - penFrom[1]) > 1e-6),
+    ];
+    let best: Point | null = null;
+    let bestD = unit * 10;
+    for (const q of spots) {
+      const d = Math.hypot(at[0] - q[0], at[1] - q[1]);
+      if (d <= bestD) [best, bestD] = [[q[0], q[1]], d];
+    }
+    return best;
+  };
+  /** The pen's next point: on the pixel grid, lined up with other points, and straight or at 45° from the last one with Shift. */
+  const aimPen = (event: { clientX: number; clientY: number; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
+    const raw = toSvg(event);
+    const first = penFirst(raw);
+    if (first) return { at: first, guides: [] as Guide[] };
+    const p = snap(raw, free(event));
+    const way = event.shiftKey && penFrom ? straighten(p, penFrom) : null;
+    if (free(event) || way === 'd') return { at: p, guides: [] as Guide[] };
+    if (penTargets.current?.source !== doc.source) penTargets.current = { source: doc.source, t: withPoints(targetsFor([]), []) };
+    return { at: p, guides: alignPoint(p, penTargets.current.t, { x: way !== 'y', y: way !== 'x' }) };
+  };
 
   const toSvg = (event: { clientX: number; clientY: number }): Point => {
     const svg = svgRef.current;
@@ -234,7 +378,10 @@ export function StudioCanvas({
 
   const onPointerMove = (event: ReactPointerEvent) => {
     const drag = dragRef.current;
-    if (!drag) return;
+    if (!drag) {
+      if (tool === 'pen') setPenAim(aimPen(event));
+      return;
+    }
     const at = toSvg(event);
     if (drag.mode === 'pen') {
       // Pen: dragging from the point just placed pulls out its curve handles (a tenth of a pixel at a time;
@@ -266,6 +413,7 @@ export function StudioCanvas({
         drag.anchor = b ? [b[0], b[1]] : undefined;
         drag.size = b ? [b[2] - b[0], b[3] - b[1]] : undefined;
         drag.targets = targetsFor(drag.ids);
+        drag.boxes = boxesFor(drag.ids);
         // Option-drag, like Figma: leave the originals and drag a copy.
         if (event.altKey) {
           const copy = duplicateNodes(drag.base, drag.ids);
@@ -275,13 +423,26 @@ export function StudioCanvas({
             onSelect({ ids: copy.select, point: null });
           }
         }
-      } else if (drag.mode === 'point') drag.targets = targetsFor([drag.id]);
+      } else if (drag.mode === 'point') {
+        drag.targets = withPoints(targetsFor([drag.id]), [{ id: drag.id, key: drag.key }, ...(drag.glued ?? [])]);
+        if (!drag.control && drag.start) drag.pieces = piecesFor([drag.start]);
+      } else if (drag.mode === 'points') {
+        drag.targets = withPoints(targetsFor([...new Set(drag.list.map((m) => m.id))]), drag.list);
+        const posOf = (m: { id: number; key: string }) => (doc.nodes[m.id] ? shapeHandles(doc.nodes[m.id]).find((h) => h.key === m.key)?.at : undefined);
+        drag.pieces = piecesFor(drag.list.map(posOf).filter((q): q is Point => !!q));
+      } else if (drag.mode === 'scale')
+        drag.targets = withPoints(
+          targetsFor(drag.ids),
+          drag.points ?? drag.ids.flatMap((id) => (doc.nodes[id] ? shapeHandles(doc.nodes[id]).map((h) => ({ id, key: h.key })) : [])),
+        );
+      else if (drag.mode === 'draw') drag.targets = withPoints(targetsFor([]), []);
     }
     const tol = unit * 6; // pull to a guide within 6 screen pixels
     const fx = (n: number) => Number(n.toFixed(4));
     if (drag.mode === 'draw') {
       const a0 = drag.from;
       const b = snap(at, free(event));
+      setGuides(!free(event) && !event.shiftKey && drag.targets ? alignPoint(b, drag.targets) : []);
       let dx = b[0] - a0[0];
       let dy = b[1] - a0[1];
       // Shift: a square or circle, or a line at a 45° step. Option: drawn from the centre. Like Figma.
@@ -312,8 +473,13 @@ export function StudioCanvas({
       // Resize from a side or corner of the selection box. Shift keeps the proportions, Option resizes from the
       // centre, like Figma. The dragged edge lands on the pixel grid.
       const p = snap(at, free(event));
-      const [bx1, by1, bx2, by2] = drag.box;
       const h = drag.handle;
+      setGuides(
+        !free(event) && !event.shiftKey && !event.altKey && drag.targets
+          ? alignPoint(p, drag.targets, { x: h.includes('w') || h.includes('e'), y: h.includes('n') || h.includes('s') })
+          : [],
+      );
+      const [bx1, by1, bx2, by2] = drag.box;
       const w0 = bx2 - bx1;
       const h0 = by2 - by1;
       const cx = (bx1 + bx2) / 2;
@@ -348,6 +514,13 @@ export function StudioCanvas({
       const hh = Math.max(min, y2 - y1);
       if (x2 - x1 < min && h.includes('w')) x1 = x2 - min;
       if (y2 - y1 < min && h.includes('n')) y1 = y2 - min;
+      if (drag.points) {
+        // Picked points: each keeps its place in the box as the box resizes (flat sides stay flat).
+        const sx = w0 > 1e-9 ? (x2 - x1) / w0 : 1;
+        const sy = h0 > 1e-9 ? (y2 - y1) / h0 : 1;
+        onLive(transformPointsIn(drag.base, drag.points, ([px, py]) => [x1 + (px - bx1) * sx, y1 + (py - by1) * sy]));
+        return;
+      }
       onLive(setSelectionBox(drag.base, drag.ids, { x: fx(x1), y: fx(y1), w: fx(w), h: fx(hh) }));
       return;
     }
@@ -356,7 +529,16 @@ export function StudioCanvas({
       let deg = (Math.atan2(at[1] - drag.center[1], at[0] - drag.center[0]) * 180) / Math.PI - drag.start;
       deg = ((((deg + 180) % 360) + 360) % 360) - 180;
       deg = event.shiftKey ? Math.round(deg / 15) * 15 : Math.round(deg);
-      onLive(deg ? rotateNodes(drag.base, drag.ids, deg) : drag.base);
+      if (drag.points) {
+        const [cx, cy] = drag.center;
+        const r = (deg * Math.PI) / 180;
+        const [co, si] = [Math.cos(r), Math.sin(r)];
+        onLive(
+          deg
+            ? transformPointsIn(drag.base, drag.points, ([px, py]) => [cx + (px - cx) * co - (py - cy) * si, cy + (px - cx) * si + (py - cy) * co])
+            : drag.base,
+        );
+      } else onLive(deg ? rotateNodes(drag.base, drag.ids, deg) : drag.base);
       setTurn(deg);
       return;
     }
@@ -371,6 +553,16 @@ export function StudioCanvas({
     if (drag.mode === 'points') {
       // The grabbed point lands on the pixel grid; the rest keep their distance to it.
       const p = snap([drag.grabbed[0] + at[0] - drag.from[0], drag.grabbed[1] + at[1] - drag.from[1]], free(event));
+      const way = event.shiftKey ? straighten(p, drag.grabbed) : null;
+      const lined = !free(event) && way !== 'd' && drag.targets ? alignPoint(p, drag.targets, { x: way !== 'y', y: way !== 'x' }) : [];
+      setGuides(lined);
+      // Not lined up with anything: stick to a path line within reach, like Figma.
+      const stick =
+        !lined.length && !way && !free(event) && drag.pieces
+          ? nearestOnLines([drag.grabbed[0] + at[0] - drag.from[0], drag.grabbed[1] + at[1] - drag.from[1]], drag.pieces, tol)
+          : null;
+      if (stick) [p[0], p[1]] = [fx(stick[0]), fx(stick[1])];
+      setOnLine(stick ? [p[0], p[1]] : null);
       onLive(movePointsIn(drag.base, drag.list, p[0] - drag.grabbed[0], p[1] - drag.grabbed[1]));
       return;
     }
@@ -379,16 +571,23 @@ export function StudioCanvas({
       // drag always bends the curve even zoomed right in.
       const tenth = step / 10;
       const p: Point = drag.control && !free(event) ? [fx(Math.round(at[0] / tenth) * tenth), fx(Math.round(at[1] / tenth) * tenth)] : snap(at, free(event));
-      const next: Guide[] = [];
-      if (!free(event) && drag.targets) {
-        const gx = nearest([p[0]], drag.targets.xs, tol);
-        const gy = nearest([p[1]], drag.targets.ys, tol);
-        if (gx) p[0] = fx(p[0] + gx.shift);
-        if (gy) p[1] = fx(p[1] + gy.shift);
-        if (gx) next.push({ x1: gx.line.v, y1: Math.min(gx.line.lo, p[1]), x2: gx.line.v, y2: Math.max(gx.line.hi, p[1]) });
-        if (gy) next.push({ x1: Math.min(gy.line.lo, p[0]), y1: gy.line.v, x2: Math.max(gy.line.hi, p[0]), y2: gy.line.v });
+      // Shift: a point moves straight from where it was; a curve handle turns in 45° steps round its point.
+      let way: 'x' | 'y' | 'd' | null = null;
+      if (event.shiftKey && drag.start) {
+        if (drag.control) {
+          const [ax, ay] = drag.start;
+          const len = Math.hypot(p[0] - ax, p[1] - ay);
+          const ang = Math.round(Math.atan2(p[1] - ay, p[0] - ax) / (Math.PI / 4)) * (Math.PI / 4);
+          [p[0], p[1]] = [fx(ax + len * Math.cos(ang)), fx(ay + len * Math.sin(ang))];
+          way = 'd';
+        } else way = straighten(p, drag.start);
       }
-      setGuides(next);
+      const lined = !free(event) && way !== 'd' && drag.targets ? alignPoint(p, drag.targets, { x: way !== 'y', y: way !== 'x' }) : [];
+      setGuides(lined);
+      // Not lined up with anything: stick to a path line within reach, like Figma.
+      const stick = !lined.length && !way && !free(event) && drag.pieces ? nearestOnLines(at, drag.pieces, tol) : null;
+      if (stick) [p[0], p[1]] = [fx(stick[0]), fx(stick[1])];
+      setOnLine(stick ? [p[0], p[1]] : null);
       let out = moveHandleIn(drag.base, drag.id, drag.key, p);
       const tw = drag.twin;
       if (tw && !event.altKey) {
@@ -404,6 +603,7 @@ export function StudioCanvas({
       if (event.shiftKey) raw[Math.abs(raw[0]) >= Math.abs(raw[1]) ? 1 : 0] = 0;
       let d: Point;
       const next: Guide[] = [];
+      const even: Gap[] = [];
       if (free(event) || !drag.anchor) d = snap(raw, free(event));
       else {
         const [ax, ay] = drag.anchor;
@@ -420,10 +620,29 @@ export function StudioCanvas({
           const ny = ay + d[1];
           if (gx) next.push({ x1: gx.line.v, y1: Math.min(gx.line.lo, ny), x2: gx.line.v, y2: Math.max(gx.line.hi, ny + h) });
           if (gy) next.push({ x1: Math.min(gy.line.lo, nx), y1: gy.line.v, x2: Math.max(gy.line.hi, nx + w), y2: gy.line.v });
+          // Equal spacing, like Figma: between two neighbours, or the same gap as the next pair along.
+          if (drag.boxes) {
+            // Already lined up with an edge: still mark the gaps when they happen to be equal there.
+            const sx = evenSpacing([ax + d[0], ay + d[1], ax + d[0] + w, ay + d[1] + h], drag.boxes, 'x', gx ? 1e-6 : tol);
+            if (sx) {
+              d[0] = fx(d[0] + sx.shift);
+              even.push(...sx.gaps);
+            }
+          }
+          if (drag.boxes) {
+            // Already lined up with an edge: still mark the gaps when they happen to be equal there.
+            const sy = evenSpacing([ax + d[0], ay + d[1], ax + d[0] + w, ay + d[1] + h], drag.boxes, 'y', gy ? 1e-6 : tol);
+            if (sy) {
+              d[1] = fx(d[1] + sy.shift);
+              even.push(...sy.gaps);
+            }
+          }
         }
       }
       if (event.shiftKey) d[Math.abs(raw[0]) >= Math.abs(raw[1]) ? 1 : 0] = 0;
       setGuides(next);
+      // Shift may have put one axis back; its gaps no longer hold.
+      setGaps(even.filter((g) => (g.y1 === g.y2 ? d[0] !== 0 || !event.shiftKey : d[1] !== 0 || !event.shiftKey)));
       onLive(translateNodes(drag.base, drag.ids, d[0], d[1]));
     }
   };
@@ -448,12 +667,39 @@ export function StudioCanvas({
     }
     dragRef.current = null;
     setGuides([]);
+    setGaps([]);
+    setOnLine(null);
+  };
+
+  /** Makes a path point smooth or sharp (toggles when `smooth` is left out), like Figma. */
+  const setSmooth = (node: SvgNode, key: string, smooth?: boolean) => {
+    if (node.tag !== 'path' || !key.endsWith(':end')) return false;
+    const d0 = attr(node, 'd') ?? '';
+    const index = Number(key.split(':')[0]);
+    const d = setPointSmooth(d0, index, smooth ?? !isSmoothPoint(d0, index));
+    if (!d || d === d0) return false;
+    onLive(setAttrsOn(onBeginEdit(), [node.id], { d }));
+    onSelect({ ids: selection.ids.includes(node.id) ? selection.ids : [node.id], point: { id: node.id, key } });
+    return true;
   };
 
   const onHandleDown = (event: ReactPointerEvent, node: SvgNode, key: string) => {
     if (tool !== 'select' || event.button !== 0) return;
     event.stopPropagation();
     const from = toSvg(event);
+    if (vt && event.shiftKey) {
+      // Editing points: Shift-click adds a point to the picked points, or takes it out, like Figma.
+      const cur = selection.points ?? (selection.point ? [selection.point] : []);
+      const has = cur.some((p) => p.id === node.id && p.key === key);
+      const next = has ? cur.filter((p) => !(p.id === node.id && p.key === key)) : [...cur, { id: node.id, key }];
+      onSelect({ ids: [...new Set([...selection.ids, node.id])], point: next[next.length - 1] ?? null, points: next.length > 1 ? next : undefined });
+      return;
+    }
+    if (vt && event.altKey && shapeHandles(node).find((h) => h.key === key)?.kind === 'point') {
+      // Option-click a point: its curve handles go, so it's a sharp corner, like Figma.
+      setSmooth(node, key, false);
+      return;
+    }
     if (event.shiftKey) {
       // Shift-click selects the whole element (and drags it).
       onSelect({ ids: [node.id], point: null });
@@ -476,12 +722,79 @@ export function StudioCanvas({
     const handles = shapeHandles(node);
     const me = handles.find((h) => h.key === key);
     const control = me?.kind === 'control';
-    startDrag(event, { mode: 'point', base: doc.source, id: node.id, key, started: false, from, glued, control, twin: smoothTwin(node.tag, handles, me) });
+    startDrag(event, {
+      mode: 'point',
+      base: doc.source,
+      id: node.id,
+      key,
+      started: false,
+      from,
+      glued,
+      control,
+      start: control ? me?.anchor : me?.at,
+      twin: smoothTwin(node.tag, handles, me),
+    });
+  };
+
+  /**
+   * Editing points, like Figma: double-click a point to switch it between sharp and smooth, or a line of a picked
+   * path to add a point there. Says whether it did either.
+   */
+  const pointDoubleClick = (e: { clientX: number; clientY: number }) => {
+    const at = toSvg(e);
+    const near = unit * 7;
+    const paths = selection.ids.map((id) => doc.nodes[id]).filter((n): n is SvgNode => n?.tag === 'path' && !locked.has(n.id));
+    for (const n of paths) {
+      const h = shapeHandles(n).find((q) => q.kind === 'point' && Math.hypot(q.at[0] - at[0], q.at[1] - at[1]) <= near);
+      if (h) return setSmooth(n, h.key) || true;
+    }
+    let best: { id: number; pc: Piece; t: number; dist: number } | null = null;
+    for (const n of paths) {
+      for (const pc of piecesOf(pathSegs(doc, n.id))) {
+        const hit = nearestOn(pc, at);
+        if (hit.dist <= near && (!best || hit.dist < best.dist)) best = { id: n.id, pc, t: hit.t, dist: hit.dist };
+      }
+    }
+    if (!best) return false;
+    const spot = pointOn(best.pc, best.t);
+    const src = setPathSegs(onBeginEdit(), best.id, insertPointAt(pathSegs(doc, best.id), best.pc.index, best.t).segs);
+    onLive(src);
+    // Pick the new point.
+    const node = parseSvg(src).nodes[best.id];
+    const made = node && shapeHandles(node).find((q) => q.kind === 'point' && Math.hypot(q.at[0] - spot[0], q.at[1] - spot[1]) < 1e-3);
+    onSelect({ ids: selection.ids, point: made ? { id: best.id, key: made.key } : null });
+    return true;
+  };
+
+  /**
+   * Editing points with Move, like Figma: pressing a line of a picked path picks the two points at its ends and
+   * drags them together (Shift adds them to the picked points). Says whether it did.
+   */
+  const grabSegment = (event: ReactPointerEvent, node: SvgNode) => {
+    if (vt !== 'move' || node.tag !== 'path' || !selected.has(node.id) || locked.has(node.id)) return false;
+    const at = toSvg(event);
+    let best: { pc: Piece; dist: number } | null = null;
+    for (const pc of piecesOf(pathSegs(doc, node.id))) {
+      const hit = nearestOn(pc, at);
+      if (hit.dist <= unit * 6 && (!best || hit.dist < best.dist)) best = { pc, dist: hit.dist };
+    }
+    if (!best) return false;
+    const pts = shapeHandles(node).filter((h) => h.kind === 'point');
+    const keyAt = (q: Point) => pts.find((h) => Math.hypot(h.at[0] - q[0], h.at[1] - q[1]) < 1e-6)?.key;
+    const keys = [keyAt(best.pc.p0), keyAt(best.pc.p3)].filter((k): k is string => !!k);
+    if (!keys.length) return false;
+    const ends = [...new Set(keys)].map((key) => ({ id: node.id, key }));
+    const cur = event.shiftKey ? (selection.points ?? (selection.point ? [selection.point] : [])) : [];
+    const list = [...cur.filter((p) => !ends.some((e) => e.id === p.id && e.key === p.key)), ...ends];
+    onSelect({ ids: selection.ids, point: list[list.length - 1], points: list.length > 1 ? list : undefined });
+    startDrag(event, { mode: 'points', base: doc.source, list: gluedPoints(doc, list), grabbed: best.pc.p0, started: false, from: at });
+    return true;
   };
 
   const onShapeDown = (event: ReactPointerEvent, node: SvgNode) => {
     if (tool !== 'select' || event.button !== 0) return;
     event.stopPropagation();
+    if (grabSegment(event, node)) return;
     let ids = selection.ids;
     // Like Figma, a click picks the shape's whole group; once inside a group (one of its shapes picked alone),
     // clicks pick single shapes in it.
@@ -512,15 +825,14 @@ export function StudioCanvas({
     }
     if (tool === 'pen') {
       event.stopPropagation();
-      const at = toSvg(event);
       // Clicking near the first point of the path being drawn lands exactly on it, so the path can close.
-      const drawing = selection.ids.length === 1 ? doc.nodes[selection.ids[0]] : undefined;
-      const first = drawing?.tag === 'path' ? shapeHandles(drawing).find((h) => h.key === '0:end') : undefined;
-      if (first && Math.hypot(at[0] - first.at[0], at[1] - first.at[1]) <= unit * 10) {
-        onPenClick([first.at[0], first.at[1]]);
+      const first = penFirst(toSvg(event));
+      if (first) {
+        onPenClick(first);
         return;
       }
-      const point = snap(at, free(event));
+      const point = aimPen(event).at;
+      setPenAim(null);
       onPenClick(point);
       // Keep holding and drag to pull out curve handles, like Figma's pen.
       startDrag(event, { mode: 'pen', anchor: point, started: false });
@@ -539,7 +851,23 @@ export function StudioCanvas({
   let transformBox: React.ReactNode = null;
   const boxIds = selection.ids.filter((id) => doc.nodes[id] && !locked.has(id));
   const onlyLine = boxIds.length === 1 && doc.nodes[boxIds[0]].tag === 'line';
-  const bb = tool === 'select' && !vt && boxIds.length && !onlyLine && !selection.point && !selection.points?.length ? selectionBounds(doc, boxIds) : null;
+  // Several picked points get a box of their own in point editing, like Figma: resize or turn just those points.
+  const boxPoints = tool === 'select' && vt === 'move' && (selection.points?.length ?? 0) > 1 ? selection.points! : null;
+  const pointsBox = (() => {
+    if (!boxPoints) return null;
+    const at = boxPoints
+      .map((p) => (doc.nodes[p.id] ? shapeHandles(doc.nodes[p.id]).find((h) => h.key === p.key)?.at : undefined))
+      .filter((q): q is Point => !!q);
+    if (at.length < 2) return null;
+    const xs = at.map((q) => q[0]);
+    const ys = at.map((q) => q[1]);
+    const b = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as const;
+    return b[2] - b[0] > 1e-9 || b[3] - b[1] > 1e-9 ? b : null;
+  })();
+  const bb =
+    pointsBox ??
+    (tool === 'select' && !vt && boxIds.length && !onlyLine && !selection.point && !selection.points?.length ? selectionBounds(doc, boxIds) : null);
+  const boxPts = pointsBox ? (boxPoints ?? undefined) : undefined;
   // A lone line has no box, but still gets its W × H under it (Figma shows e.g. "12 × 0" for a flat line).
   const lineBox = !bb && onlyLine && tool === 'select' && !vt && !selection.point && !selection.points?.length ? selectionBounds(doc, boxIds) : null;
   if (lineBox) {
@@ -575,7 +903,7 @@ export function StudioCanvas({
           ]),
     ].filter((hd) => (w > 1e-9 || !/[we]/.test(hd.k)) && (h > 1e-9 || !/[ns]/.test(hd.k)));
     const center: Point = [(x1 + x2) / 2, (y1 + y2) / 2];
-    const single = boxIds.length === 1 ? doc.nodes[boxIds[0]] : null;
+    const single = !boxPts && boxIds.length === 1 ? doc.nodes[boxIds[0]] : null;
     const rect = single?.tag === 'rect' && !attr(single, 'transform') ? single : null;
     // Corner-radius dots: only on a plain rectangle big enough on screen to grab them.
     let dots: { at: Point; corner: Point; dir: Point }[] = [];
@@ -649,6 +977,7 @@ export function StudioCanvas({
                 mode: 'rotate',
                 base: doc.source,
                 ids: boxIds,
+                points: boxPts,
                 center,
                 start: (Math.atan2(from[1] - center[1], from[0] - center[0]) * 180) / Math.PI,
                 started: false,
@@ -668,7 +997,7 @@ export function StudioCanvas({
             data-cur={hd.cur}
             vectorEffect="non-scaling-stroke"
             onPointerDown={(e) =>
-              begin(e, { mode: 'scale', base: doc.source, ids: boxIds, box: [x1, y1, x2, y2], handle: hd.k, started: false, from: toSvg(e) })
+              begin(e, { mode: 'scale', base: doc.source, ids: boxIds, box: [x1, y1, x2, y2], handle: hd.k, started: false, from: toSvg(e), points: boxPts })
             }
           />
         ))}
@@ -779,9 +1108,11 @@ export function StudioCanvas({
       viewBox={`${vx - pad} ${vy - pad} ${vw + pad * 2} ${vh + pad * 2}`}
       onPointerDown={onBackgroundDown}
       onPointerMove={onPointerMove}
+      onPointerLeave={() => setPenAim(null)}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
       onDoubleClick={(e) => {
+        if (vt === 'move' && pointDoubleClick(e)) return;
         // Double-click a shape to edit its points, like Figma's vector edit mode. On a picked group it first goes
         // inside, picking just the shape clicked.
         // The press's drag holds the pointer, so the event may land on the canvas: look for the shape under it.
@@ -858,6 +1189,15 @@ export function StudioCanvas({
               onHover={setHover}
             />
           ))}
+      {/* The pen's next piece, from the last point to the pointer, and the points it lines up with. Like Figma. */}
+      {tool === 'pen' && penAim && !penHandle && (
+        <g pointerEvents="none">
+          {penFrom && <line x1={penFrom[0]} y1={penFrom[1]} x2={penAim.at[0]} y2={penAim.at[1]} className="mvs-pen-next" vectorEffect="non-scaling-stroke" />}
+          {penAim.guides.map((g, i) => (
+            <line key={i} {...g} className="mvs-guide" vectorEffect="non-scaling-stroke" />
+          ))}
+        </g>
+      )}
       {/* The pen's curve handles while you drag them out: the out handle and its mirror, through the point. */}
       {penHandle && (
         <g className="mvs-handles is-selected" pointerEvents="none">
@@ -940,6 +1280,10 @@ export function StudioCanvas({
       {guides.map((g, i) => (
         <line key={i} {...g} className="mvs-guide" vectorEffect="non-scaling-stroke" pointerEvents="none" />
       ))}
+      {/* Equal spacing marks while moving, like Figma: each equal gap with its size. */}
+      {gaps.length > 0 && <GapMarks gaps={gaps} unit={unit} per={((doc.root && parseFloat(attr(doc.root, 'width') ?? '')) || vw) / vw} />}
+      {/* A dragged point stuck to a path line. */}
+      {onLine && <circle cx={onLine[0]} cy={onLine[1]} r={unit * 5} className="mvs-on-line" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
       {/* Split's preview sits on top of everything, so every piece and its number can be seen. */}
       {splitGuide && <SplitGuide guide={splitGuide} unit={unit} step={step} />}
     </svg>
@@ -1129,6 +1473,45 @@ function Keylines({ x, y, w, h }: { x: number; y: number; w: number; h: number }
  * The W × H (or angle) pill under a selection: the frame label's look, 20px tall with 6px either side, sized to its
  * measured text so it fits exactly at any zoom.
  */
+/** Equal gaps: a line across each with end ticks and its size in a red tag, like Figma's spacing marks. */
+function GapMarks({ gaps, unit, per }: { gaps: Gap[]; unit: number; per: number }) {
+  const tick = unit * 4;
+  return (
+    <g className="mvs-measure" pointerEvents="none">
+      {gaps.map((g, i) => {
+        const flat = g.y1 === g.y2;
+        const text = String(Number((g.size * per).toFixed(2)));
+        const tw = (text.length * 6.6 + 10) * unit;
+        const mx = (g.x1 + g.x2) / 2;
+        const my = (g.y1 + g.y2) / 2;
+        const lx = flat ? mx - tw / 2 : mx + unit * 6;
+        const ly = flat ? my + unit * 6 : my - unit * 9;
+        const ends = flat
+          ? [
+              { x1: g.x1, y1: g.y1 - tick, x2: g.x1, y2: g.y1 + tick },
+              { x1: g.x2, y1: g.y2 - tick, x2: g.x2, y2: g.y2 + tick },
+            ]
+          : [
+              { x1: g.x1 - tick, y1: g.y1, x2: g.x1 + tick, y2: g.y1 },
+              { x1: g.x2 - tick, y1: g.y2, x2: g.x2 + tick, y2: g.y2 },
+            ];
+        return (
+          <g key={i}>
+            <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} className="mvs-measure-line" vectorEffect="non-scaling-stroke" />
+            {ends.map((e, j) => (
+              <line key={j} {...e} className="mvs-measure-line" vectorEffect="non-scaling-stroke" />
+            ))}
+            <rect x={lx} y={ly} width={tw} height={unit * 18} rx={unit * 4} className="mvs-measure-pill" />
+            <text x={lx + tw / 2} y={ly + unit * 12.5} fontSize={unit * 11} textAnchor="middle" className="mvs-measure-text">
+              {text}
+            </text>
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
 function SizePill({ x, y, unit, text }: { x: number; y: number; unit: number; text: string }) {
   const ref = useRef<SVGTextElement | null>(null);
   const [tw, setTw] = useState(0);

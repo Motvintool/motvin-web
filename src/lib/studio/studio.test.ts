@@ -92,6 +92,18 @@ describe('edits', () => {
     expect(gone).not.toContain('M5 12h14');
   });
 
+  it('deleting everything in a group deletes the group too, up through emptied groups', () => {
+    const src =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g id="a"><g id="b"><path d="M1 1h2"/></g></g><g id="c"><path d="M4 4h2"/><path d="M8 8h2"/></g></svg>';
+    const doc = parseSvg(src);
+    const [p1, p2] = doc.shapes;
+    const out = deleteNodes(src, [p1.id, p2.id]);
+    expect(out).not.toContain('id="a"');
+    expect(out).not.toContain('id="b"');
+    expect(out).toContain('id="c"');
+    expect(parseSvg(out).shapes).toHaveLength(1);
+  });
+
   it('deletes a point, and the path when nothing is left to draw', () => {
     expect(deletePoint(ARROW, chevron.id, '2:end')).toContain('d="m12 5 7 7"');
     expect(parseSvg(deletePoint(ARROW, bar.id, '1:end')).shapes).toHaveLength(1);

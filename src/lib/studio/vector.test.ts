@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   bendSegment,
+  crossings,
+  cuttablePoints,
   cutAfter,
   cutSpot,
   tightPathBounds,
@@ -86,5 +88,36 @@ describe('tightPathBounds', () => {
   });
   it('measures a curve where it turns, not at its handles', () => {
     expect(tightPathBounds('M0 0C0 10 10 10 10 0')).toEqual([0, 0, 10, 7.5]);
+  });
+});
+
+describe('crossings (drag-cut)', () => {
+  it('finds where a line crosses a straight piece and a curve', () => {
+    const [line] = piecesOf(normalizePath('M2 12 L22 12'));
+    expect(crossings(line, [12, 4], [12, 20])).toEqual([0.5]);
+    expect(crossings(line, [12, 4], [12, 10])).toEqual([]);
+    const [curve] = piecesOf(normalizePath('M2 12 C2 2 22 2 22 12'));
+    const ts = crossings(curve, [2, 9], [22, 9]);
+    expect(ts).toHaveLength(2);
+    for (const t of ts) expect(pointOn(curve, t)[1]).toBeCloseTo(9, 1);
+  });
+});
+
+describe('cuttablePoints', () => {
+  it('gives every corner of a loop and the inner points of a line', () => {
+    const house = normalizePath('M3 11 L12 3 L21 11 V21 H3 Z M3 11 H21');
+    const pts = cuttablePoints(house).map((p) => p.at.join(','));
+    expect(pts).toEqual(['3,11', '12,3', '21,11', '21,21', '3,21']);
+    expect(cuttablePoints(normalizePath('M2 2 L10 2 L10 10')).map((p) => p.at.join(','))).toEqual(['10,2']);
+  });
+
+  it('opens a loop at a corner and splits a line at an inner point', () => {
+    const box = normalizePath('M2 2 H10 V10 H2 Z');
+    const corner = cuttablePoints(box).find((p) => p.at.join(',') === '10,10')!;
+    const open = writePath(cutAfter(box, corner.index));
+    expect(open.startsWith('M10 10')).toBe(true);
+    expect(open).not.toContain('Z');
+    const line = normalizePath('M2 2 L10 2 L10 10');
+    expect(writePath(cutAfter(line, cuttablePoints(line)[0].index)).match(/M/g)).toHaveLength(2);
   });
 });

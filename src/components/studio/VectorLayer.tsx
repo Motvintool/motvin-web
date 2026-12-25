@@ -3,14 +3,17 @@
 import { useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { loadPaper, paperNow, type PaperLib } from '@/lib/studio/boolean';
 import type { Point } from '@/lib/studio/pathData';
-import { applyWidths, buildShapes, faceRegions, paintFace, widthInfo, type Face, type WidthStop } from '@/lib/studio/regions';
-import { markCutSpot, separateCut } from '@/lib/studio/edit';
+import { applyWidths, buildShapes, faceRegions, isPainted, paintFaces, paintRegions, widthInfo, type Face, type WidthStop } from '@/lib/studio/regions';
+import { deletePoint, markCutSpot, setAttrsOn, separateCut } from '@/lib/studio/edit';
+import { isSmoothPoint, setPointSmooth } from '@/lib/studio/points';
 import { shapeHandles } from '@/lib/studio/shapes';
 import { attr, parseSvg, type SvgDoc } from '@/lib/studio/svgDoc';
 import {
   bendSegment,
   cutAfter,
+  crossings,
   cutSpot,
+  cuttablePoints,
   eraseSegment,
   insertPointAt,
   insidePolygon,
@@ -71,7 +74,13 @@ export function VectorLayer({ doc, selection, tool, unit, step, area, toSvg, onS
   const [hoverFace, setHoverFace] = useState<number | null>(null);
   const [chosen, setChosen] = useState<number[] | null>(null);
   const [removing, setRemoving] = useState(false);
+  /** The pointer's path while dragging across areas, drawn live so you can see where the drag went. */
+  const [trail, setTrail] = useState<Point[] | null>(null);
   const [ghost, setGhost] = useState<{ p: Point; n: Point; w: number } | null>(null);
+  /** Cut's drag line, like Figma's: from where the drag started to the pointer, and where it crosses the paths. */
+  const [slice, setSlice] = useState<{ a: Point; b: Point; hits: Point[] } | null>(null);
+  /** The point Cut would split the path at, under the pointer. */
+  const [hoverPt, setHoverPt] = useState<{ id: number; index: number; at: Point } | null>(null);
 
   const ids = selection.ids;
 
@@ -94,6 +103,135 @@ export function VectorLayer({ doc, selection, tool, unit, step, area, toSvg, onS
     return best;
   };
 
+  /** Every spot where a straight line from `a` to `b` crosses the selected paths. */
+  const sliceHits = (a: Point, b: Point) => segments.flatMap(({ id, pc }) => crossings(pc, a, b).map((t) => ({ id, at: pointOn(pc, t) })));
+
+  /** Cuts the paths everywhere the line crosses them; each cut piece becomes its own layer, like a click cut. */
+  const sliceAlong = (a: Point, b: Point) => {
+    const hits = sliceHits(a, b);
+    if (!hits.length) return;
+    let src = onBeginEdit();
+    let sel = [...ids];
+    // Highest layer first, so the layers split off after it don't move the ones still to cut.
+    for (const id of [...new Set(hits.map((h) => h.id))].sort((x, y) => y - x)) {
+      const spots = hits.filter((h) => h.id === id).map((h) => h.at);
+      for (const spot of spots) {
+        // Find the spot again in the path as it is now (earlier cuts renumber its pieces).
+        const segs = normalizePath(attr(parseSvg(src).nodes[id], 'd') ?? '');
+        let best: { pc: Piece; t: number; dist: number } | null = null;
+        for (const pc of piecesOf(segs)) {
+          const hit = nearestOn(pc, spot);
+          if (!best || hit.dist < best.dist) best = { pc, t: hit.t, dist: hit.dist };
+        }
+        if (!best || best.dist > unit) continue;
+        const ins = insertPointAt(segs, best.pc.index, best.t);
+        src = setPathSegs(src, id, cutAfter(ins.segs, ins.at));
+        markCutSpot(spot);
+      }
+      const res = separateCut(src, id, spots);
+      const added = (res.select?.length ?? 1) - 1;
+      src = res.source;
+      sel = sel.map((k) => (k > id ? k + added : k));
+      for (let k = 1; k <= added; k++) sel.push(id + k);
+    }
+    onLive(src);
+    onSelect({ ids: [...new Set(sel)].sort((x, y) => x - y), point: null });
+  };
+
+  /**
+   * Cut by dragging, like Figma: drag a line across the paths and they're cut wherever it crosses (Shift keeps it
+   * straight or at 45°). A press without a drag does `onClick` instead.
+   */
+  const startSlice = (e: ReactPointerEvent, onClick?: () => void) => {
+    const a = toSvg(e);
+    let b: Point = a;
+    let moved = false;
+    setHoverSeg(null);
+    const aim = (ev: { clientX: number; clientY: number; shiftKey: boolean }): Point => {
+      const p = toSvg(ev);
+      if (!ev.shiftKey) return p;
+      const len = Math.hypot(p[0] - a[0], p[1] - a[1]);
+      const ang = Math.round(Math.atan2(p[1] - a[1], p[0] - a[0]) / (Math.PI / 4)) * (Math.PI / 4);
+      return [a[0] + len * Math.cos(ang), a[1] + len * Math.sin(ang)];
+    };
+    follow(
+      (ev) => {
+        b = aim(ev);
+        if (!moved && Math.hypot(b[0] - a[0], b[1] - a[1]) < unit * 4) return;
+        moved = true;
+        setSlice({ a, b, hits: sliceHits(a, b).map((h) => h.at) });
+      },
+      () => {
+        setSlice(null);
+        if (moved) sliceAlong(a, b);
+        else onClick?.();
+      },
+    );
+  };
+
+  /** The points Cut can split the selected paths at. */
+  const cutPoints = useMemo(
+    () => (tool === 'cut' ? editablePaths(doc, ids).flatMap((n) => cuttablePoints(normalizePath(attr(n, 'd') ?? '')).map((p) => ({ id: n.id, ...p }))) : []),
+    [tool, doc, ids],
+  );
+
+  /** Bend and Erase work on points too, like Figma: Bend switches a point between sharp and smooth, Erase removes it. */
+  const toolPoints = useMemo(
+    () =>
+      tool === 'bend' || tool === 'erase'
+        ? editablePaths(doc, ids).flatMap((n) =>
+            shapeHandles(n)
+              .filter((h) => h.kind === 'point')
+              .map((h) => ({ id: n.id, key: h.key, at: h.at })),
+          )
+        : [],
+    [tool, doc, ids],
+  );
+  const [hoverTp, setHoverTp] = useState<{ id: number; key: string; at: Point } | null>(null);
+  const onToolPoint = (p: { id: number; key: string }) => {
+    const node = doc.nodes[p.id];
+    if (!node) return;
+    if (tool === 'bend') {
+      const d0 = attr(node, 'd') ?? '';
+      const index = Number(p.key.split(':')[0]);
+      const d = setPointSmooth(d0, index, !isSmoothPoint(d0, index));
+      if (d && d !== d0) onLive(setAttrsOn(onBeginEdit(), [p.id], { d }));
+    } else {
+      const out = deletePoint(onBeginEdit(), p.id, p.key);
+      onLive(out);
+      // A path erased away entirely leaves the selection (and the ones after it move up a place).
+      const after = parseSvg(out);
+      if (after.shapes.length < doc.shapes.length) onSelect({ ids: ids.filter((k) => k !== p.id).map((k) => (k > p.id ? k - 1 : k)), point: null });
+    }
+    setHoverTp(null);
+  };
+
+  /** Cut at a point, like Figma: a loop opens there, a line splits in two there, each piece its own layer. */
+  const cutAtPoint = (id: number, index: number, spot: Point) => {
+    const from = onBeginEdit();
+    const segs = normalizePath(attr(parseSvg(from).nodes[id], 'd') ?? '');
+    markCutSpot(spot);
+    const res = separateCut(setPathSegs(from, id, cutAfter(segs, index)), id, spot);
+    onLive(res.source);
+    const extra = (res.select?.length ?? 1) - 1;
+    onSelect({ ids: [...new Set([...ids.map((k) => (k > id ? k + extra : k)), ...(res.select ?? [id])])].sort((a, b) => a - b), point: null });
+    setHoverPt(null);
+  };
+
+  /** Click cut: the path opens at the spot (a loop opens there, a line splits in two). */
+  const cutHere = (id: number, pc: Piece, t: number, segs: ReturnType<typeof normalizePath>) => {
+    const from = onBeginEdit();
+    const ins = insertPointAt(segs, pc.index, t);
+    const spot = pointOn(pc, t);
+    markCutSpot(spot);
+    // Each half of the cut line becomes its own layer, like Figma; the vector edit keeps all of them.
+    const res = separateCut(setPathSegs(from, id, cutAfter(ins.segs, ins.at)), id, spot);
+    onLive(res.source);
+    const extra = (res.select?.length ?? 1) - 1;
+    onSelect({ ids: [...new Set([...ids.map((k) => (k > id ? k + extra : k)), ...(res.select ?? [id])])].sort((a, b) => a - b), point: null });
+    setHoverSeg(null);
+  };
+
   const onSegDown = (e: ReactPointerEvent, id: number, pc: Piece) => {
     if (e.button !== 0) return;
     e.stopPropagation();
@@ -103,17 +241,8 @@ export function VectorLayer({ doc, selection, tool, unit, step, area, toSvg, onS
     const base = doc.source;
     const segs = normalizePath(attr(doc.nodes[id], 'd') ?? '');
     if (tool === 'cut') {
-      // Cut: the path opens at the spot clicked (a loop opens there, a line splits in two).
-      const from = onBeginEdit();
-      const ins = insertPointAt(segs, pc.index, t);
-      const spot = pointOn(pc, t);
-      markCutSpot(spot);
-      // Each half of the cut line becomes its own layer, like Figma; the vector edit keeps all of them.
-      const res = separateCut(setPathSegs(from, id, cutAfter(ins.segs, ins.at)), id, spot);
-      onLive(res.source);
-      const extra = (res.select?.length ?? 1) - 1;
-      onSelect({ ids: [...new Set([...ids.map((k) => (k > id ? k + extra : k)), ...(res.select ?? [id])])].sort((a, b) => a - b), point: null });
-      setHoverSeg(null);
+      // A drag from the line cuts along the drag; a click cuts right here.
+      startSlice(e, () => cutHere(id, pc, t, segs));
       return;
     }
     if (tool === 'erase') {
@@ -193,11 +322,11 @@ export function VectorLayer({ doc, selection, tool, unit, step, area, toSvg, onS
   const faces: Face[] = useMemo(() => {
     if (!faceTool || !paper) return [];
     try {
-      return faceRegions(paper, doc.source, ids);
+      return tool === 'paint' ? paintRegions(paper, doc.source, ids) : faceRegions(paper, doc.source, ids);
     } catch {
       return [];
     }
-  }, [faceTool, paper, doc.source, ids]);
+  }, [faceTool, tool, paper, doc.source, ids]);
 
   const faceAt = (ev: { clientX: number; clientY: number }) => {
     const el = (document.elementFromPoint(ev.clientX, ev.clientY) as Element | null)?.closest('[data-face]');
@@ -208,9 +337,32 @@ export function VectorLayer({ doc, selection, tool, unit, step, area, toSvg, onS
     if (e.button !== 0 || !paper) return;
     e.stopPropagation();
     if (tool === 'paint') {
-      const result = paintFace(paper, onBeginEdit(), ids, faces[index]);
-      onLive(result.source);
-      onSelect({ ids: result.select ?? ids, point: null });
+      // Like Figma's paint bucket: click an area to fill it (or a filled one to clear it), or drag across areas to
+      // fill them all, or clear them all when the drag starts on a filled one. Option always clears.
+      const clear = e.altKey || isPainted(paper, doc.source, faces[index]);
+      const painted = [index];
+      setRemoving(clear);
+      setChosen([...painted]);
+      const path: Point[] = [toSvg(e)];
+      setTrail([...path]);
+      follow(
+        (ev) => {
+          path.push(toSvg(ev));
+          setTrail([...path]);
+          const f = faceAt(ev);
+          if (f !== null && !painted.includes(f)) {
+            painted.push(f);
+            setChosen([...painted]);
+          }
+        },
+        () => {
+          setChosen(null);
+          setTrail(null);
+          const result = paintFaces(paper, onBeginEdit(), ids, painted.map((i) => faces[i]).filter(Boolean), clear ? 'clear' : 'fill');
+          onLive(result.source);
+          onSelect({ ids: result.select ?? ids, point: null });
+        },
+      );
       return;
     }
     // Shape builder: drag across areas to merge them; with Option, to remove them.
@@ -218,8 +370,12 @@ export function VectorLayer({ doc, selection, tool, unit, step, area, toSvg, onS
     const picked = [index];
     setRemoving(remove);
     setChosen([...picked]);
+    const path: Point[] = [toSvg(e)];
+    setTrail([...path]);
     follow(
       (ev) => {
+        path.push(toSvg(ev));
+        setTrail([...path]);
         const f = faceAt(ev);
         if (f !== null && !picked.includes(f)) {
           picked.push(f);
@@ -228,6 +384,7 @@ export function VectorLayer({ doc, selection, tool, unit, step, area, toSvg, onS
       },
       () => {
         setChosen(null);
+        setTrail(null);
         const result = buildShapes(paper, onBeginEdit(), ids, picked.map((i) => faces[i]).filter(Boolean), remove ? 'remove' : 'merge');
         onLive(result.source);
         onSelect({ ids: result.select ?? [], point: null });
@@ -305,6 +462,22 @@ export function VectorLayer({ doc, selection, tool, unit, step, area, toSvg, onS
   const [ax, ay, aw, ah] = area;
   return (
     <g className={`mvs-vlayer is-${tool}`}>
+      {/* Cut: a drag that starts off the lines draws a cut line across them. */}
+      {tool === 'cut' && (
+        <rect
+          x={ax}
+          y={ay}
+          width={aw}
+          height={ah}
+          fill="transparent"
+          className="mvs-cut-catch"
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            startSlice(e);
+          }}
+        />
+      )}
       {tool === 'lasso' && (
         <>
           <rect x={ax} y={ay} width={aw} height={ah} fill="transparent" className="mvs-lasso-catch" onPointerDown={onLassoDown} />
@@ -342,7 +515,71 @@ export function VectorLayer({ doc, selection, tool, unit, step, area, toSvg, onS
             </g>
           );
         })}
-      {tool === 'cut' && hoverSeg?.pc && <CutMark seg={hoverSeg as CutHover} unit={unit} step={step} />}
+      {/* Cut on a point: hover shows a red mark on it, a click splits the path there (a drag still draws a cut line). */}
+      {tool === 'cut' &&
+        cutPoints.map((p) => (
+          <circle
+            key={`cp${p.id}:${p.index}`}
+            cx={p.at[0]}
+            cy={p.at[1]}
+            r={unit * 7}
+            fill="transparent"
+            className="mvs-cut-pt-hit"
+            onPointerEnter={() => {
+              setHoverSeg(null);
+              setHoverPt(p);
+            }}
+            onPointerMove={() => setHoverSeg(null)}
+            onPointerLeave={() => setHoverPt((h) => (h === p ? null : h))}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              startSlice(e, () => cutAtPoint(p.id, p.index, p.at));
+            }}
+          />
+        ))}
+      {toolPoints.map((p) => (
+        <circle
+          key={`tp${p.id}:${p.key}`}
+          cx={p.at[0]}
+          cy={p.at[1]}
+          r={unit * 7}
+          fill="transparent"
+          className="mvs-cut-pt-hit"
+          onPointerEnter={() => {
+            setHoverSeg(null);
+            setHoverTp(p);
+          }}
+          onPointerMove={() => setHoverSeg(null)}
+          onPointerLeave={() => setHoverTp((h) => (h === p ? null : h))}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            e.stopPropagation();
+            onToolPoint(p);
+          }}
+        />
+      ))}
+      {hoverTp && (tool === 'bend' || tool === 'erase') && (
+        <g className={`mvs-tool-pt${tool === 'erase' ? ' is-erase' : ''}`} pointerEvents="none">
+          <circle cx={hoverTp.at[0]} cy={hoverTp.at[1]} r={unit * 7} vectorEffect="non-scaling-stroke" />
+        </g>
+      )}
+      {tool === 'cut' && hoverPt && !slice && (
+        <g className="mvs-cut-mark" pointerEvents="none">
+          <circle cx={hoverPt.at[0]} cy={hoverPt.at[1]} r={unit * 7} className="mvs-cut-pt" vectorEffect="non-scaling-stroke" />
+          <circle cx={hoverPt.at[0]} cy={hoverPt.at[1]} r={unit * 3.5} className="mvs-cut-dot" vectorEffect="non-scaling-stroke" />
+        </g>
+      )}
+      {tool === 'cut' && hoverSeg?.pc && !slice && !hoverPt && <CutMark seg={hoverSeg as CutHover} unit={unit} step={step} />}
+      {/* The drag-cut line, live, with a red dot wherever it will cut. */}
+      {slice && (
+        <g className="mvs-slice" pointerEvents="none">
+          <line x1={slice.a[0]} y1={slice.a[1]} x2={slice.b[0]} y2={slice.b[1]} vectorEffect="non-scaling-stroke" />
+          {slice.hits.map((h, i) => (
+            <circle key={i} cx={h[0]} cy={h[1]} r={unit * 4} vectorEffect="non-scaling-stroke" />
+          ))}
+        </g>
+      )}
 
       {faceTool &&
         faces.map((f, i) => (
@@ -358,6 +595,15 @@ export function VectorLayer({ doc, selection, tool, unit, step, area, toSvg, onS
             onPointerDown={(e) => onFaceDown(e, i)}
           />
         ))}
+      {/* The drag across areas, live: a line from where it started to the pointer, with a dot at each end. */}
+      {faceTool && trail && trail.length > 1 && (
+        <g className={`mvs-trail${removing ? ' is-remove' : ''}`} pointerEvents="none">
+          <polyline points={trail.map((q) => `${q[0]},${q[1]}`).join(' ')} vectorEffect="non-scaling-stroke" />
+          {[trail[0], trail[trail.length - 1]].map((q, i) => (
+            <circle key={i} cx={q[0]} cy={q[1]} r={unit * 3.5} vectorEffect="non-scaling-stroke" />
+          ))}
+        </g>
+      )}
 
       {tool === 'width' && info && center && (
         <>

@@ -93,6 +93,14 @@ describe('copy and paste', () => {
     const target = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"></svg>';
     expect(pasteShapes(target, plain)!.source).toMatch(/<rect [^>]*fill="#000"/);
   });
+  it('an icon drawn at another size is fitted into the icon, with its transforms worked into the shapes', () => {
+    const big =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><g transform="translate(512 0)"><path d="M0 0H512V512" stroke="#000" stroke-width="128"/></g></svg>';
+    const target = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"></svg>';
+    const out = pasteShapes(target, big)!.source;
+    expect(out).not.toMatch(/transform=/);
+    expect(out).toMatch(/<path d="M12 0 24 0 24 12" stroke="#000" stroke-width="3"/);
+  });
 });
 
 describe('layers panel drag and lock', () => {
@@ -188,6 +196,13 @@ describe('separateCut', () => {
     expect(paths).toEqual(['M6 4V20', 'M18 4 18 9', 'M18 9 18 14']);
     expect(out.select).toEqual([1, 2, 3]);
     expect(out.source.match(/stroke="red"/g)?.length).toBe(3);
+  });
+
+  it('never drops a piece when a third line also ends at the cut (a house cut at its corner)', () => {
+    const src = '<svg viewBox="0 0 24 24"><path d="M12 3 21 11M21 11 21 21 3 21 3 11 12 3M3 11 21 11" stroke="red" /></svg>';
+    const out = separateCut(src, 1, [21, 11]);
+    const paths = [...out.source.matchAll(/<path d="([^"]+)"/g)].map((m) => m[1]);
+    expect(paths.sort()).toEqual(['M12 3 21 11', 'M21 11 21 21 3 21 3 11 12 3', 'M3 11 21 11'].sort());
   });
 });
 

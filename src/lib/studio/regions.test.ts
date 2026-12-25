@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadPaper } from './boolean';
-import { applyWidths, buildShapes, faceRegions, paintFace, simplifyPaths, widthAt, widthInfo } from './regions';
+import { applyWidths, buildShapes, faceRegions, isPainted, paintFace, paintFaces, paintRegions, simplifyPaths, widthAt, widthInfo } from './regions';
 import { exportFromSource } from './share';
 import { parseSvg } from './svgDoc';
 import { normalizePath } from './vector';
@@ -77,5 +77,43 @@ describe('region tools', () => {
     expect(widthAt(2, [{ t: 0.5, w: 6 }], 0)).toBe(2);
     expect(widthAt(2, [{ t: 0.5, w: 6 }], 0.5)).toBe(6);
     expect(widthAt(2, [{ t: 0.5, w: 6 }], 0.25)).toBeCloseTo(4, 5);
+  });
+});
+
+describe('paint bucket', () => {
+  const wrap = (body: string) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">\n  ${body}\n</svg>`;
+
+  it('splits an area along an open line in the same path', async () => {
+    const paper = await loadPaper();
+    const house = wrap('<path d="M3 11 L12 3 L21 11 V21 H3 Z M3 11 H21" />');
+    const faces = paintRegions(paper, house, ids(house));
+    expect(faces).toHaveLength(2);
+    const roof = faces.find((f) => f.inner[1] < 11)!;
+    expect(roof).toBeTruthy();
+    const painted = paintFace(paper, house, ids(house), roof);
+    expect(painted.source).toContain('data-paint="true"');
+    expect(isPainted(paper, painted.source, roof)).toBe(true);
+    expect(isPainted(paper, painted.source, faces.find((f) => f.inner[1] > 11)!)).toBe(false);
+  });
+
+  it('finds an area closed in by separate lines', async () => {
+    const paper = await loadPaper();
+    const tri = wrap('<line x1="4" y1="20" x2="20" y2="20" /><line x1="20" y1="20" x2="12" y2="4" /><path d="M12 4 L4 20" />');
+    const faces = paintRegions(paper, tri, ids(tri));
+    expect(faces).toHaveLength(1);
+    expect(Math.abs(faces[0].inner[0] - 12)).toBeLessThan(6);
+  });
+
+  it('fills or clears several areas in one go', async () => {
+    const paper = await loadPaper();
+    const house = wrap('<path d="M3 11 L12 3 L21 11 V21 H3 Z M3 11 H21" />');
+    const faces = paintRegions(paper, house, ids(house));
+    const filled = paintFaces(paper, house, ids(house), faces, 'fill');
+    expect(filled.source.match(/data-paint/g)).toHaveLength(2);
+    const again = paintFaces(paper, filled.source, filled.select!, faces, 'fill');
+    expect(again.source.match(/data-paint/g)).toHaveLength(2);
+    const cleared = paintFaces(paper, filled.source, filled.select!, faces, 'clear');
+    expect(cleared.source).not.toContain('data-paint');
   });
 });

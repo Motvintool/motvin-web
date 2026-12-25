@@ -1,5 +1,6 @@
 'use client';
 
+import { THEME_OPTIONS, iconInk, useStudioTheme } from '@/lib/studio/theme';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAuthModal } from '@/components/shared/AuthModal';
@@ -28,11 +29,13 @@ import {
 } from '@/lib/studio/edit';
 import { parsePath, type Point } from '@/lib/studio/pathData';
 import { shapeHandles } from '@/lib/studio/shapes';
+import { continueFrom, joinEnds, openEnds } from '@/lib/studio/points';
 import { CODE_FORMATS, codeFor, componentName, decodeValue, exportSvg, slugName, studioHref, type CodeFormat } from '@/lib/studio/share';
-import { attr, isLocked, NAME_ATTR, nameLayers, parseSvg, viewBoxOf } from '@/lib/studio/svgDoc';
+import { attr, inherited, isLocked, NAME_ATTR, nameLayers, parseSvg, viewBoxOf } from '@/lib/studio/svgDoc';
+import { convertToStroke, strokeTargets } from '@/lib/studio/centerline';
 import { prettifySvg, tidySvg } from '@/lib/studio/tidy';
-import { EditPanel, ModeSwitch, Row, Section, Segmented, type PanelMode } from './EditPanel';
-import { assetFile, assetsZip, PNG_SCALES, type AssetFormat } from '@/lib/studio/assets';
+import { EditPanel, ModeSwitch, type PanelMode } from './EditPanel';
+import { AssetsPanel } from './AssetsPanel';
 import { isPastableSvg, pasteShapes, shapesToSvg } from '@/lib/studio/clipboard';
 import { booleanShapes, loadPaper, outlineStroke, type BooleanOp } from '@/lib/studio/boolean';
 import { simplifyPaths } from '@/lib/studio/regions';
@@ -70,6 +73,9 @@ import { Viewport, type ToolItem } from './Viewport';
  * tab, colours and code all read from it, every action writes a new string,
  * and undo is a stack of strings.
  */
+
+/** What Copy properties carries: fill, line and their settings (opacity is added on its own). */
+const LOOK_ATTRS = ['fill', 'fill-rule', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray'];
 
 const STARTER = `<svg
   xmlns="http://www.w3.org/2000/svg"
@@ -134,6 +140,7 @@ const saveKey = (fileName: string, frames: StudioFrame[]) => JSON.stringify([fil
 type SaveState = 'saved' | 'saving' | 'error';
 
 export function IconStudio({ initialValue, initialName, file }: { initialValue: string | null; initialName: string | null; file?: StudioFileRef }) {
+  const { theme, resolved: shade, setTheme } = useStudioTheme();
   const [source, setSource] = useState(() => {
     if (file) return nameLayers(file.frames?.[0]?.source ?? file.source);
     const decoded = decodeValue(initialValue);
@@ -187,9 +194,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   const [codeFormat, setCodeFormat] = useState<CodeFormat>('svg');
   const [mode, setMode] = useState<PanelMode>('edit');
   const [zoomSlot, setZoomSlot] = useState<HTMLElement | null>(null);
-  const [assetFormat, setAssetFormat] = useState<AssetFormat>('svg');
-  const [pngScale, setPngScale] = useState<number>(2);
-  const [zipping, setZipping] = useState(false);
   const [copyFormat, setCopyFormat] = useState<CodeFormat>('svg');
   const [showGrid, setShowGrid] = useState(file?.showGrid ?? true);
   const [showPoints, setShowPoints] = useState(file?.showPoints ?? true);
@@ -243,6 +247,14 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   const otherFrames = useMemo(() => frames.filter((f) => f.id !== activeId).map((f) => ({ ...f, ...iconSize(f.source) })), [frames, activeId]);
 
   const doc = useMemo(() => parseSvg(source), [source]);
+  // The pen's last point, so the canvas can draw a line from it to the pointer, like Figma.
+  const penFrom = useMemo(() => {
+    const node = tool === 'pen' && penPath !== null ? doc.nodes[penPath] : undefined;
+    if (node?.tag !== 'path') return null;
+    const segs = parsePath(attr(node, 'd') ?? '');
+    const last = segs[segs.length - 1];
+    return last && last.cmd !== 'Z' ? last.end : null;
+  }, [doc, penPath, tool]);
   const viewBox = viewBoxOf(doc);
   const svgOut = useMemo(() => exportSvg(doc), [doc]);
 
@@ -665,6 +677,49 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     [flash],
   );
 
+  /* ------------------------------------------------- copy / paste as */
+
+  // The picked shapes as their own SVG, else the whole icon.
+  const pickedSvg = useCallback(() => (sel.ids.length && shapesToSvg(sourceRef.current, sel.ids)) || exportSvg(parseSvg(sourceRef.current)), [sel]);
+  /** ⇧⌘C: a PNG of the picked shapes (or the icon), 512px, to paste into chats, docs or design apps. */
+  const copyPng = useCallback(() => {
+    const ink = pickedSvg().replace(/currentColor/g, '#0b0c0e');
+    // The image is made inside the clipboard write, so the browser still counts it as part of the click.
+    const png = toPngDataUrl(ink, 512).then((url) => fetch(url).then((r) => r.blob()));
+    navigator.clipboard
+      .write([new ClipboardItem({ 'image/png': png })])
+      .then(() => flash('PNG copied'))
+      .catch(() => flash('Copy failed — your browser blocked the clipboard'));
+  }, [pickedSvg, flash]);
+  /** Copy properties (⌥⌘C) / Paste properties (⌥⌘V): the colours, line and opacity of one shape onto others. */
+  const copiedLook = useRef<Record<string, string | null> | null>(null);
+  const [hasLook, setHasLook] = useState(false);
+  const copyLook = useCallback(() => {
+    const n = doc.nodes[sel.ids[0]];
+    if (!n) return;
+    copiedLook.current = {
+      ...Object.fromEntries(LOOK_ATTRS.map((k) => [k, inherited(doc, n, k) ?? null])),
+      opacity: attr(n, 'opacity') ?? null,
+    };
+    setHasLook(true);
+    flash('Properties copied');
+  }, [doc, sel, flash]);
+  const pasteLook = useCallback(() => {
+    const look = copiedLook.current;
+    if (!look) return flash('Copy properties from a shape first');
+    if (!sel.ids.length) return;
+    // A picked group passes the look on to every shape in it.
+    const ids = new Set<number>();
+    const walk = (id: number) => {
+      const n = doc.nodes[id];
+      if (!n) return;
+      if (n.tag === 'g') n.children.forEach(walk);
+      else ids.add(id);
+    };
+    sel.ids.forEach(walk);
+    commit(setAttrsOn(sourceRef.current, [...ids], look));
+  }, [doc, sel, commit, flash]);
+
   /* ------------------------------------------------------------ actions */
 
   const tidy = useCallback(() => {
@@ -786,6 +841,19 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       flash('Could not outline that stroke');
     }
   }, [sel, applyResult, flash]);
+  /** Convert to stroke: the reverse of Outline stroke; a filled outline becomes lines down its middle, with a stroke. */
+  const toStroke = useCallback(async () => {
+    if (!sel.ids.length) return;
+    try {
+      const result = await convertToStroke(sourceRef.current, sel.ids);
+      if (result.source === sourceRef.current) return flash('Pick a filled shape to turn into strokes');
+      applyResult(result);
+    } catch {
+      flash('Could not turn that shape into strokes');
+    }
+  }, [sel, applyResult, flash]);
+  // Something picked is filled and has no stroke of its own: Convert to stroke can work on it.
+  const canStroke = strokeTargets(doc, sel.ids).length > 0;
   /** ⇧⌘L: lock the selection, or unlock it when it's all locked already. ⇧⌘H: hide or show it. */
   const allLocked = sel.ids.length > 0 && sel.ids.every((id) => doc.nodes[id] && isLocked(doc, doc.nodes[id]));
   const allHidden = sel.ids.length > 0 && sel.ids.every((id) => doc.nodes[id] && attr(doc.nodes[id], 'visibility') === 'hidden');
@@ -903,6 +971,24 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           setSelection({ ids: [penPath], point: null });
           return;
         }
+        // Landing on a loose end of another line joins the two into one line, like Figma.
+        const lastKey = `${segs0.length - 1}:end`;
+        const doc0 = parseSvg(src);
+        const target = openEnds(doc0, (id) => isLocked(doc0, doc0.nodes[id])).find(
+          (e) => e.at[0] === at[0] && e.at[1] === at[1] && !(e.id === penPath && e.key === lastKey),
+        );
+        if (target) {
+          const added = appendPoint(src, penPath, at, penOut.current);
+          const addedSegs = parsePath(attr(parseSvg(added).nodes[penPath], 'd') ?? '');
+          const joined = joinEnds(added, { id: penPath, key: `${addedSegs.length - 1}:end` }, target);
+          if (joined) {
+            commit(joined.source);
+            penOut.current = null;
+            setPenPath(null);
+            setSelection({ ids: joined.select ?? [penPath], point: null });
+            return;
+          }
+        }
         commit(appendPoint(src, penPath, at, penOut.current));
         penOut.current = null;
         const segs = parsePath(attr(parseSvg(sourceRef.current).nodes[penPath], 'd') ?? '');
@@ -910,6 +996,17 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         return;
       }
       penOut.current = null;
+      // Clicking a loose end of an open line carries that line on, like Figma's pen.
+      const doc0 = parseSvg(src);
+      const end = openEnds(doc0, (id) => isLocked(doc0, doc0.nodes[id])).find((e) => e.at[0] === at[0] && e.at[1] === at[1]);
+      const resumed = end ? continueFrom(src, end) : null;
+      if (end && resumed) {
+        commit(resumed);
+        const segs = parsePath(attr(parseSvg(sourceRef.current).nodes[end.id], 'd') ?? '');
+        setPenPath(end.id);
+        setSelection({ ids: [end.id], point: { id: end.id, key: `${segs.length - 1}:end` } });
+        return;
+      }
       const result = addPath(src, at);
       commit(result.source);
       const id = result.select?.[0] ?? null;
@@ -1090,76 +1187,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     download(href, filename);
     window.setTimeout(() => URL.revokeObjectURL(href), 1000);
   };
-  const downloadAsset = async () => {
-    try {
-      const { filename, blob } = await assetFile({ name, source }, assetFormat, pngScale);
-      saveBlob(blob, filename);
-    } catch {
-      flash('Download failed');
-    }
-  };
-  const downloadAll = async () => {
-    setZipping(true);
-    try {
-      saveBlob(await assetsZip(allFrames, assetFormat, pngScale), `${slugName(fileName || name)}-icons.zip`);
-    } catch {
-      flash('Download failed');
-    } finally {
-      setZipping(false);
-    }
-  };
-  const activeSize = iconSize(source);
-  const assetName =
-    assetFormat === 'react'
-      ? `${componentName(name)}.jsx`
-      : assetFormat === 'svg'
-        ? `${slugName(name)}.svg`
-        : `${slugName(name)}${pngScale === 1 ? '' : `@${pngScale}x`}.png`;
-  const assetsView = (
-    <>
-      <Section title="Download">
-        <Row label="Format">
-          <Segmented
-            value={assetFormat}
-            options={['svg', 'png', 'react']}
-            labels={['SVG', 'PNG', 'React']}
-            onChange={(v) => setAssetFormat(v as AssetFormat)}
-          />
-        </Row>
-        {assetFormat === 'png' && (
-          <Row label="Size">
-            <Segmented
-              value={String(pngScale)}
-              options={PNG_SCALES.map(String)}
-              labels={PNG_SCALES.map((k) => `${k}x`)}
-              onChange={(v) => setPngScale(Number(v))}
-            />
-          </Row>
-        )}
-        <p className="mvs-assets-note">
-          {assetFormat === 'png' ? `${Math.round(activeSize.w * pngScale)} × ${Math.round(activeSize.h * pngScale)} px · ` : ''}
-          {assetName}
-        </p>
-        <div className="mvs-side-actions">
-          <button type="button" className="mvs-side-btn mvs-side-btn--dark" onClick={() => void downloadAsset()}>
-            Download
-          </button>
-        </div>
-      </Section>
-      {allFrames.length > 1 && (
-        <Section title={`All icons (${allFrames.length})`}>
-          <p className="mvs-assets-note">
-            Every icon in this file as {assetFormat === 'png' ? `${pngScale}x PNG` : assetFormat === 'svg' ? 'SVG' : 'React'}, in one ZIP.
-          </p>
-          <div className="mvs-side-actions">
-            <button type="button" className="mvs-side-btn" onClick={() => void downloadAll()} disabled={zipping}>
-              {zipping ? 'Making ZIP…' : 'Download all (ZIP)'}
-            </button>
-          </div>
-        </Section>
-      )}
-    </>
-  );
+  const assetsView = <AssetsPanel icon={{ name, source }} all={allFrames} fileName={fileName} save={saveBlob} flash={flash} />;
 
   /* -------------------------------------------------------- keyboard */
 
@@ -1227,6 +1255,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         // Vector edit mode's keys, like Figma's; Esc or Enter leaves it.
         if (e.key === 'Escape' || e.key === 'Enter') {
           e.preventDefault();
+          // Like Figma: Esc first lets go of the picked points, then leaves.
+          if (e.key === 'Escape' && (sel.point || sel.points?.length)) return setSelection({ ids: sel.ids, point: null });
           return setVector(null);
         }
         const keys: Record<string, VectorTool> = { KeyV: 'move', KeyQ: 'lasso', KeyB: 'paint', KeyN: 'bend', KeyK: 'cut', KeyE: 'erase', KeyM: 'builder' };
@@ -1239,6 +1269,25 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       if (mod && k === 'd') {
         e.preventDefault();
         duplicate();
+      } else if (mod && k === 'a' && vectorOn && sel.ids.length) {
+        // Editing points: ⌘A picks every point of the picked paths, like Figma.
+        e.preventDefault();
+        const all = sel.ids.flatMap((id) =>
+          doc.nodes[id]
+            ? shapeHandles(doc.nodes[id])
+                .filter((h) => h.kind === 'point')
+                .map((h) => ({ id, key: h.key }))
+            : [],
+        );
+        setSelection({ ids: sel.ids, point: all[0] ?? null, points: all.length > 1 ? all : undefined });
+      } else if (mod && k === 'j' && vectorOn && sel.points?.length === 2) {
+        // ⌘J joins the two picked end points: one line closes, two lines become one.
+        e.preventDefault();
+        const res = joinEnds(sourceRef.current, sel.points[0], sel.points[1]);
+        if (res) {
+          commit(res.source);
+          setSelection({ ids: res.select ?? sel.ids, point: null });
+        }
       } else if (mod && k === 'a') {
         e.preventDefault();
         selectAll();
@@ -1267,6 +1316,12 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       } else if (mod && e.shiftKey && e.code === 'KeyH') {
         e.preventDefault();
         toggleHidden();
+      } else if (mod && (e.code === 'KeyC' || e.code === 'KeyV') && (e.altKey || (e.shiftKey && e.code === 'KeyC'))) {
+        // ⇧⌘C copies a PNG; ⌥⌘C / ⌥⌘V copy and paste a shape's look (stopping here keeps the plain copy or paste out).
+        e.preventDefault();
+        if (!e.altKey) copyPng();
+        else if (e.code === 'KeyC') copyLook();
+        else pasteLook();
       } else if (mod && e.code === 'KeyG') {
         // ⌘G groups, ⇧⌘G ungroups.
         e.preventDefault();
@@ -1356,6 +1411,9 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     toggleHidden,
     vectorOn,
     enterVector,
+    copyPng,
+    copyLook,
+    pasteLook,
   ]);
 
   /* ---------------------------------------------------- source marks */
@@ -1504,6 +1562,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         { kind: 'separator' },
         { label: 'Flatten', shortcut: `${mod}E`, onSelect: () => (sel.ids.length > 1 ? join() : toPath()), disabled: !hasSel },
         { label: 'Outline stroke', shortcut: `⌥${mod}O`, onSelect: () => void outline(), disabled: !hasSel },
+        { label: 'Convert to stroke', onSelect: () => void toStroke(), disabled: !canStroke },
         { label: 'Edit vector', shortcut: '↵', onSelect: enterVector, disabled: !hasSel },
         { label: 'Pixel fit', onSelect: fitPixels, disabled: !doc.shapes.length },
         { label: 'Simplify path', onSelect: () => void simplify(), disabled: !doc.shapes.length },
@@ -1542,7 +1601,33 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         { label: 'Copy React component', onSelect: () => copy(codeFor(svgOut, 'react', name), 'React copied') },
       ],
     },
+    {
+      label: 'Theme',
+      items: THEME_OPTIONS.map((o) => ({ label: o.label, checked: theme === o.value, onSelect: () => setTheme(o.value) })),
+    },
   ];
+
+  // Copy/Paste as: the picked shapes in other forms, like Figma's.
+  const copyPasteAs: MenuItem = {
+    label: 'Copy/Paste as',
+    onSelect: () => {},
+    items: [
+      { label: 'Copy link', onSelect: () => copy(shareUrl(), 'Link copied') },
+      {
+        label: 'Copy as code',
+        onSelect: () => {},
+        items: CODE_FORMATS.filter((f) => f.value !== 'svg').map((f) => ({
+          label: f.label,
+          onSelect: () => copy(codeFor(pickedSvg(), f.value, name), `${f.label} copied`),
+        })),
+      },
+      { label: 'Copy as SVG', onSelect: () => copy(pickedSvg(), 'SVG copied') },
+      { label: 'Copy as PNG', shortcut: `⇧${mod}C`, onSelect: copyPng },
+      { kind: 'separator' },
+      { label: 'Copy properties', shortcut: `⌥${mod}C`, onSelect: copyLook },
+      { label: 'Paste properties', shortcut: `⌥${mod}V`, onSelect: pasteLook, disabled: !hasLook },
+    ],
+  };
 
   // Right-click menu (canvas and layers), same actions and look as the menu bar.
   // Like Figma, a shape's menu lists only what works on the picked shapes (greyed rows made it taller than the window).
@@ -1551,6 +1636,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         { label: 'Copy', shortcut: `${mod}C`, onSelect: () => void copyToClipboard() },
         { label: 'Cut', shortcut: `${mod}X`, onSelect: () => void copyToClipboard().then(cutSelection) },
         { label: 'Paste', shortcut: `${mod}V`, onSelect: () => void pasteSvg() },
+        copyPasteAs,
         { kind: 'separator' },
         { label: 'Duplicate', shortcut: `${mod}D`, onSelect: duplicate },
         { label: 'Delete', shortcut: '⌫', onSelect: remove },
@@ -1570,6 +1656,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         { kind: 'separator' },
         { label: 'Flatten', shortcut: `${mod}E`, onSelect: () => (sel.ids.length > 1 ? join() : toPath()), disabled: !hasSel },
         { label: 'Outline stroke', shortcut: `⌥${mod}O`, onSelect: () => void outline(), disabled: !hasSel },
+        { label: 'Convert to stroke', onSelect: () => void toStroke(), disabled: !canStroke },
         { label: 'Edit vector', shortcut: '↵', onSelect: enterVector, disabled: !hasSel },
         { label: 'Pixel fit', onSelect: fitPixels, disabled: !doc.shapes.length },
         { label: 'Simplify path', onSelect: () => void simplify(), disabled: !doc.shapes.length },
@@ -1611,6 +1698,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
               ]
             : []),
           { label: 'Paste', shortcut: `${mod}V`, onSelect: () => void pasteSvg() },
+          ...(sel.frame ? [copyPasteAs] : []),
           {
             label: 'Select all',
             shortcut: `${mod}A`,
@@ -1651,9 +1739,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       ],
     },
     { id: 'pen', label: 'Pen (P)', icon: ToolIcon.pen, active: tool === 'pen', onClick: () => chooseTool('pen') },
-    null,
-    { id: 'delete', label: 'Delete (⌫)', icon: ToolIcon.delete, disabled: !hasSel, onClick: remove },
-    { id: 'duplicate', label: `Duplicate (${mod}D)`, icon: ToolIcon.duplicate, disabled: !hasSel, onClick: duplicate },
     {
       id: 'path',
       label: 'Path',
@@ -1664,6 +1749,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         { id: 'split', label: 'Split', shortcut: 'X', icon: ToolIcon.split, disabled: !canSplit, onClick: split, onPreview: setSplitHover },
         { id: 'join', label: 'Join', shortcut: 'J', icon: ToolIcon.join, disabled: sel.ids.length < 2, onClick: join },
         { id: 'topath', label: 'Convert to path', icon: ToolIcon.toPath, disabled: !sel.ids.some((id) => doc.nodes[id]?.tag !== 'path'), onClick: toPath },
+        { id: 'tostroke', label: 'Convert to stroke', icon: ToolIcon.toStroke, disabled: !canStroke, onClick: () => void toStroke() },
       ],
     },
     {
@@ -1686,7 +1772,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         { id: 'exclude', label: 'Exclude', shortcut: '⌥⇧E', icon: ToolIcon.exclude, disabled: sel.ids.length < 2, onClick: () => void combine('exclude') },
       ],
     },
-    null,
     {
       id: 'flip',
       label: 'Flip',
@@ -1808,7 +1893,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         <div className="mvs-phone-card">
           <div className="mvs-phone-preview">
             {/* eslint-disable-next-line @next/next/no-img-element -- the icon itself, as an SVG data URI */}
-            <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgOut.replace(/currentColor/g, '#0b0c0e'))}`} alt="" />
+            <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgOut.replace(/currentColor/g, iconInk(shade)))}`} alt="" />
           </div>
           <strong>{file ? fileName || name : name}</strong>
           <p>Editing works on a computer or tablet. Open this link on a bigger screen to keep designing.</p>
@@ -1960,6 +2045,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           onLive={live}
           onPenClick={penClick}
           onPenBend={penBendAt}
+          penFrom={penFrom}
           fitSignal={fitSignal}
           modes={<ModeSwitch mode={mode} onMode={setMode} />}
           vectorTool={vectorOn ? vector : null}

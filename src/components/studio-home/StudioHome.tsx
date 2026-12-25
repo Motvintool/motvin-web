@@ -1,7 +1,8 @@
 'use client';
 
+import { iconInk, useStudioTheme } from '@/lib/studio/theme';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   blankIcon,
   createFile,
@@ -28,7 +29,7 @@ import { parseSvg } from '@/lib/studio/svgDoc';
 import { prettifySvg } from '@/lib/studio/tidy';
 import { STUDIO_TOOLS } from '@/lib/studio/tools';
 import { ConfirmDialog, I, Popover, PopoverPanel, relTime, thumbUrl, Toast, ToolTile, useToast, type ConfirmRequest, type MenuItem } from './common';
-import { NameInput, StudioShell } from './StudioShell';
+import { NameInput, NEW_PROJECT_EVENT, StudioShell } from './StudioShell';
 
 /**
  * Motvin Studio home (/studio): your files as a grid or list, with projects,
@@ -116,6 +117,25 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     const file = await createFile(owner, { name: 'Untitled', source: blankIcon(size, s.defaultStroke), projectId });
     router.push(`/studio/icon/${file.id}`);
   };
+
+  // N makes a new icon and ⌘O imports SVG files, as the empty page's quick-start list shows.
+  const onShortcut = useEffectEvent((e: KeyboardEvent) => {
+    const t = e.target as HTMLElement;
+    if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable || view === 'trash') return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      createWith('icon');
+    } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'o') {
+      e.preventDefault();
+      fileInput.current?.click();
+    }
+  });
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => onShortcut(e);
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
 
   const importFiles = async (list: FileList | File[]) => {
     const svgs = Array.from(list).filter((f) => f.type === 'image/svg+xml' || f.name.toLowerCase().endsWith('.svg'));
@@ -207,22 +227,42 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
 
   const title = view === 'trash' ? 'Trash' : view === 'templates' ? 'Templates' : project ? project.name : 'My files';
   const active = view === 'files' ? (projectId ?? 'files') : view;
-  const thumbs = useMemo(() => new Map(files.map((f) => [f.id, thumbUrl(f.source)])), [files]);
+  const { resolved: shade } = useStudioTheme();
+  const thumbs = useMemo(() => new Map(files.map((f) => [f.id, thumbUrl(f.source, iconInk(shade))])), [files, shade]);
 
   /* ---------------------------------------------------------- render */
 
   return (
-    <StudioShell owner={owner} active={active}>
+    <StudioShell
+      owner={owner}
+      active={active}
+      search={
+        <label className="sth-side-search-box">
+          <I.search />
+          <input
+            ref={searchRef}
+            type="search"
+            value={search}
+            placeholder="Search…"
+            aria-label="Search files"
+            spellCheck={false}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              // Templates has no files to filter: searching takes you to your files.
+              if (view === 'templates') router.push('/studio');
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setSearch('');
+                e.currentTarget.blur();
+              }
+            }}
+          />
+        </label>
+      }
+    >
       <header className="sth-head">
         <h1 className="sth-title">{title}</h1>
-        {view !== 'templates' && (
-          <label className="sth-search">
-            <I.search />
-            <span className="sth-visually-hidden">Search files</span>
-            <input ref={searchRef} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search files" />
-            {!search && <kbd>/</kbd>}
-          </label>
-        )}
         <div className="sth-head-right">
           {view !== 'templates' && (
             <>
@@ -380,7 +420,14 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
         {view === 'templates' ? (
           <Templates onNew={(s) => void newIcon(s)} onLibrary={() => router.push('/icons')} onImport={() => fileInput.current?.click()} />
         ) : !loaded ? null : files.length === 0 ? (
-          <Empty view={view} searching={Boolean(search) || tool !== 'all'} onCreate={createWith} onImport={() => fileInput.current?.click()} />
+          <Empty
+            view={view}
+            searching={Boolean(search) || tool !== 'all'}
+            onCreate={createWith}
+            onImport={() => fileInput.current?.click()}
+            onProject={() => window.dispatchEvent(new Event(NEW_PROJECT_EVENT))}
+            onLibrary={() => router.push('/icons')}
+          />
         ) : layout === 'grid' ? (
           <div className="sth-grid">
             {files.map((f) => (
@@ -535,7 +582,21 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
   );
 }
 
-function Empty({ view, searching, onCreate, onImport }: { view: View; searching: boolean; onCreate: (tool: StudioTool) => void; onImport: () => void }) {
+function Empty({
+  view,
+  searching,
+  onCreate,
+  onImport,
+  onProject,
+  onLibrary,
+}: {
+  view: View;
+  searching: boolean;
+  onCreate: (tool: StudioTool) => void;
+  onImport: () => void;
+  onProject: () => void;
+  onLibrary: () => void;
+}) {
   if (searching)
     return (
       <div className="sth-empty">
@@ -551,21 +612,35 @@ function Empty({ view, searching, onCreate, onImport }: { view: View; searching:
       </div>
     );
   return (
-    <div className="sth-empty">
-      <h2>Create your first file</h2>
-      <p>Pick a tool to start, or drop files here to bring them in.</p>
-      <div className="sth-tool-cards">
-        {STUDIO_TOOLS.map((t) => (
-          <button key={t.id} type="button" className="sth-tool-card" onClick={() => onCreate(t.id)}>
-            <ToolTile tool={t.id} size={40} />
-            <strong>{t.label}</strong>
-            <small>{t.blurb}</small>
-          </button>
-        ))}
-        <button type="button" className="sth-tool-card" onClick={onImport}>
-          <ToolTile tool="import" size={40} />
-          <strong>Import</strong>
-          <small>Bring in SVG files</small>
+    <div className="sth-start">
+      <h2>Get started</h2>
+      <div className="sth-start-list">
+        <button type="button" className="sth-start-row" onClick={() => onCreate(STUDIO_TOOLS[0].id)}>
+          <span className="sth-start-icon">
+            <I.pen />
+          </span>
+          <span className="sth-start-text">New icon</span>
+          <kbd>N</kbd>
+        </button>
+        <button type="button" className="sth-start-row" onClick={onImport}>
+          <span className="sth-start-icon">
+            <I.upload />
+          </span>
+          <span className="sth-start-text">Import SVG files</span>
+          <kbd>{typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘O' : 'Ctrl O'}</kbd>
+        </button>
+        <span className="sth-start-sep" role="separator" />
+        <button type="button" className="sth-start-row" onClick={onProject}>
+          <span className="sth-start-icon">
+            <I.folderPlus />
+          </span>
+          <span className="sth-start-text">New project</span>
+        </button>
+        <button type="button" className="sth-start-row" onClick={onLibrary}>
+          <span className="sth-start-icon">
+            <I.search />
+          </span>
+          <span className="sth-start-text">Browse Motvin icons</span>
         </button>
       </div>
     </div>

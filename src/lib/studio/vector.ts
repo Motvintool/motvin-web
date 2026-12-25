@@ -223,6 +223,32 @@ export const pieceD = (pc: Piece) =>
     ? `M${fmt(pc.p0[0])} ${fmt(pc.p0[1])}C${fmt(pc.c1[0])} ${fmt(pc.c1[1])} ${fmt(pc.c2[0])} ${fmt(pc.c2[1])} ${fmt(pc.p3[0])} ${fmt(pc.p3[1])}`
     : `M${fmt(pc.p0[0])} ${fmt(pc.p0[1])}L${fmt(pc.p3[0])} ${fmt(pc.p3[1])}`;
 
+/**
+ * Where a straight line from `a` to `b` crosses a piece, as parameters along the piece (not at its very ends, which
+ * are points already). Like Figma's drag-to-cut.
+ */
+export function crossings(pc: Piece, a: Point, b: Point): number[] {
+  const N = pc.curve ? 64 : 1;
+  const out: number[] = [];
+  const [ux, uy] = [b[0] - a[0], b[1] - a[1]];
+  let prev = pointOn(pc, 0);
+  for (let i = 1; i <= N; i++) {
+    const cur = pc.curve ? pointOn(pc, i / N) : pc.p3;
+    const [vx, vy] = [cur[0] - prev[0], cur[1] - prev[1]];
+    const den = ux * vy - uy * vx;
+    if (Math.abs(den) > 1e-12) {
+      const s = ((prev[0] - a[0]) * vy - (prev[1] - a[1]) * vx) / den; // along a→b
+      const r = ((prev[0] - a[0]) * uy - (prev[1] - a[1]) * ux) / den; // along this bit of the piece
+      if (s >= 0 && s <= 1 && r >= 0 && r < 1) {
+        const t = (i - 1 + r) / N;
+        if (t > 0.002 && t < 0.998 && !out.some((o) => Math.abs(o - t) < 1e-4)) out.push(t);
+      }
+    }
+    prev = cur;
+  }
+  return out;
+}
+
 /** The nearest spot on a piece: its parameter, the point, and the distance. */
 export function nearestOn(pc: Piece, p: Point): { t: number; at: Point; dist: number } {
   let best = 0;
@@ -361,6 +387,34 @@ export function cutAfter(segs: VSeg[], index: number): VSeg[] {
     replaced = [{ cmd: 'M', end }, ...edges.slice(j + 1), ...edges.slice(0, j + 1)];
   }
   return [...segs.slice(0, m), ...replaced, ...segs.slice(e)];
+}
+
+/**
+ * The points Cut can split a path at, like Figma's Cut clicked on a point: every corner of a loop (its start too),
+ * and every point inside a line but not its two ends (cutting there would split nothing). `index` is the segment
+ * that ends at the point, for `cutAfter`.
+ */
+export function cuttablePoints(segs: VSeg[]): { index: number; at: Point }[] {
+  const out: { index: number; at: Point }[] = [];
+  let m = 0;
+  while (m < segs.length) {
+    let e = m + 1;
+    while (e < segs.length && segs[e].cmd !== 'M') e++;
+    const closed = segs[e - 1]?.cmd === 'Z';
+    const start = segs[m].end;
+    if (start) {
+      if (closed) {
+        out.push({ index: m, at: start });
+        for (let i = m + 1; i < e; i++) {
+          const p = segs[i].end;
+          if (segs[i].cmd === 'Z' || !p || Math.hypot(p[0] - start[0], p[1] - start[1]) < 1e-9) continue;
+          out.push({ index: i, at: p });
+        }
+      } else for (let i = m + 1; i < e - 1; i++) if (segs[i].end) out.push({ index: i, at: segs[i].end! });
+    }
+    m = e;
+  }
+  return out;
 }
 
 /** Erase: removes one segment. A loop opens there; a line splits in two. Empty pieces go. */

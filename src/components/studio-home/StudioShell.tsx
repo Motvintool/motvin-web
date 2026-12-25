@@ -1,5 +1,6 @@
 'use client';
 
+import { THEME_OPTIONS, useStudioTheme } from '@/lib/studio/theme';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
@@ -16,10 +17,16 @@ import { ConfirmDialog, I, Popover, type ConfirmRequest } from './common';
 type Props = {
   owner: string;
   active: string;
+  /** The files search, shown under the account between two lines (like Framer). */
+  search?: ReactNode;
   children: ReactNode;
 };
 
-export function StudioShell({ owner, active, children }: Props) {
+/** Ask the sidebar to open its New project box (the empty page's quick-start list sends it). */
+export const NEW_PROJECT_EVENT = 'motvin-studio:new-project';
+
+export function StudioShell({ owner, active, search, children }: Props) {
+  const { theme, setTheme } = useStudioTheme();
   const { user, signOut } = useAuth();
   const router = useRouter();
   const [projects, setProjects] = useState<StudioProject[]>([]);
@@ -48,6 +55,15 @@ export function StudioShell({ owner, active, children }: Props) {
       off();
     };
   }, [load]);
+
+  useEffect(() => {
+    const open = () => {
+      setDrawer(true);
+      setAdding(true);
+    };
+    window.addEventListener(NEW_PROJECT_EVENT, open);
+    return () => window.removeEventListener(NEW_PROJECT_EVENT, open);
+  }, []);
 
   const name = user?.displayName || user?.email?.split('@')[0] || 'You';
   const initial = name.charAt(0).toUpperCase();
@@ -89,10 +105,18 @@ export function StudioShell({ owner, active, children }: Props) {
               { label: 'Settings', onSelect: () => router.push('/studio/settings') },
               { label: 'Motvin icons library', onSelect: () => router.push('/icons') },
               null,
+              {
+                label: 'Theme',
+                onSelect: () => {},
+                items: THEME_OPTIONS.map((o) => ({ label: o.label, checked: theme === o.value, onSelect: () => setTheme(o.value) })),
+              },
+              null,
               { label: 'Sign out', onSelect: () => void signOut() },
             ]}
           />
         </div>
+
+        {search && <div className="sth-side-search">{search}</div>}
 
         <nav className="sth-nav" aria-label="Studio">
           {nav.map((n) => (

@@ -361,9 +361,11 @@ export type StudioSettings = {
   showPoints: boolean;
   view: 'grid' | 'list';
   sort: FileSort;
+  /** Light, dark (like Spline) or follow the computer. */
+  theme: 'light' | 'dark' | 'system';
 };
 
-export const DEFAULT_SETTINGS: StudioSettings = { defaultSize: 24, defaultStroke: 2, showGrid: true, showPoints: true, view: 'grid', sort: 'updated' };
+export const DEFAULT_SETTINGS: StudioSettings = { defaultSize: 24, defaultStroke: 2, showGrid: true, showPoints: true, view: 'grid', sort: 'updated', theme: 'dark' };
 const SETTINGS_KEY = 'motvin-studio-settings';
 
 export function readSettings(): StudioSettings {
