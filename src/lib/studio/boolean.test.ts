@@ -66,6 +66,19 @@ describe('outline stroke', () => {
     expect(y2).toBeCloseTo(13, 1);
     expect(r.select).toEqual([p.id]);
   });
+  it("keeps a filled shape's fill, as a group of the fill and the outlined line, like Figma", async () => {
+    const src =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect data-name="Card" x="4" y="4" width="16" height="16" fill="#ff0000" stroke="#0000ff" stroke-width="2" /></svg>';
+    const r = await outlineStroke(src, ids(src), true);
+    const doc = parseSvg(r.source);
+    const g = doc.nodes.find((n) => n.tag === 'g')!;
+    expect(g.attrs.find((a) => a.name === 'data-name')?.value).toBe('Card');
+    const kids = g.children.map((c) => doc.nodes[c]);
+    expect(kids.map((k) => k.tag)).toEqual(['rect', 'path']);
+    expect(r.source).toMatch(/<rect stroke="none"[^>]*fill="#ff0000"/);
+    expect(r.source).toMatch(/<path fill="#0000ff" stroke="none"/);
+    expect(r.select).toEqual(kids.map((k) => k.id));
+  });
   it('leaves shapes without a stroke alone', async () => {
     const src = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="4" height="4" /></svg>';
     expect((await outlineStroke(src, ids(src))).source).toBe(src);

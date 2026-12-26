@@ -5,7 +5,9 @@ import { useState } from 'react';
 import {
   ASSET_FORMATS,
   ASSET_SIZES,
+  EXPORT_SETS,
   DEFAULT_LOOK,
+  defaultSuffix,
   exportAssets,
   isCode,
   isImage,
@@ -80,7 +82,15 @@ export function AssetsPanel({ icon, all, fileName, save, flash }: Props) {
   };
   const sizeMenu = (i: number): MenuItem[] => {
     const item = (s: string): MenuItem => ({ label: sizeLabel(s), checked: rows[i].size === s, onSelect: () => setRow(i, { size: s }) });
-    return [...ASSET_SIZES.filter((s) => s.endsWith('x')).map(item), { kind: 'separator' }, ...ASSET_SIZES.filter((s) => !s.endsWith('x')).map(item)];
+    const custom = !(ASSET_SIZES as readonly string[]).includes(rows[i].size);
+    return [
+      ...ASSET_SIZES.filter((s) => s.endsWith('x')).map(item),
+      { kind: 'separator' },
+      ...ASSET_SIZES.filter((s) => !s.endsWith('x')).map(item),
+      { kind: 'separator' },
+      // Any width: the row's size turns into a box to type in.
+      { label: 'Custom…', checked: custom, onSelect: () => setRow(i, { size: custom ? rows[i].size : '800' }) },
+    ];
   };
 
   const run = async (what: string, make: () => Promise<{ filename: string; blob: Blob }>) => {
@@ -121,10 +131,27 @@ export function AssetsPanel({ icon, all, fileName, save, flash }: Props) {
             const label = ASSET_FORMATS.find((f) => f.value === r.format)?.label ?? r.format;
             return (
               <div className="mvs-export-row" key={i}>
-                <button type="button" className="mvs-export-pick" aria-label="Size" disabled={!hasSize(r.format)} onClick={(e) => open(e, sizeMenu(i))}>
-                  <span>{hasSize(r.format) ? sizeLabel(r.size) : '—'}</span>
-                  <Chevron />
-                </button>
+                {hasSize(r.format) && !(ASSET_SIZES as readonly string[]).includes(r.size) ? (
+                  <label className="mvs-export-pick mvs-export-custom">
+                    <input
+                      type="number"
+                      min={1}
+                      max={8192}
+                      value={r.size}
+                      aria-label="Width in pixels"
+                      onChange={(e) => setRow(i, { size: String(Math.max(1, Math.min(8192, Math.round(Number(e.target.value) || 1)))) })}
+                    />
+                    <span>px</span>
+                    <button type="button" aria-label="Sizes" onClick={(e) => open(e, sizeMenu(i))}>
+                      <Chevron />
+                    </button>
+                  </label>
+                ) : (
+                  <button type="button" className="mvs-export-pick" aria-label="Size" disabled={!hasSize(r.format)} onClick={(e) => open(e, sizeMenu(i))}>
+                    <span>{hasSize(r.format) ? sizeLabel(r.size) : '—'}</span>
+                    <Chevron />
+                  </button>
+                )}
                 <button type="button" className="mvs-export-pick" aria-label="Format" onClick={(e) => open(e, formatMenu(i))}>
                   <span>{label}</span>
                   <Chevron />
@@ -143,6 +170,13 @@ export function AssetsPanel({ icon, all, fileName, save, flash }: Props) {
               </div>
             );
           })}
+        </div>
+        <div className="mvs-side-actions mvs-side-actions--three">
+          {EXPORT_SETS.map((set) => (
+            <button key={set.label} type="button" className="mvs-side-btn" onClick={() => setRows(set.rows)}>
+              {set.label.replace(' set', '')}
+            </button>
+          ))}
         </div>
         <div className="mvs-side-actions">
           <button
@@ -255,5 +289,142 @@ function LookColour({ value, empty, onChange }: { value: string | null; empty: s
         </button>
       )}
     </div>
+  );
+}
+
+/**
+ * Figma's Export section on a picked layer: + adds a size × format row (1x PNG, then the next size up), and one
+ * button exports the picked layers alone, cropped to them. Nothing is exported until a row is added.
+ */
+export function LayerExport({
+  name,
+  rows,
+  setRows: saveRows,
+  onExport,
+  preview,
+}: {
+  name: string;
+  /** Kept on the layer itself, like Figma's (they stay when it's picked again, and go out with the file). */
+  rows: ExportRow[];
+  setRows: (rows: ExportRow[]) => void;
+  onExport: (rows: ExportRow[]) => Promise<void>;
+  preview: () => string;
+}) {
+  const [showPreview, setShowPreview] = useState(false);
+  const { resolved: shade } = useStudioTheme();
+  const setRows = (fn: (rs: ExportRow[]) => ExportRow[]) => saveRows(fn(rows));
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; items: MenuItem[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const formats = ASSET_FORMATS.filter((f) => !isCode(f.value));
+  const setRow = (i: number, next: Partial<ExportRow>) =>
+    setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...next, ...(next.format && !hasSize(next.format) ? { size: '1x' } : {}) } : r)));
+  const addRow = () =>
+    setRows((rs) => {
+      const last = rs[rs.length - 1];
+      const format = last && hasSize(last.format) ? last.format : 'png';
+      const used = new Set(rs.filter((r) => r.format === format).map((r) => r.size));
+      return [...rs, { format, size: ASSET_SIZES.find((x) => x.endsWith('x') && !used.has(x)) ?? '1x' }];
+    });
+  const open = (e: React.MouseEvent<HTMLButtonElement>, items: MenuItem[]) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenu({ at: { x: r.left, y: r.bottom + 4 }, items });
+  };
+  return (
+    <Section
+      title="Export"
+      action={
+        <button type="button" className="mvs-icon-btn mvs-edge-btn" onClick={addRow} aria-label="Add export setting">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
+      }
+    >
+      {rows.length > 0 && (
+        <>
+          <div className="mvs-export-rows">
+            {rows.map((r, i) => (
+              <div key={i} className="mvs-export-row mvs-export-row--suffix">
+                <button
+                  type="button"
+                  className="mvs-export-pick"
+                  aria-label="Size"
+                  disabled={!hasSize(r.format)}
+                  onClick={(e) =>
+                    open(
+                      e,
+                      ASSET_SIZES.filter((x) => x.endsWith('x')).map((x) => ({
+                        label: sizeLabel(x),
+                        checked: r.size === x,
+                        onSelect: () => setRow(i, { size: x }),
+                      })),
+                    )
+                  }
+                >
+                  <span>{hasSize(r.format) ? sizeLabel(r.size) : '—'}</span>
+                  <Chevron />
+                </button>
+                <input
+                  className="mvs-field mvs-export-suffix"
+                  aria-label="Suffix"
+                  value={r.suffix ?? ''}
+                  placeholder={defaultSuffix(r) || 'Suffix'}
+                  onChange={(e) => setRow(i, { suffix: e.target.value })}
+                />
+                <button
+                  type="button"
+                  className="mvs-export-pick"
+                  aria-label="Format"
+                  onClick={(e) =>
+                    open(
+                      e,
+                      formats.map((f) => ({ label: f.label, checked: r.format === f.value, onSelect: () => setRow(i, { format: f.value }) })),
+                    )
+                  }
+                >
+                  <span>{formats.find((f) => f.value === r.format)?.label ?? r.format}</span>
+                  <Chevron />
+                </button>
+                <button
+                  type="button"
+                  className="mvs-icon-btn mvs-edge-btn"
+                  aria-label="Remove export setting"
+                  onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                    <path d="M5 12h14" />
+                  </svg>
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="mvs-side-actions">
+            <button
+              type="button"
+              className="mvs-side-btn"
+              disabled={busy}
+              onClick={() => {
+                setBusy(true);
+                void onExport(rows).finally(() => setBusy(false));
+              }}
+            >
+              {busy ? 'Exporting…' : `Export ${name}`}
+            </button>
+          </div>
+          {/* Figma's Preview: what the export holds, cropped to the picked layers. */}
+          <button type="button" className="mvs-export-preview-toggle" aria-expanded={showPreview} onClick={() => setShowPreview((v) => !v)}>
+            <Chevron />
+            <span>Preview</span>
+          </button>
+          {showPreview && (
+            <div className="mvs-export-preview">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(preview().replace(/currentColor/g, iconInk(shade)))}`} alt="Export preview" />
+            </div>
+          )}
+        </>
+      )}
+      <ContextMenu at={menu?.at ?? null} items={menu?.items ?? []} onClose={() => setMenu(null)} />
+    </Section>
   );
 }

@@ -50,7 +50,10 @@ export type SvgDoc = {
   error: string | null;
 };
 
-export const SHAPE_TAGS = new Set(['path', 'line', 'polyline', 'polygon', 'circle', 'ellipse', 'rect']);
+// `image`: a placed picture layer (Figma's image), its pixels embedded as a data URL (see keepAttr).
+export const SHAPE_TAGS = new Set(['path', 'line', 'polyline', 'polygon', 'circle', 'ellipse', 'rect', 'image']);
+/** The only pictures an image layer may show: embedded PNG, JPEG, WebP or GIF data, never an outside address. */
+export const SAFE_IMAGE_HREF = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/;
 export const CONTAINER_TAGS = new Set(['svg', 'g']);
 
 /** Attributes the canvas and the code output keep. */
@@ -201,40 +204,67 @@ export const LOCK_ATTR = 'data-locked';
 /** A layer's name ("Path 3"), kept on the element so it stays the same when layers are added or moved, like Figma. Never exported. */
 export const NAME_ATTR = 'data-name';
 
-const LAYER_TAGS = /<(path|line|polyline|polygon|circle|ellipse|rect|g)[\s/>]/g;
+const LAYER_TAGS = /<(path|line|polyline|polygon|circle|ellipse|rect|image|g)[\s/>]/g;
 const NAMES = /\sdata-name="([^"]*)"/g;
-const AUTO_NAME = /^(Path|Line|Polyline|Polygon|Star|Circle|Ellipse|Rect|Group) \d+$/;
+const AUTO_NAME = /^(Path|Line|Polyline|Polygon|Star|Circle|Ellipse|Rect|Rectangle|Image|Group) \d+$/;
+/** A layer's kind as Figma names it: Rectangle, Ellipse (a circle too), Line, Path… */
+const TAG_KIND: Record<string, string> = { rect: 'Rectangle', circle: 'Ellipse', ellipse: 'Ellipse' };
+export const kindLabel = (tag: string) => TAG_KIND[tag] ?? tag.charAt(0).toUpperCase() + tag.slice(1);
 
 /**
  * Gives every shape and group a lasting name: ones without a name (new, pasted, or from an older file) get the
  * next free number for their kind ("Path 8"), and a copy of a numbered name already in use gets a new one. Layers that
  * already have a name keep it. Returns the source unchanged when nothing needs a name.
  */
-export function nameLayers(source: string): string {
+export function nameLayers(source: string, taken: string[] = []): string {
   // Quick check first (this runs on every edit): one distinct name per layer means nothing to do.
   const layers = source.match(LAYER_TAGS)?.length ?? 0;
   const auto = [...source.matchAll(NAMES)].map((m) => m[1]);
   const numbered = auto.filter((n) => AUTO_NAME.test(n));
-  if (auto.length === layers && new Set(numbered).size === numbered.length) return source;
+  if (!taken.length && auto.length === layers && new Set(numbered).size === numbered.length) return source;
   const doc = parseSvg(source);
   // A star drawn with the Star tool is named so (it's a polygon underneath).
-  const kindOf = (n: SvgNode) => (n.tag === 'g' ? 'Group' : attr(n, 'data-mvs-shape') === 'star' ? 'Star' : n.tag.charAt(0).toUpperCase() + n.tag.slice(1));
-  const layerNodes = doc.nodes.filter((n) => SHAPE_TAGS.has(n.tag) || n.tag === 'g');
+  const BOOL_KIND: Record<string, string> = { union: 'Union', subtract: 'Subtract', intersect: 'Intersect', exclude: 'Exclude' };
+  const kindOf = (n: SvgNode) =>
+    n.tag === 'g'
+      ? (BOOL_KIND[attr(n, 'data-mvs-bool') ?? ''] ?? 'Group')
+      : attr(n, 'data-mvs-shape') === 'star'
+        ? 'Star'
+        : // Live text is a path underneath (data-mvs-text, see text.ts), named Text like Figma's.
+          attr(n, 'data-mvs-text') !== undefined
+          ? 'Text'
+          : n.tag === 'rect' && /^url\(#mvs-img-/.test(attr(n, 'fill') ?? '')
+            ? 'Image'
+            : kindLabel(n.tag);
+  // Layers only: a pattern's own drawing (an image fill's picture, fill-layer swatches) isn't one.
+  const inDefs = (n: SvgNode) => {
+    for (let p = n.parent; p !== null; p = doc.nodes[p].parent) if (GRADIENT_TAGS.has(doc.nodes[p].tag)) return true;
+    return false;
+  };
+  const layerNodes = doc.nodes.filter((n) => (SHAPE_TAGS.has(n.tag) || n.tag === 'g') && !inDefs(n));
   const top = new Map<string, number>();
-  for (const n of layerNodes) {
-    const m = /^(.*) (\d+)$/.exec(attr(n, NAME_ATTR) ?? '');
+  // `taken`: names already on the canvas elsewhere (other free layers), so numbering goes on from them, like Figma's.
+  for (const name of [...layerNodes.map((n) => attr(n, NAME_ATTR) ?? ''), ...taken]) {
+    const m = /^(.*) (\d+)$/.exec(name);
     if (m) top.set(m[1], Math.max(top.get(m[1]) ?? 0, Number(m[2])));
   }
-  const used = new Set<string>();
+  const used = new Set<string>(taken);
   const edits: TextEdit[] = [];
+  // An instance's layers carry its main's names, like Figma's: they repeat on purpose and stay as they are.
+  const inInstance = (n: SvgNode) => {
+    for (let p = n.parent; p !== null; p = doc.nodes[p].parent) if (attr(doc.nodes[p], 'data-mvs-made') === 'symbol') return true;
+    return false;
+  };
   for (const n of layerNodes) {
     const current = attr(n, NAME_ATTR);
+    if (current && inInstance(n)) continue;
     // Names you typed may repeat (like Figma); a repeated "Path 3" is a copy, so it gets the next number.
     if (current && (!AUTO_NAME.test(current) || !used.has(current))) {
       used.add(current);
       continue;
     }
-    const kind = kindOf(n);
+    // A copy keeps its kind ("Ellipse 1" → "Ellipse 3"), like Figma.
+    const kind = (current && /^(.*) \d+$/.exec(current)?.[1]) || kindOf(n);
     const next = (top.get(kind) ?? 0) + 1;
     top.set(kind, next);
     used.add(`${kind} ${next}`);
@@ -242,6 +272,28 @@ export function nameLayers(source: string): string {
   }
   return edits.length ? applyEdits(source, edits) : source;
 }
+
+/** Artboard notes for the editor only (never exported): a background to judge the logo on, an app icon mask preview. */
+export const PREVIEW_BG = 'data-mvs-bg';
+export const PREVIEW_MASK = 'data-mvs-mask';
+/**
+ * The artboard's own Fill, like a Figma frame's: a colour or a picture (url(#mvs-img-…)), drawn behind the art and
+ * exported as a rectangle the size of the artboard.
+ */
+export const FRAME_FILL = 'data-mvs-fill';
+/** Where a node keeps its fill: the artboard (root) in its note, every shape in `fill`. */
+export const paintAttrOf = (node: SvgNode) => (node.parent === null && node.tag === 'svg' ? FRAME_FILL : 'fill');
+/** A frame fill worth drawing: a colour, or a picture that's in the file. */
+export function frameFillOf(doc: SvgDoc): string | null {
+  const root = doc.root;
+  const v = root ? attr(root, FRAME_FILL)?.trim() : undefined;
+  if (!v) return null;
+  if (/^#[0-9a-f]{3,8}$/i.test(v)) return v;
+  const ref = /^url\(#([\w-]+)\)$/.exec(v)?.[1];
+  return ref && doc.nodes.some((n) => n.tag === 'pattern' && attr(n, 'id') === ref) ? v : null;
+}
+/** The artboard's Lock aspect ratio (W and H change together). */
+export const RATIO_LOCK = 'data-mvs-ratio';
 
 /** The editor's own notes on an element (lock, a painted fill, a variable-width line): kept while editing, never exported. */
 export function isEditorAttr(name: string): boolean {
@@ -266,7 +318,37 @@ export function safeValue(value: string): boolean {
  * below are kept, and a fill or stroke may point at one only as `url(#id)` (a gradient in the same file), so a shared
  * link still can't reach anything outside the icon.
  */
-export const GRADIENT_TAGS = new Set(['defs', 'linearGradient', 'radialGradient', 'stop']);
+export const GRADIENT_TAGS = new Set([
+  'defs',
+  'linearGradient',
+  'radialGradient',
+  'stop',
+  // Several fills on one shape (logos): a one-tile pattern of stacked colour layers.
+  'pattern',
+  // Logo effects: clipping and opacity masks, and filters made only of these drawing steps (none reads a file or a
+  // link: no feImage).
+  'clipPath',
+  'mask',
+  'filter',
+  'feGaussianBlur',
+  'feOffset',
+  'feFlood',
+  'feComposite',
+  'feMerge',
+  'feMergeNode',
+  'feColorMatrix',
+  'feTurbulence',
+  'feBlend',
+  'feMorphology',
+  'feDropShadow',
+  // Figma's Texture effect: edges pushed about by noise.
+  'feDisplacementMap',
+  // Image adjustments (see imageFill.ts): a tone curve per channel.
+  'feComponentTransfer',
+  'feFuncR',
+  'feFuncG',
+  'feFuncB',
+]);
 const GRADIENT_ATTRS = new Set([
   'id',
   'x1',
@@ -281,15 +363,65 @@ const GRADIENT_ATTRS = new Set([
   'gradientUnits',
   'gradientTransform',
   'spreadMethod',
+  'patternUnits',
+  'patternContentUnits',
   'offset',
   'stop-color',
   'stop-opacity',
+  'clipPathUnits',
+  'maskUnits',
+  'mask-type',
+  'maskContentUnits',
+  'filterUnits',
+  'primitiveUnits',
+  'x',
+  'y',
+  'width',
+  'height',
+  'in',
+  'in2',
+  'result',
+  'stdDeviation',
+  'dx',
+  'dy',
+  'flood-color',
+  'flood-opacity',
+  'operator',
+  'k1',
+  'k2',
+  'k3',
+  'k4',
+  'values',
+  'type',
+  'baseFrequency',
+  'numOctaves',
+  'seed',
+  'mode',
+  'radius',
+  'color-interpolation-filters',
+  'scale',
+  'xChannelSelector',
+  'yChannelSelector',
+  // An image fill's pattern: how the picture sits in its shape; an adjustment curve's values.
+  'viewBox',
+  'preserveAspectRatio',
+  'tableValues',
+  'patternTransform',
 ]);
 const LOCAL_REF = /^url\(#[A-Za-z][\w-]{0,63}\)$/;
+const BLEND_STYLE =
+  /^mix-blend-mode:\s*(multiply|screen|overlay|darken|lighten|color-dodge|color-burn|hard-light|soft-light|difference|exclusion|hue|saturation|color|luminosity);?$/;
 
 /** Whether an attribute may be kept: allowed for its tag, with a safe value (a fill or stroke may name a gradient here). */
 export function keepAttr(tag: string, name: string, value: string): boolean {
   if (GRADIENT_TAGS.has(tag)) return GRADIENT_ATTRS.has(name) && safeValue(value) && (name !== 'id' || /^[A-Za-z][\w-]{0,63}$/.test(value));
+  // A blend mode (logos) is the one style kept, and only as exactly that.
+  if (name === 'style') return BLEND_STYLE.test(value.trim());
+  // A clip, mask or filter may only point at one in the same file.
+  if (name === 'clip-path' || name === 'mask' || name === 'filter') return LOCAL_REF.test(value.trim());
+  // An image layer's picture: embedded data only; how it fills its box (Figma's Fill / Fit / Stretch).
+  if (tag === 'image' && name === 'href') return SAFE_IMAGE_HREF.test(value.trim());
+  if (tag === 'image' && name === 'preserveAspectRatio') return /^(none|xMidYMid (meet|slice))$/.test(value.trim());
   if (!ALLOWED_ATTRS.has(name)) return false;
   if ((name === 'fill' || name === 'stroke') && LOCAL_REF.test(value.trim())) return true;
   return safeValue(value);
@@ -301,11 +433,11 @@ export function gradientRef(value: string | undefined): string | null {
   return m ? m[1] : null;
 }
 
-/** Ids of the gradients a file holds. */
+/** Ids of the gradients (and fill-layer patterns) a file holds. */
 export function gradientIds(doc: SvgDoc): Set<string> {
   return new Set(
     doc.nodes
-      .filter((n) => n.tag === 'linearGradient' || n.tag === 'radialGradient')
+      .filter((n) => n.tag === 'linearGradient' || n.tag === 'radialGradient' || n.tag === 'pattern')
       .map((n) => n.attrs.find((a) => a.name === 'id')?.value)
       .filter((v): v is string => !!v),
   );
@@ -317,6 +449,11 @@ export function cleanAttrs(node: SvgNode, doc?: SvgDoc): [string, string][] {
   return node.attrs
     .filter((a) => keepAttr(node.tag, a.name, a.value))
     .filter((a) => {
+      if (!doc) return true;
+      if (a.name === 'clip-path' || a.name === 'mask' || a.name === 'filter') {
+        const ref = gradientRef(a.value);
+        return !!ref && doc.nodes.some((n) => (n.tag === 'clipPath' || n.tag === 'mask' || n.tag === 'filter') && attr(n, 'id') === ref);
+      }
       const ref = ids && (a.name === 'fill' || a.name === 'stroke') ? gradientRef(a.value) : null;
       return !ref || ids!.has(ref);
     })
@@ -418,4 +555,25 @@ export function nodeMarkup(node: SvgNode, overrides: Record<string, string | nul
   }
   const attrs = [...pairs].map(([k, v]) => `${k}="${escapeAttr(v)}"`).join(' ');
   return `<${node.tag}${attrs ? ` ${attrs}` : ''} />`;
+}
+
+const UNUSED_DEF = /(\n[ \t]*)?<(linearGradient|radialGradient|pattern)\b[^>]*?\bid="([^"]+)"[^>]*?(?:\/>|>[\s\S]*?<\/\2>)/g;
+
+/**
+ * The source without gradients and patterns nothing points at (left behind when their shape is deleted), and without
+ * a `<defs>` left empty. Runs until nothing changes, as one gradient can point at another.
+ */
+export function pruneDefs(source: string): string {
+  let out = source;
+  for (let pass = 0; pass < 6; pass++) {
+    const doc = out;
+    const used = (id: string) => {
+      const e = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`url\\(\\s*['"]?#${e}['"]?\\s*\\)|href="#${e}"`).test(doc);
+    };
+    const next = doc.replace(UNUSED_DEF, (all, _pad: string, _tag: string, id: string) => (used(id) ? all : ''));
+    if (next === out) break;
+    out = next;
+  }
+  return out.replace(/(\n[ \t]*)?<defs\b[^>]*>\s*<\/defs>/g, '').replace(/(\n[ \t]*)?<defs\s*\/>/g, '');
 }

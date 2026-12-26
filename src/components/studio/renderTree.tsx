@@ -1,5 +1,6 @@
 import type { ReactNode, SVGProps } from 'react';
 import { cleanAttrs, CONTAINER_TAGS, GRADIENT_TAGS, SHAPE_TAGS, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
+import { drawsAsPath, shapeToPathData } from '@/lib/studio/shapes';
 
 /**
  * Draws a parsed icon as React SVG elements — never as raw markup, so a shared
@@ -9,11 +10,27 @@ import { cleanAttrs, CONTAINER_TAGS, GRADIENT_TAGS, SHAPE_TAGS, type SvgDoc, typ
 const ROOT_ONLY = new Set(['width', 'height', 'viewBox', 'xmlns']);
 const GEOMETRY = new Set(['d', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height', 'points', 'transform']);
 
-const camel = (name: string) => (name.startsWith('aria-') ? name : name.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase()));
+/** A smoothed rectangle or a rounded star draws as its path (it stays a rect or polygon in the file). */
+const OWN_GEOMETRY = new Set(['x', 'y', 'width', 'height', 'rx', 'ry', 'points', 'cx', 'cy', 'r']);
+const smoothRect = drawsAsPath;
+const drawnPairs = (node: SvgNode): [string, string][] =>
+  smoothRect(node) ? [['d', shapeToPathData(node) ?? ''], ...cleanAttrs(node).filter(([k]) => !OWN_GEOMETRY.has(k))] : cleanAttrs(node);
+
+// React has no name for mask-type: it goes through as written.
+
+const camel = (name: string) => (name.startsWith('aria-') || name === 'mask-type' ? name : name.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase()));
 
 export function toProps(pairs: [string, string][]): Record<string, string> {
   const props: Record<string, string> = {};
-  for (const [k, v] of pairs) props[camel(k)] = v;
+  for (const [k, v] of pairs) {
+    // React takes a style as an object: the only style kept is a blend mode.
+    if (k === 'style') {
+      const m = /mix-blend-mode:\s*([a-z-]+)/.exec(v);
+      if (m) (props as Record<string, unknown>).style = { mixBlendMode: m[1] };
+      continue;
+    }
+    props[camel(k)] = v;
+  }
   return props;
 }
 
@@ -25,19 +42,33 @@ export function rootLook(doc: SvgDoc, overrides: Record<string, string> = {}): R
 }
 
 /** One shape with only its geometry, for outlines and hit areas. */
-export function ShapeGeometry({ node, ...rest }: { node: SvgNode } & SVGProps<SVGElement>) {
-  const Tag = node.tag as 'path';
-  const geometry = toProps(cleanAttrs(node).filter(([k]) => GEOMETRY.has(k)));
+export function ShapeGeometry({ node, doc, ...rest }: { node: SvgNode; doc?: SvgDoc } & SVGProps<SVGElement>) {
+  // A picture's outline (and the area that picks it) is its box.
+  const Tag = (node.tag === 'image' ? 'rect' : smoothRect(node) ? 'path' : node.tag) as 'path';
+  const geometry = toProps(drawnPairs(node).filter(([k]) => GEOMETRY.has(k)));
+  // Where it shows: through the transforms of the groups it sits in (an instance's place and size).
+  const placed = doc ? placedTransform(doc, node) : '';
+  if (placed) geometry.transform = geometry.transform ? `${placed} ${geometry.transform}` : placed;
   return <Tag {...geometry} {...(rest as SVGProps<SVGPathElement>)} />;
 }
 
-export function renderChildren(doc: SvgDoc, node: SvgNode, prefix = 'n'): ReactNode[] {
-  return node.children.map((id) => {
+/** The transforms of the groups a node sits in, outermost first (empty when none). */
+export function placedTransform(doc: SvgDoc, node: SvgNode): string {
+  const list: string[] = [];
+  for (let p = node.parent; p !== null && p !== undefined && doc.nodes[p].parent !== null; p = doc.nodes[p].parent) {
+    const t = doc.nodes[p].attrs.find((a) => a.name === 'transform')?.value;
+    if (t) list.unshift(t);
+  }
+  return list.join(' ');
+}
+
+export function renderChildren(doc: SvgDoc, node: SvgNode, prefix = 'n', only?: (id: number) => boolean): ReactNode[] {
+  return (only ? node.children.filter(only) : node.children).map((id) => {
     const child = doc.nodes[id];
     const key = `${prefix}${id}`;
     if (SHAPE_TAGS.has(child.tag)) {
-      const Tag = child.tag as 'path';
-      return <Tag key={key} {...toProps(cleanAttrs(child))} />;
+      const Tag = (smoothRect(child) ? 'path' : child.tag) as 'path';
+      return <Tag key={key} {...toProps(drawnPairs(child))} />;
     }
     if (GRADIENT_TAGS.has(child.tag)) {
       // A logo's gradients: drawn as they are (the attributes are already limited to safe gradient ones).

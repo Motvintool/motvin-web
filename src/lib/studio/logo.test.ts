@@ -81,6 +81,25 @@ describe('gradients', () => {
     expect(gradientOf(parseSvg(b), parseSvg(b).nodes[2])!.kind).toBe('radial');
   });
 
+  it('draws angular and diamond gradients as patterns that read back, change kind, and survive Tidy and export', () => {
+    for (const kind of ['angular', 'diamond'] as const) {
+      const a = setGradient(src, [1, 2], { ...DEFAULT_GRADIENT, kind, angle: 30 });
+      const doc = parseSvg(a);
+      expect(attr(doc.nodes[1], 'fill')).toMatch(/^url\(#mvs-g\d+\)$/);
+      const g = gradientOf(doc, doc.nodes[1])!;
+      expect(g.kind).toBe(kind);
+      expect(g.angle).toBe(30);
+      expect(g.stops.map((s) => s.color)).toEqual(DEFAULT_GRADIENT.stops.map((s) => s.color));
+      // Colour lists stay clean: the drawn parts use rgb(), not hex.
+      expect(a.match(/fill="#[0-9a-f]{3,8}"/gi) ?? []).toHaveLength(0);
+      const back = setGradient(a, [1, 2], { ...g, kind: 'linear' });
+      expect(gradientOf(parseSvg(back), parseSvg(back).nodes[1])!.kind).toBe('linear');
+      expect(back).not.toContain('data-mvs-grad');
+      expect(tidySvg(a).source).toContain('<pattern');
+      expect(exportFromSource(a)).toContain('<pattern');
+    }
+  });
+
   it('gives one shape its own gradient when another shares it', () => {
     const a = setGradient(src, [1, 2], DEFAULT_GRADIENT);
     const b = setGradient(a, [2], { ...DEFAULT_GRADIENT, angle: 0 });

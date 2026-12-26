@@ -142,6 +142,11 @@ describe('edits', () => {
     expect(replaceColor(ARROW, colors[0], '#ff0000')).toContain('stroke="#ff0000"');
   });
 
+  it('leaves out an icon-wide colour no shape paints with', () => {
+    const src = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect width="4" height="4" fill="currentColor" stroke="none"/></svg>';
+    expect(listColors(parseSvg(src))).toEqual([{ attr: 'fill', value: 'currentColor', count: 1 }]);
+  });
+
   it('shows handles for every kind of shape', () => {
     const src = '<svg><circle cx="12" cy="12" r="4"/><line x1="0" y1="0" x2="3" y2="3"/></svg>';
     const [circle, line] = parseSvg(src).shapes;

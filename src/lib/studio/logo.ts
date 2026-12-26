@@ -156,8 +156,23 @@ export function mirrorCopy(source: string, ids: number[], axis: 'h' | 'v', cente
 
 /* --------------------------------------------------------------- gradients */
 
-export type GradientStop = { offset: number; color: string };
-export type Gradient = { kind: 'linear' | 'radial'; angle: number; stops: GradientStop[] };
+/** `var`: the colour variable the stop follows, if any. */
+/** A gradient stop: where (0–1), its colour, and its opacity (0–1; left out, 1), like Figma's. */
+export type GradientStop = { offset: number; color: string; var?: string; opacity?: number };
+/**
+ * Figma's four gradient types. Angular and diamond have no SVG element of their own: see `drawnGradient`. A radial
+ * one also has a centre and a radius, in the shape's box (0–1; left out, the middle and half the box).
+ */
+export type Gradient = {
+  kind: 'linear' | 'radial' | 'angular' | 'diamond';
+  angle: number;
+  stops: GradientStop[];
+  center?: [number, number];
+  radius?: number;
+};
+export const GRADIENT_KINDS: Gradient['kind'][] = ['linear', 'radial', 'angular', 'diamond'];
+/** The attribute that marks a pattern as an angular or diamond gradient (with its stops and angle beside it). */
+export const DRAWN_GRADIENT = 'data-mvs-grad';
 
 export const DEFAULT_GRADIENT: Gradient = {
   kind: 'linear',
@@ -168,7 +183,8 @@ export const DEFAULT_GRADIENT: Gradient = {
   ],
 };
 
-const isGradient = (n: SvgNode | undefined) => n?.tag === 'linearGradient' || n?.tag === 'radialGradient';
+const isGradient = (n: SvgNode | undefined) =>
+  n?.tag === 'linearGradient' || n?.tag === 'radialGradient' || (n?.tag === 'pattern' && attr(n, DRAWN_GRADIENT) !== undefined);
 
 function gradientNode(doc: ReturnType<typeof parseSvg>, id: string): SvgNode | undefined {
   return doc.nodes.find((n) => isGradient(n) && attr(n, 'id') === id);
@@ -185,18 +201,146 @@ export function gradientOf(doc: ReturnType<typeof parseSvg>, node: SvgNode | und
   const id = gradientRef(node ? attr(node, prop) : undefined);
   const g = id ? gradientNode(doc, id) : undefined;
   if (!g) return null;
+  if (g.tag === 'pattern') {
+    const kind = attr(g, DRAWN_GRADIENT) === 'diamond' ? 'diamond' : 'angular';
+    const stops = (attr(g, 'data-mvs-stops') ?? '')
+      .split(';')
+      .map((x) => x.split(' '))
+      .filter((p) => (p.length === 2 || p.length === 3) && /^#[0-9a-f]{3,8}$/i.test(p[1]))
+      .map(([o, c, op]) => ({ offset: num01(o, 0), color: c, ...(op !== undefined && Number(op) < 1 ? { opacity: num01(op, 1) } : {}) }));
+    return { kind, angle: Math.round(parseFloat(attr(g, 'data-mvs-angle') ?? '0') || 0), stops: stops.length ? stops : DEFAULT_GRADIENT.stops };
+  }
   const stops = g.children
     .map((c) => doc.nodes[c])
     .filter((c) => c.tag === 'stop')
-    .map((c) => ({ offset: num01(attr(c, 'offset'), 0), color: attr(c, 'stop-color') ?? '#000' }));
-  if (g.tag === 'radialGradient') return { kind: 'radial', angle: 0, stops };
+    .map((c) => {
+      const v = attr(c, 'data-mvs-stop-color-var');
+      const op = num01(attr(c, 'stop-opacity'), 1);
+      return { offset: num01(attr(c, 'offset'), 0), color: attr(c, 'stop-color') ?? '#000', ...(v ? { var: v } : {}), ...(op < 1 ? { opacity: op } : {}) };
+    });
+  if (g.tag === 'radialGradient') {
+    const [cx, cy, r] = [num01(attr(g, 'cx'), 0.5), num01(attr(g, 'cy'), 0.5), num01(attr(g, 'r'), 0.5)];
+    return {
+      kind: 'radial',
+      angle: 0,
+      stops,
+      ...(cx !== 0.5 || cy !== 0.5 ? { center: [cx, cy] as [number, number] } : {}),
+      ...(r !== 0.5 ? { radius: r } : {}),
+    };
+  }
   const [x1, y1, x2, y2] = [num01(attr(g, 'x1'), 0), num01(attr(g, 'y1'), 0), num01(attr(g, 'x2'), 1), num01(attr(g, 'y2'), 0)];
   return { kind: 'linear', angle: Math.round((Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI), stops };
 }
 
+/** A stop list's colour at `t` (0–1), as rgb(): drawn gradients use rgb(), so colour lists see their stops only. */
+/** The opacity a gradient has at `t` (0–1), between its stops. */
+export function stopOpacityAt(stops: GradientStop[], t: number): number {
+  const list = [...stops].sort((a, b) => a.offset - b.offset);
+  if (!list.length) return 1;
+  const op = (s: GradientStop) => s.opacity ?? 1;
+  if (t <= list[0].offset) return op(list[0]);
+  for (let i = 1; i < list.length; i++) {
+    const [a, b] = [list[i - 1], list[i]];
+    if (t <= b.offset) return b.offset === a.offset ? op(b) : op(a) + ((op(b) - op(a)) * (t - a.offset)) / (b.offset - a.offset);
+  }
+  return op(list[list.length - 1]);
+}
+
+/** The colour a gradient has at `t` (0–1), as hex: what a stop added there starts as, like Figma's. */
+export function stopColourAt(stops: GradientStop[], t: number): string {
+  const m = /rgb\((\d+),(\d+),(\d+)\)/.exec(colourAt(stops, t));
+  return m
+    ? `#${m
+        .slice(1, 4)
+        .map((v) => Number(v).toString(16).padStart(2, '0'))
+        .join('')}`
+    : '#000000';
+}
+
+function colourAt(stops: GradientStop[], t: number): string {
+  const list = [...stops].sort((a, b) => a.offset - b.offset);
+  const rgb = (hex: string) => {
+    const h = hex.length === 4 ? hex.replace(/^#(.)(.)(.)$/, '#$1$1$2$2$3$3') : hex.slice(0, 7);
+    const n = parseInt(h.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  };
+  if (!list.length) return 'rgb(0,0,0)';
+  let i = list.findIndex((s) => s.offset >= t);
+  if (i <= 0) i = i === 0 ? 0 : list.length - 1;
+  const b = list[i];
+  const a = list[Math.max(0, i - 1)];
+  const k = b.offset === a.offset ? 1 : Math.min(1, Math.max(0, (t - a.offset) / (b.offset - a.offset)));
+  const [ca, cb] = [rgb(a.color), rgb(b.color)];
+  const [r, g, bl] = ca.map((v, j) => Math.round(v + (cb[j] - v) * k));
+  return `rgb(${r},${g},${bl})`;
+}
+
+/**
+ * Angular and diamond gradients as plain SVG, so they show and export everywhere: a one-tile pattern over the shape's
+ * box. Angular: thin wedges around the centre, each one colour (a hair wider, so no seams). Diamond: exact, from four
+ * linear gradients, one per quarter (in a quarter, |x| + |y| changes in a straight line). Its stops and angle are
+ * kept as notes, read back by `gradientOf`.
+ */
+function drawnGradient(id: string, g: Gradient): string {
+  const notes = `${DRAWN_GRADIENT}="${g.kind}" data-mvs-angle="${fmt(g.angle, 2)}" data-mvs-stops="${g.stops.map((s) => `${fmt(s.offset, 3)} ${s.color}${s.opacity !== undefined && s.opacity < 1 ? ` ${fmt(s.opacity, 3)}` : ''}`).join(';')}"`;
+  const open = `<pattern id="${id}" patternContentUnits="objectBoundingBox" width="1" height="1" ${notes}>`;
+  const turn = g.angle ? ` transform="rotate(${fmt(g.angle, 2)} 0.5 0.5)"` : '';
+  let body = '';
+  if (g.kind === 'angular') {
+    const n = 120;
+    const r = 0.75;
+    const pt = (a: number) => `${fmt(0.5 + r * Math.sin(a), 4)} ${fmt(0.5 - r * Math.cos(a), 4)}`;
+    for (let i = 0; i < n; i++) {
+      const a0 = (i / n) * Math.PI * 2;
+      const a1 = ((i + 1.6) / n) * Math.PI * 2;
+      const op = stopOpacityAt(g.stops, (i + 0.5) / n);
+      // (See-through wedges don't overlap: each is its own width, so no darker seams.)
+      const a1o = op < 1 ? ((i + 1) / n) * Math.PI * 2 : a1;
+      body += `<path d="M0.5 0.5L${pt(a0)}L${pt(a1o)}Z" fill="${colourAt(g.stops, (i + 0.5) / n)}"${op < 1 ? ` fill-opacity="${fmt(op, 3)}"` : ''} />`;
+    }
+    // Up to a full turn: the last wedge meets the first.
+  } else {
+    const stops = [...g.stops]
+      .sort((a, b) => a.offset - b.offset)
+      .map(
+        (s) =>
+          `<stop offset="${fmt(s.offset, 3)}" stop-color="${colourAt(g.stops, s.offset)}"${(s.opacity ?? 1) < 1 ? ` stop-opacity="${fmt(s.opacity!, 3)}"` : ''} />`,
+      )
+      .join('');
+    // Each quarter: a gradient from the centre to where |x| + |y| reaches the box's edge midpoints, padded past it.
+    const q = [
+      [1, 1],
+      [-1, 1],
+      [-1, -1],
+      [1, -1],
+    ];
+    for (let i = 0; i < 4; i++) {
+      const [sx, sy] = q[i];
+      body += `<linearGradient id="${id}-q${i}" gradientUnits="userSpaceOnUse" x1="0.5" y1="0.5" x2="${0.5 + 0.25 * sx}" y2="${0.5 + 0.25 * sy}">${stops}</linearGradient>`;
+    }
+    for (let i = 0; i < 4; i++) {
+      const [sx, sy] = q[i];
+      // (A hair over the middle lines: the quarters match there, so overlapping hides the seams.)
+      body += `<rect x="${sx > 0 ? 0.495 : -0.5}" y="${sy > 0 ? 0.495 : -0.5}" width="1.005" height="1.005" fill="url(#${id}-q${i})" />`;
+    }
+  }
+  // A pattern's parts take the look of where the pattern sits (an icon's thick stroke): no stroke of their own.
+  return `${open}<g stroke="none"${turn}>${body}</g></pattern>`;
+}
+
 function gradientMarkup(id: string, g: Gradient): string {
-  const stops = g.stops.map((s) => `<stop offset="${fmt(Math.min(1, Math.max(0, s.offset)), 3)}" stop-color="${s.color}" />`).join('');
-  if (g.kind === 'radial') return `<radialGradient id="${id}" cx="0.5" cy="0.5" r="0.5">${stops}</radialGradient>`;
+  if (g.kind === 'angular' || g.kind === 'diamond') return drawnGradient(id, g);
+  // A stop bound to a colour variable keeps its link (the variable redraws it on every change).
+  const stops = g.stops
+    .map(
+      (s) =>
+        `<stop offset="${fmt(Math.min(1, Math.max(0, s.offset)), 3)}" stop-color="${s.color}"${(s.opacity ?? 1) < 1 ? ` stop-opacity="${fmt(s.opacity!, 3)}"` : ''}${s.var ? ` data-mvs-stop-color-var="${s.var}"` : ''} />`,
+    )
+    .join('');
+  if (g.kind === 'radial') {
+    const [cx, cy] = g.center ?? [0.5, 0.5];
+    return `<radialGradient id="${id}" cx="${fmt(cx, 3)}" cy="${fmt(cy, 3)}" r="${fmt(g.radius ?? 0.5, 3)}">${stops}</radialGradient>`;
+  }
   const a = (g.angle * Math.PI) / 180;
   const [c, s] = [Math.cos(a) / 2, Math.sin(a) / 2];
   return `<linearGradient id="${id}" x1="${fmt(0.5 - c, 3)}" y1="${fmt(0.5 - s, 3)}" x2="${fmt(0.5 + c, 3)}" y2="${fmt(0.5 + s, 3)}">${stops}</linearGradient>`;
@@ -237,7 +381,8 @@ export function setGradient(source: string, ids: number[], g: Gradient | null, p
   const last = root.children.length ? after.nodes[root.children[root.children.length - 1]] : null;
   const markup = gradientMarkup(id, g);
   const edit =
-    last?.tag === 'defs' && !last.selfClosing
+    // Never into a made <defs> (a shape's effect filters): that one is rebuilt and would drop the gradient.
+    last?.tag === 'defs' && !last.selfClosing && attr(last, 'data-mvs-made') === undefined
       ? { start: last.closeStart, end: last.closeStart, text: markup }
       : appendToRootEdit(after, `<defs>${markup}</defs>`);
   return edit ? applyEdits(withRefs, [edit]) : source;

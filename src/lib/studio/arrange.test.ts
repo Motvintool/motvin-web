@@ -69,6 +69,9 @@ describe('shape tools', () => {
   it('gives a stroke when the icon has none', () => {
     const filled = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h1"/></svg>';
     expect(addShape(filled, 'rect', [0, 0], [4, 4]).source).toMatch(/<rect [^>]*fill="none"[^>]*stroke="currentColor"/);
+    // Logos draw solid shapes; a line is still a stroke.
+    expect(addShape(ICON, 'rect', [0, 0], [4, 4], true).source).toMatch(/<rect [^>]*fill="currentColor" stroke="none"/);
+    expect(addShape(filled, 'line', [0, 0], [4, 4], true).source).toMatch(/<line [^>]*stroke="currentColor"/);
   });
 });
 

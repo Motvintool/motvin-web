@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { parseSvg } from './svgDoc';
-import { continueFrom, isSmoothPoint, joinEnds, maxCornerRadius, openEnds, roundPoint, setPointSmooth, transformPointsIn } from './points';
+import { parsePath } from './pathData';
+import {
+  continueFrom,
+  cornerWidget,
+  roundedCorner,
+  isSmoothPoint,
+  joinEnds,
+  maxCornerRadius,
+  openEnds,
+  roundPoint,
+  setPointSmooth,
+  transformPointsIn,
+} from './points';
 
 describe('setPointSmooth', () => {
   it('makes a corner smooth, with handles in line with its neighbours', () => {
@@ -93,5 +105,56 @@ describe('pen carrying on', () => {
   });
   it('puts the clicked line last, turned round from its start', () => {
     expect(continueFrom(src, { id: 1, key: '0:end' })).toContain('d="M12 12 20 12M8 2 2 2"');
+  });
+});
+
+describe('cornerWidget', () => {
+  it('points into a square corner, and its distance is r·√2', () => {
+    const w = cornerWidget('M0 0L10 0L10 10L0 10Z', 1)!;
+    expect(w.at).toEqual([10, 0]);
+    expect(w.dir[0]).toBeCloseTo(-Math.SQRT1_2);
+    expect(w.dir[1]).toBeCloseTo(Math.SQRT1_2);
+    expect(w.perRadius).toBeCloseTo(Math.SQRT2);
+    expect(w.max).toBeCloseTo(10);
+  });
+  it('is null on a curve point', () => {
+    expect(cornerWidget('M0 0C5 5 5 5 10 0', 1)).toBeNull();
+  });
+});
+
+describe('roundedCorner', () => {
+  const square = 'M0 0L10 0L10 10L0 10Z';
+  it('finds a round from either end and makes it sharp again', () => {
+    const round = roundPoint(square, 1, 4)!;
+    for (const i of [1, 2]) {
+      const c = roundedCorner(round, i)!;
+      expect(c.r).toBeCloseTo(4);
+      const pts = parsePath(c.sharp)
+        .filter((s) => s.end)
+        .map((s) => s.end);
+      expect(pts).toContainEqual([10, 0]);
+      expect(parsePath(c.sharp)[c.corner].end).toEqual([10, 0]);
+      expect(parsePath(c.sharp).some((s) => s.cmd === 'C')).toBe(false);
+    }
+  });
+  it('works on the loop start corner', () => {
+    const round = roundPoint(square, 0, 3)!;
+    const ends = parsePath(round).map((s, i) => [i, s.cmd] as const);
+    const curveIdx = ends.find(([, c]) => c === 'C')![0];
+    const c = roundedCorner(round, curveIdx)!;
+    expect(c.r).toBeCloseTo(3);
+    expect(parsePath(c.sharp)[c.corner].end).toEqual([0, 0]);
+  });
+  it('is null on a sharp corner', () => {
+    expect(roundedCorner(square, 1)).toBeNull();
+  });
+});
+
+describe('roundedCorner on a small icon', () => {
+  it('still finds the round when its numbers are cut to 2 decimals', () => {
+    const round = roundPoint('M2.76 5.51L16.7 5.51L16.7 18.14L2.76 18.14Z', 1, 4.9)!.replace(/-?\d+\.\d+/g, (n) => String(Number(Number(n).toFixed(2))));
+    const c = roundedCorner(round, 2);
+    expect(c).not.toBeNull();
+    expect(c!.r).toBeCloseTo(4.9, 1);
   });
 });

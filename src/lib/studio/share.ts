@@ -1,7 +1,21 @@
 import { lengthScale, multiply, parseTransform, transformPathData, type Matrix } from './transform';
 import { toCssMask, toDataUrl, toHtmlImg, toJsx, toVue } from '../render/editor';
-import { shapeToPathData } from './shapes';
-import { attr, cleanAttrs, escapeAttr, inherited, parseSvg, SHAPE_TAGS, CONTAINER_TAGS, GRADIENT_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from './svgDoc';
+import { drawsAsPath, shapeToPathData } from './shapes';
+import {
+  attr,
+  cleanAttrs,
+  escapeAttr,
+  frameFillOf,
+  inherited,
+  parseSvg,
+  pruneDefs,
+  SHAPE_TAGS,
+  CONTAINER_TAGS,
+  GRADIENT_TAGS,
+  viewBoxOf,
+  type SvgDoc,
+  type SvgNode,
+} from './svgDoc';
 
 /**
  * Icons Studio links and code. A link carries the whole icon in the address
@@ -67,14 +81,29 @@ export function componentName(name: string): string {
 const keptChild = (c: SvgNode) =>
   SHAPE_TAGS.has(c.tag) || (GRADIENT_TAGS.has(c.tag) && !(c.tag === 'defs' && !c.children.length)) || (CONTAINER_TAGS.has(c.tag) && c.tag !== 'svg');
 
+/**
+ * A live boolean group (see boolLive) exports as its result only, like Figma: the shapes it's made from are hidden
+ * while editing and aren't part of the icon.
+ */
+const boolSource = (parent: SvgNode, c: SvgNode) =>
+  parent.tag === 'g' && parent.attrs.some((a) => a.name === 'data-mvs-bool') && !c.attrs.some((a) => a.name === 'data-mvs-made');
+
 function writeNode(doc: SvgDoc, node: SvgNode, depth: number): string {
   const pad = '  '.repeat(depth);
-  const attrs = cleanAttrs(node, doc)
-    .map(([k, v]) => ` ${k}="${escapeAttr(v)}"`)
-    .join('');
-  const kids = node.children.map((id) => doc.nodes[id]).filter(keptChild);
-  if (!kids.length) return `${pad}<${node.tag}${attrs} />`;
-  return `${pad}<${node.tag}${attrs}>\n${kids.map((c) => writeNode(doc, c, depth + 1)).join('\n')}\n${pad}</${node.tag}>`;
+  // A smoothed rectangle or a rounded star goes out as its path (no SVG rect or polygon can draw those corners).
+  const smooth = drawsAsPath(node);
+  const RECT = ['x', 'y', 'width', 'height', 'rx', 'ry', 'points', 'cx', 'cy', 'r'];
+  const pairs: [string, string][] = smooth
+    ? [['d', shapeToPathData(node) ?? ''], ...cleanAttrs(node, doc).filter(([k]) => !RECT.includes(k))]
+    : cleanAttrs(node, doc);
+  const tag = smooth ? 'path' : node.tag;
+  const attrs = pairs.map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('');
+  const kids = node.children
+    .map((id) => doc.nodes[id])
+    .filter(keptChild)
+    .filter((c) => !boolSource(node, c));
+  if (!kids.length) return `${pad}<${tag}${attrs} />`;
+  return `${pad}<${tag}${attrs}>\n${kids.map((c) => writeNode(doc, c, depth + 1)).join('\n')}\n${pad}</${node.tag}>`;
 }
 
 /** The icon as clean, safe SVG: allowed elements and attributes only. */
@@ -84,7 +113,18 @@ export function exportSvg(doc: SvgDoc): string {
   const pairs = cleanAttrs(root).filter(([k]) => k !== 'xmlns');
   const attrs = [['xmlns', 'http://www.w3.org/2000/svg'], ...pairs].map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('');
   const kids = root.children.map((id) => doc.nodes[id]).filter(keptChild);
-  return `<svg${attrs}>\n${kids.map((c) => writeNode(doc, c, 1)).join('\n')}\n</svg>`;
+  // The artboard's own Fill (a colour or a picture), like a Figma frame's: a rectangle under everything.
+  const ff = frameFillOf(doc);
+  const vb = (attr(root, 'viewBox') ?? '')
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  const back =
+    ff && vb.length === 4 && vb.every(Number.isFinite)
+      ? [`  <rect x="${vb[0]}" y="${vb[1]}" width="${vb[2]}" height="${vb[3]}" fill="${escapeAttr(ff)}" stroke="none" />`]
+      : [];
+  // Gradients and patterns nothing uses aren't exported.
+  return pruneDefs(`<svg${attrs}>\n${[...back, ...kids.map((c) => writeNode(doc, c, 1))].join('\n')}\n</svg>`);
 }
 
 export const CODE_FORMATS = [

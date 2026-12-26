@@ -1,13 +1,13 @@
 'use client';
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   addShape,
-  duplicateNodes,
   moveHandleIn,
   type DrawKind,
   movePointsIn,
   gluedPoints,
+  localBox,
   rotateNodes,
   selectionBounds,
   setAttrsOn,
@@ -16,18 +16,50 @@ import {
   clickPick,
   drillPick,
   wholeGroupShapes,
+  shapesWithin,
 } from '@/lib/studio/edit';
 import { fmt, parsePath, pathBounds, type Point } from '@/lib/studio/pathData';
-import { shapeHandles } from '@/lib/studio/shapes';
-import { attr, inherited, isLocked, parseSvg, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
-import { renderChildren, rootLook, ShapeGeometry } from './renderTree';
+import { scaleLooks } from '@/lib/studio/scaleTool';
+import { isUnmirrored } from '@/lib/studio/mirroring';
+import { respace, smartSpacing, type Spacing } from '@/lib/studio/spacing';
+import {
+  extraPath,
+  gridArea,
+  gridCircles,
+  LAYOUT_ATTR,
+  layoutSnapLines,
+  parseLayout,
+  slantedLines,
+  straightLines,
+  type LayoutGrid,
+} from '@/lib/studio/layoutGrid';
+import { CORNERS_ATTR, shapeHandles, shapeToPathData } from '@/lib/studio/shapes';
+import { componentKind, duplicateOrInstance, instanceOf, symbolOf } from '@/lib/studio/symbols';
+import {
+  attr,
+  inherited,
+  isLocked,
+  NAME_ATTR,
+  parseSvg,
+  PREVIEW_BG,
+  frameFillOf,
+  PREVIEW_MASK,
+  SHAPE_TAGS,
+  viewBoxOf,
+  type SvgDoc,
+  type SvgNode,
+} from '@/lib/studio/svgDoc';
+import type { Guides } from '@/lib/studio/guides';
+import { placedTransform, renderChildren, rootLook, ShapeGeometry } from './renderTree';
 import type { splitPreview } from '@/lib/studio/edit';
 import { CutMark, VectorLayer, type VectorTool } from './VectorLayer';
 import { evenSpacing, nearestOnLines, type Box, type Gap } from '@/lib/studio/snap';
 import { insertPointAt, nearestOn, pathSegs, piecesOf, pointOn, setPathSegs, type Piece } from '@/lib/studio/vector';
-import { isSmoothPoint, openEnds, setPointSmooth, transformPointsIn } from '@/lib/studio/points';
-import { TEXT_ATTR } from '@/lib/studio/text';
+import { cornerWidget, isSmoothPoint, roundedCorner, openEnds, roundPoints, setPointSmooth, transformPointsIn } from '@/lib/studio/points';
+import { fontNow, loadFont, TEXT_ATTR, textOf, wrapTextTo } from '@/lib/studio/text';
 import { TextTyping, type TypingState } from './TextTyping';
+import type { Reference } from '@/lib/studio/reference';
+import { boolOf } from '@/lib/studio/boolLive';
 
 /** `frame` = the icon's frame itself is selected (no shapes), like a Figma frame. */
 export type Selection = {
@@ -39,11 +71,15 @@ export type Selection = {
 };
 export const EMPTY_SELECTION: Selection = { ids: [], point: null };
 export const FRAME_SELECTION: Selection = { ids: [], point: null, frame: true };
-export type Tool = 'select' | 'pen' | 'hand' | 'text' | DrawKind;
+export type Tool = 'select' | 'pen' | 'hand' | 'text' | 'artboard' | FreeKind | 'curve' | DrawKind;
+/** Freehand tools (logos): Pencil, Paintbrush and Blob brush, like Illustrator's. */
+export type FreeKind = 'pencil' | 'brush' | 'blob' | 'knife';
+const FREE_TOOLS: readonly Tool[] = ['pencil', 'brush', 'blob', 'knife'];
+const isFree = (tool: Tool): tool is FreeKind => FREE_TOOLS.includes(tool);
 /** Rectangle (R), ellipse (O) and line (L): drag on the canvas to draw. */
 /** Shapes the selection box changes in place of their points. */
 const BOXED_TAGS = new Set(['rect', 'circle', 'ellipse']);
-export const DRAW_TOOLS: readonly DrawKind[] = ['rect', 'ellipse', 'line', 'polygon', 'star'];
+export const DRAW_TOOLS: readonly DrawKind[] = ['rect', 'ellipse', 'line', 'polygon', 'star', 'roundrect', 'arc', 'spiral', 'grid', 'polar'];
 const isDraw = (tool: Tool): tool is DrawKind => (DRAW_TOOLS as readonly string[]).includes(tool);
 /** Room around the icon frame, as a share of its size, so edge points stay grabbable. */
 export const PAD_FRAC = 0.06;
@@ -67,7 +103,7 @@ type Drag =
       /** Path lines the point can be pulled onto. */
       pieces?: Piece[];
       /** A smooth point's other handle: it turns with the one dragged (keeping its length), like Figma. ⌥ breaks it. */
-      twin?: { key: string; anchor: Point; len: number };
+      twin?: { key: string; anchor: Point; len: number; same?: boolean };
     }
   | { mode: 'move'; base: string; ids: number[]; started: boolean; from: Point; anchor?: Point; size?: Point; targets?: Targets; boxes?: Box[] }
   | {
@@ -81,11 +117,44 @@ type Drag =
       targets?: Targets;
       /** Picked points (in point editing): the box resizes them instead of whole shapes. */
       points?: { id: number; key: string }[];
+      /** A turned shape: the box (and the pointer) are in its own frame; `flat` is the file with it turned back. */
+      turn?: { deg: number; center: Point };
+      flat?: string;
     }
   | { mode: 'rotate'; base: string; ids: number[]; center: Point; start: number; started: boolean; from: Point; points?: { id: number; key: string }[] }
-  | { mode: 'radius'; base: string; id: number; corner: Point; dir: Point; max: number; started: boolean; from: Point }
+  | { mode: 'gap'; base: string; started: boolean; from: Point; spacing: Spacing }
+  | {
+      mode: 'radius';
+      base: string;
+      id: number;
+      corner: Point;
+      dir: Point;
+      max: number;
+      started: boolean;
+      from: Point;
+      /** Which corner (clockwise from top left), and whether only it changes (⌥, or independent corners on). */
+      index: number;
+      one: boolean;
+      radii: number[];
+    }
+  | {
+      mode: 'corner';
+      base: string;
+      /** The path with this corner sharp, when it's rounded now (its radius is changed from sharp). */
+      sharp: string | null;
+      ref: { id: number; key: string };
+      corner: Point;
+      dir: Point;
+      per: number;
+      max: number;
+      started: boolean;
+      from: Point;
+      /** The latest result while dragging. */
+      last?: string;
+    }
   | { mode: 'draw'; kind: DrawKind; base: string; from: Point; started: boolean; select?: number[]; targets?: Targets }
   | { mode: 'pen'; anchor: Point; started: boolean }
+  | { mode: 'free'; kind: FreeKind; pts: Point[]; started: boolean }
   | { mode: 'points'; base: string; list: { id: number; key: string }[]; grabbed: Point; started: boolean; from: Point; targets?: Targets; pieces?: Piece[] };
 
 /** Lines things can line up with while dragging: x (vertical lines) and y (horizontal), each with the span it covers. */
@@ -139,6 +208,35 @@ function nearest(values: number[], lines: Line[], tol: number): { shift: number;
 }
 
 type Props = {
+  /** A free layer (outside every artboard, like Figma's): no board, grid or frame of its own. */
+  freeLayer?: boolean;
+  /** Option-measuring: the box of another artboard or canvas layer under the pointer, in this icon's units. */
+  measureTo?: readonly [number, number, number, number] | null;
+  /** Cropping a picture: the whole picture, faint, where it sits (Figma's crop mode shows what's cut off). */
+  cropGhost?: {
+    href: string;
+    /** Where the whole picture sits, x y w h. */
+    box: readonly [number, number, number, number];
+    /** The picture's size as turned, its quarter turns and the transform that turns it. */
+    w: number;
+    h: number;
+    turn: number;
+    transform: string;
+    filter?: string;
+    /** The shape's own turn (degrees) about `center`: the picture and its corners turn with it. */
+    angle?: number;
+    center?: [number, number];
+    /** Drag the picture itself to move it (the artboard's picture: dragging the artboard moves the artboard). */
+    pan?: boolean;
+  } | null;
+  /** Cropping: a corner of the whole picture dragged, scaling it (the shape stays). `done` on release. */
+  onCropScale?: (box: [number, number, number, number], done: boolean) => void;
+  /** A gradient being edited (its paint card open): handles to turn it on the shape, like Figma's. */
+  gradHandles?: GradHandles | null;
+  /** Figma's Scale tool: resizing keeps the proportions and scales strokes, radii, text and effects too. */
+  scaleTool?: boolean;
+  /** Figma's pixel preview: the artboard drawn at its real pixels (a PNG), shown pixelated in place of the vectors. */
+  pixelImage?: string | null;
   doc: SvgDoc;
   selection: Selection;
   tool: Tool;
@@ -161,16 +259,35 @@ type Props = {
   onTextClick?: (at: Point) => void;
   /** Text being typed on the canvas (logos). */
   typing?: TypingState | null;
+  /** A placed picture to draw or trace over, drawn under the art (never exported). */
+  reference?: Reference | null;
+  /** A click on the placed picture (where no shape is) picks it, like a layer. */
+  onPickReference?: () => void;
+  referenceSelected?: boolean;
+  /** Outline view: every path as a thin line. */
+  outlineView?: boolean;
   /** A shape tool finished drawing: select the new shape and go back to Move, like Figma. */
   onDrawn?: (ids: number[]) => void;
+  /** A move drag ended: the layers moved and where the pointer let go (in the icon's units), to drop them into another artboard or onto the canvas. */
+  onMoved?: (ids: number[], at: Point) => void;
+  /** A freehand line just drawn (its points), for the editor to add. */
+  onFreehand?: (kind: FreeKind, pts: Point[]) => void;
+  /** The Curvature tool's click: a point the curve goes through. */
+  onCurveClick?: (at: Point) => void;
   /** Vector edit mode's tool (Figma's bar over the toolbar), or null outside it. */
   vectorTool?: VectorTool | null;
   /** Double-click a shape: into vector edit mode. */
   onEnterVector?: () => void;
+  /** The ✧ button by a selection, like Figma's: makes it a component. */
+  onMakeComponent?: () => void;
   /** Icon keylines (circle, square, portrait and landscape shapes) over the frame. */
   showKeylines?: boolean;
+  /** Figma's layout grids (⌃G shows or hides them). */
+  showLayout?: boolean;
   /** Split's preview: each piece outlined in its own colour and numbered, and a mark where it cuts. */
   splitGuide?: SplitPreview;
+  /** Ruler guides to snap to, in icon units. */
+  rulerGuides?: Guides;
 };
 
 /** Grid step for snapping: one pixel of the exported icon (its width), in viewBox units — the pixel grid. */
@@ -181,6 +298,13 @@ export function snapStep(doc: SvgDoc): number {
 }
 
 export function StudioCanvas({
+  freeLayer = false,
+  measureTo = null,
+  cropGhost = null,
+  onCropScale,
+  gradHandles = null,
+  scaleTool = false,
+  pixelImage = null,
   doc,
   selection,
   tool,
@@ -197,12 +321,23 @@ export function StudioCanvas({
   pixelSnap = true,
   onTextClick,
   typing,
+  reference,
+  onPickReference,
+  referenceSelected = false,
+  outlineView,
   onDrawn,
+  onMoved,
+  onFreehand,
+  onCurveClick,
   vectorTool = null,
   onEnterVector,
+  onMakeComponent,
   showKeylines = false,
+  showLayout = true,
   splitGuide = null,
+  rulerGuides,
 }: Props) {
+  const clipKey = useId();
   const vt = tool === 'select' ? vectorTool : null;
   // In vector mode only Move picks shapes and points; the other tools work on the canvas themselves.
   const picking = vt === null || vt === 'move';
@@ -212,6 +347,8 @@ export function StudioCanvas({
   const [vx, vy, vw, vh] = viewBoxOf(doc);
   const pad = Math.max(vw, vh) * PAD_FRAC;
   const unit = (vw + pad * 2) / pxWidth; // viewBox units per screen pixel
+  // The artboard's layout grids (Figma's columns, rows and grid), read from its notes.
+  const layouts = doc.root ? parseLayout(attr(doc.root, LAYOUT_ATTR)) : [];
   const step = snapStep(doc);
   // ⌘ (Ctrl) skips snapping; a logo's free canvas never snaps to the pixel grid.
   const free = (event: { metaKey: boolean; ctrlKey: boolean }) => !pixelSnap || freeKey(event);
@@ -232,11 +369,30 @@ export function StudioCanvas({
   /** The curve handles being pulled out with the pen, shown while dragging. */
   const [penHandle, setPenHandle] = useState<{ anchor: Point; out: Point } | null>(null);
   // What a click would pick under the pointer: the shape's whole group (unless you're inside that group already).
+  // ⌘ (Ctrl) held, like Figma's deep select: the single layer under the pointer lights up, through groups and
+  // instances, even inside what's selected.
+  const [deep, setDeep] = useState(false);
   const hoverIds = (() => {
-    if (hover === null || selected.has(hover) || !doc.nodes[hover] || !SHAPE_TAGS.has(doc.nodes[hover].tag)) return [];
+    if (hover === null || !doc.nodes[hover] || !SHAPE_TAGS.has(doc.nodes[hover].tag)) return [];
+    if (deep) return selection.ids.length === 1 && selection.ids[0] === hover ? [] : [hover];
+    if (selected.has(hover)) return [];
     return clickPick(doc, selection.ids, hover).filter((id) => !selected.has(id));
   })();
-  const hoverBox = hoverIds.length > 1 ? selectionBounds(doc, hoverIds) : null;
+  // Over a boolean group, like Figma: only its result lights up (the shapes it's made from are hidden), no box.
+  const hoverBoolResult = hoverIds.some((id) => attr(doc.nodes[id], 'data-mvs-made') === 'bool');
+  const hoverLines = hoverBoolResult ? hoverIds.filter((id) => !inBoolGroup(doc, doc.nodes[id]) || attr(doc.nodes[id], 'data-mvs-made') === 'bool') : hoverIds;
+  const hoverBox = hoverLines.length > 1 ? selectionBounds(doc, hoverIds) : null;
+  // Components read purple, like Figma's: the selection box, the hover line, and a ❖ name over each main component.
+  const selComponent = selection.ids.length ? symbolOf(doc, selection.ids) : null;
+  const hoverComponent = hoverIds.length > 0 && !!symbolOf(doc, hoverIds);
+  const componentLabels = useMemo(
+    () =>
+      doc.nodes
+        .filter((n) => componentKind(n) === 'component')
+        .map((n) => ({ id: n.id, name: attr(n, NAME_ATTR) ?? 'Component', box: selectionBounds(doc, shapesWithin(doc, n)) }))
+        .filter((l): l is { id: number; name: string; box: [number, number, number, number] } => !!l.box),
+    [doc],
+  );
   const [guides, setGuides] = useState<Guide[]>([]);
   /** Equal gaps while moving, like Figma's spacing marks. */
   const [gaps, setGaps] = useState<Gap[]>([]);
@@ -247,8 +403,14 @@ export function StudioCanvas({
   /** The angle while a selection is being turned, for the label under it. */
   const [turn, setTurn] = useState<number | null>(null);
   useEffect(() => {
-    const key = (e: KeyboardEvent) => setMeasuring(e.altKey && !e.metaKey && !e.ctrlKey);
-    const off = () => setMeasuring(false);
+    const key = (e: KeyboardEvent) => {
+      setMeasuring(e.altKey && !e.metaKey && !e.ctrlKey);
+      setDeep(e.metaKey || e.ctrlKey);
+    };
+    const off = () => {
+      setMeasuring(false);
+      setDeep(false);
+    };
     window.addEventListener('keydown', key);
     window.addEventListener('keyup', key);
     window.addEventListener('blur', off);
@@ -266,13 +428,22 @@ export function StudioCanvas({
   };
 
   const locked = useMemo(() => new Set(doc.shapes.filter((n) => isLocked(doc, n)).map((n) => n.id)), [doc]);
+  // Picked text: its font loads now, so dragging the box's side can re-wrap the words straight away.
+  const pickedFont = selection.ids.length === 1 ? textOf(doc.nodes[selection.ids[0]])?.font : undefined;
+  useEffect(() => {
+    if (pickedFont) void loadFont(pickedFont).catch(() => {});
+  }, [pickedFont]);
+  /** A boolean group's hidden shapes, while you're not inside it: nothing to see, so nothing to snap to. */
+  const unseen = (n: SvgNode) => isBoolSource(doc, n) && !insideBool(doc, n, selected);
 
   /** Smart-guide targets, like Figma: the frame's edges and centre, and every other shape's edges and centre. */
   const targetsFor = (skip: number[]): Targets => {
-    const xs: Line[] = [vx, vx + vw / 2, vx + vw].map((v) => ({ v, lo: vy, hi: vy + vh }));
-    const ys: Line[] = [vy, vy + vh / 2, vy + vh].map((v) => ({ v, lo: vx, hi: vx + vw }));
+    // Layout grid lines pull too, like Figma's columns and grid.
+    const lay = showLayout ? layoutSnapLines(layouts, [vx, vy, vw, vh]) : { xs: [], ys: [] };
+    const xs: Line[] = [vx, vx + vw / 2, vx + vw, ...(rulerGuides?.x ?? []), ...lay.xs].map((v) => ({ v, lo: vy, hi: vy + vh }));
+    const ys: Line[] = [vy, vy + vh / 2, vy + vh, ...(rulerGuides?.y ?? []), ...lay.ys].map((v) => ({ v, lo: vx, hi: vx + vw }));
     for (const n of doc.shapes) {
-      if (skip.includes(n.id)) continue;
+      if (skip.includes(n.id) || unseen(n)) continue;
       const b = selectionBounds(doc, [n.id]);
       if (!b) continue;
       for (const v of [b[0], (b[0] + b[2]) / 2, b[2]]) xs.push({ v, lo: b[1], hi: b[3] });
@@ -284,7 +455,7 @@ export function StudioCanvas({
   const withPoints = (t: Targets, moving: { id: number; key: string }[]): Targets => {
     const skip = new Set(moving.map((m) => `${m.id}:${m.key}`));
     for (const n of doc.shapes) {
-      if (locked.has(n.id)) continue;
+      if (locked.has(n.id) || unseen(n)) continue;
       for (const h of shapeHandles(n)) {
         if (h.kind !== 'point' || skip.has(`${n.id}:${h.key}`)) continue;
         t.xs.push({ v: h.at[0], lo: h.at[1], hi: h.at[1] });
@@ -333,6 +504,8 @@ export function StudioCanvas({
 
   /** Where the pen would put its next point, and the guides it lines up with. Shown before the click, like Figma. */
   const [penAim, setPenAim] = useState<{ at: Point; guides: Guide[] } | null>(null);
+  /** The freehand line being drawn, shown live before it becomes a clean path. */
+  const [freeLine, setFreeLine] = useState<Point[] | null>(null);
   const penTargets = useRef<{ source: string; t: Targets } | null>(null);
   /**
    * The first point of the path being drawn (so it can close), or a loose end of any open line (to carry on from it,
@@ -396,6 +569,11 @@ export function StudioCanvas({
       return;
     }
     const at = toSvg(event);
+    if (drag.mode === 'free') {
+      drag.pts.push(at);
+      setFreeLine([...drag.pts]);
+      return;
+    }
     if (drag.mode === 'pen') {
       // Pen: dragging from the point just placed pulls out its curve handles (a tenth of a pixel at a time;
       // Shift keeps them at 45° steps; ⌘ moves freely).
@@ -429,7 +607,7 @@ export function StudioCanvas({
         drag.boxes = boxesFor(drag.ids);
         // Option-drag, like Figma: leave the originals and drag a copy.
         if (event.altKey) {
-          const copy = duplicateNodes(drag.base, drag.ids);
+          const copy = duplicateOrInstance(drag.base, drag.ids);
           if (copy.select?.length) {
             drag.base = copy.source;
             drag.ids = copy.select;
@@ -477,18 +655,20 @@ export function StudioCanvas({
         }
       }
       const a: Point = event.altKey ? [a0[0] - dx, a0[1] - dy] : a0;
-      const result = addShape(drag.base, drag.kind, a, [a0[0] + dx, a0[1] + dy]);
+      const result = addShape(drag.base, drag.kind, a, [a0[0] + dx, a0[1] + dy], !pixelSnap);
       drag.select = result.select;
       onLive(result.source);
       return;
     }
     if (drag.mode === 'scale') {
       // Resize from a side or corner of the selection box. Shift keeps the proportions, Option resizes from the
-      // centre, like Figma. The dragged edge lands on the pixel grid.
-      const p = snap(at, free(event));
+      // centre, like Figma. The dragged edge lands on the pixel grid. A turned shape resizes in its own frame.
+      const turn = drag.turn;
+      const local = turn ? turnAbout(at, -turn.deg, turn.center) : at;
+      const p = turn ? local : snap(at, free(event));
       const h = drag.handle;
       setGuides(
-        !free(event) && !event.shiftKey && !event.altKey && drag.targets
+        !turn && !free(event) && !event.shiftKey && !event.altKey && drag.targets
           ? alignPoint(p, drag.targets, { x: h.includes('w') || h.includes('e'), y: h.includes('n') || h.includes('s') })
           : [],
       );
@@ -508,7 +688,8 @@ export function StudioCanvas({
         if (h.includes('n')) y2 = 2 * cy - y1;
         if (h.includes('s')) y1 = 2 * cy - y2;
       }
-      if (event.shiftKey && w0 > 1e-9 && h0 > 1e-9) {
+      // The Scale tool keeps the proportions, like Figma's K.
+      if ((event.shiftKey || scaleTool) && w0 > 1e-9 && h0 > 1e-9) {
         const horiz = h.includes('w') || h.includes('e');
         const vert = h.includes('n') || h.includes('s');
         const k = horiz && vert ? Math.max((x2 - x1) / w0, (y2 - y1) / h0) : horiz ? (x2 - x1) / w0 : (y2 - y1) / h0;
@@ -534,7 +715,26 @@ export function StudioCanvas({
         onLive(transformPointsIn(drag.base, drag.points, ([px, py]) => [x1 + (px - bx1) * sx, y1 + (py - by1) * sy]));
         return;
       }
-      onLive(setSelectionBox(drag.base, drag.ids, { x: fx(x1), y: fx(y1), w: fx(w), h: fx(hh) }));
+      // A text box, like Figma: its sides set the width and the words wrap (Auto height); the top, bottom or a
+      // corner make it Fixed size (the box keeps that height, the words stay at its top). The letters never stretch:
+      // change their size with Size.
+      const textNode = drag.ids.length === 1 ? doc.nodes[drag.ids[0]] : null;
+      const t = textNode ? textOf(textNode) : null;
+      const font = t && !t.onPath && !attr(textNode!, 'transform') ? fontNow(t.font) : null;
+      if (t && font && !scaleTool) {
+        const vert = h.includes('n') || h.includes('s');
+        let [l, r] = [x1, x1 + w];
+        if (!h.includes('w') && !h.includes('e')) [l, r] = [drag.box[0], drag.box[2]];
+        onLive(wrapTextTo(drag.base, textNode!.id, font, fx(l), fx(Math.max(min, r - l)), vert ? { top: fx(y1), height: fx(hh) } : undefined));
+        return;
+      }
+      // Scale tool: strokes, radii, text and effects grow with the shape.
+      const looks = (src: string) => (scaleTool && w0 > 1e-9 ? scaleLooks(src, drag.ids, fx(w) / w0, [bx1, by1], [fx(x1), fx(y1)]) : src);
+      if (turn && drag.flat !== undefined) {
+        onLive(rotateNodes(looks(setSelectionBox(drag.flat, drag.ids, { x: fx(x1), y: fx(y1), w: fx(w), h: fx(hh) })), drag.ids, turn.deg, turn.center));
+        return;
+      }
+      onLive(looks(setSelectionBox(drag.base, drag.ids, { x: fx(x1), y: fx(y1), w: fx(w), h: fx(hh) })));
       return;
     }
     if (drag.mode === 'rotate') {
@@ -555,12 +755,38 @@ export function StudioCanvas({
       setTurn(deg);
       return;
     }
+    if (drag.mode === 'corner') {
+      // One picked corner, like Illustrator's live corner: how far its dot is pulled in sets its radius.
+      const along = (at[0] - drag.corner[0]) * drag.dir[0] + (at[1] - drag.corner[1]) * drag.dir[1];
+      let rr = Math.min(drag.max, Math.max(0, along / drag.per));
+      if (!free(event)) rr = Math.min(drag.max, Math.round(rr / step) * step);
+      const base = drag.sharp === null ? drag.base : setAttrsOn(drag.base, [drag.ref.id], { d: drag.sharp });
+      // Back at the corner: sharp again, like Figma's radius 0.
+      drag.last = rr > 0 ? roundPoints(base, [drag.ref], rr) : base;
+      onLive(drag.last);
+      return;
+    }
+    if (drag.mode === 'gap') {
+      // Smart selection: every gap changes together, on the pixel grid unless ⌘ is held.
+      const k = drag.spacing.axis === 'x' ? 0 : 1;
+      let gap = drag.spacing.gap + (at[k] - drag.from[k]);
+      if (!free(event)) gap = Math.round(gap / step) * step;
+      onLive(respace(drag.base, drag.spacing, fx(Math.max(0, gap))));
+      return;
+    }
     if (drag.mode === 'radius') {
       // Corner radius: how far the dot is pulled in from its corner, on the pixel grid unless ⌘ is held.
       const along = ((at[0] - drag.corner[0]) * drag.dir[0] + (at[1] - drag.corner[1]) * drag.dir[1]) / 2;
       let rr = Math.min(drag.max, Math.max(0, along));
       if (!free(event)) rr = Math.min(drag.max, Math.round(rr / step) * step);
-      onLive(setAttrsOn(drag.base, [drag.id], { rx: rr ? String(fx(rr)) : null, ry: null }));
+      if (drag.one) {
+        // Figma's ⌥-drag: just this corner (the others keep theirs).
+        const radii = drag.radii.map((c, k) => (k === drag.index ? fx(rr) : c));
+        const max = Math.max(...radii);
+        onLive(setAttrsOn(drag.base, [drag.id], { [CORNERS_ATTR]: radii.map((c) => String(c)).join(' '), rx: max ? String(fx(max)) : null, ry: null }));
+        return;
+      }
+      onLive(setAttrsOn(drag.base, [drag.id], { rx: rr ? String(fx(rr)) : null, ry: null, [CORNERS_ATTR]: null }));
       return;
     }
     if (drag.mode === 'points') {
@@ -606,7 +832,9 @@ export function StudioCanvas({
       if (tw && !event.altKey) {
         const [dx, dy] = [p[0] - tw.anchor[0], p[1] - tw.anchor[1]];
         const d = Math.hypot(dx, dy);
-        if (d > 1e-6) out = moveHandleIn(out, drag.id, tw.key, [fx(tw.anchor[0] - (dx / d) * tw.len), fx(tw.anchor[1] - (dy / d) * tw.len)]);
+        // Angle and length: the other handle matches this one's length too (Figma's mirroring).
+        const len = tw.same ? d : tw.len;
+        if (d > 1e-6) out = moveHandleIn(out, drag.id, tw.key, [fx(tw.anchor[0] - (dx / d) * len), fx(tw.anchor[1] - (dy / d) * len)]);
       }
       for (const g of drag.glued ?? []) out = moveHandleIn(out, g.id, g.key, p);
       onLive(out);
@@ -664,19 +892,32 @@ export function StudioCanvas({
     const d = dragRef.current;
     setTurn(null);
     setPenHandle(null);
+    if (d?.mode === 'free') {
+      setFreeLine(null);
+      if (d.pts.length > 1) onFreehand?.(d.kind, d.pts);
+    }
+    if (d?.mode === 'move' && d.started && !vt) onMoved?.(d.ids, toSvg(event));
     if (d?.mode === 'draw') {
       if (d.started) onDrawn?.(d.select ?? []);
       else {
         // A click without dragging adds the shape at a third of the icon's size, like Figma's default shape.
         const size = Math.max(snapStep(doc), Math.round(vw / 3));
         const end: Point = d.kind === 'line' ? [d.from[0] + size, d.from[1]] : [d.from[0] + size, d.from[1] + size];
-        const result = addShape(onBeginEdit(), d.kind, d.from, end);
+        const result = addShape(onBeginEdit(), d.kind, d.from, end, !pixelSnap);
         onLive(result.source);
         onDrawn?.(result.select ?? []);
       }
     }
     if (dragRef.current && svgRef.current?.hasPointerCapture(event.pointerId)) {
       svgRef.current.releasePointerCapture(event.pointerId);
+    }
+    if (d?.mode === 'corner' && d.started) {
+      // The corner stays picked (as the round's end, when it's rounded), so its dot stays to change it again.
+      const now = parseSvg(d.last ?? doc.source).nodes[d.ref.id];
+      const nd = now ? (attr(now, 'd') ?? '') : '';
+      const i = Number(d.ref.key.split(':')[0]);
+      const key = roundedCorner(nd, i + 1) ? `${i + 1}:end` : roundedCorner(nd, i) || cornerWidget(nd, i) ? `${i}:end` : null;
+      onSelect({ ids: [d.ref.id], point: key ? { id: d.ref.id, key } : null });
     }
     dragRef.current = null;
     setGuides([]);
@@ -745,7 +986,7 @@ export function StudioCanvas({
       glued,
       control,
       start: control ? me?.anchor : me?.at,
-      twin: smoothTwin(node.tag, handles, me),
+      twin: me?.anchor && isUnmirrored(node, me.anchor) ? undefined : smoothTwin(node.tag, handles, me),
     });
   };
 
@@ -808,13 +1049,20 @@ export function StudioCanvas({
     if (tool !== 'select' || event.button !== 0) return;
     event.stopPropagation();
     if (grabSegment(event, node)) return;
+    // Point editing, like Figma: a click on a boolean group's result goes on with the shape under the pointer.
+    if (vt && attr(node, 'data-mvs-made') === 'bool') {
+      const inner = boolSourceAt(doc, node, toSvg(event));
+      if (inner !== null) return onSelect({ ids: [inner], point: null });
+    }
     let ids = selection.ids;
     // Like Figma, a click picks the shape's whole group; once inside a group (one of its shapes picked alone),
     // clicks pick single shapes in it.
     // ⌘-click (Ctrl on Windows) picks the shape itself, straight through its groups, like Figma's deep select.
     const pickIds = event.metaKey || event.ctrlKey ? [node.id] : clickPick(doc, selection.ids, node.id);
+    const deepClick = event.metaKey || event.ctrlKey;
     if (event.shiftKey) ids = selected.has(node.id) ? ids.filter((id) => !pickIds.includes(id)) : [...new Set([...ids, ...pickIds])];
-    else if (!selected.has(node.id) || selection.point) ids = pickIds;
+    // ⌘-click on a layer of what's selected picks just that layer, like Figma (a plain click keeps the group to drag).
+    else if (!selected.has(node.id) || selection.point || (deepClick && selection.ids.length > 1)) ids = pickIds;
     onSelect({ ids, point: null });
     if (ids.includes(node.id)) {
       startDrag(event, { mode: 'move', base: doc.source, ids, started: false, from: toSvg(event) });
@@ -836,9 +1084,23 @@ export function StudioCanvas({
       startDrag(event, { mode: 'draw', kind: tool, base: doc.source, from: snap(toSvg(event), free(event)), started: false });
       return;
     }
+    if (isFree(tool)) {
+      event.stopPropagation();
+      const at = toSvg(event);
+      startDrag(event, { mode: 'free', kind: tool, pts: [at], started: false });
+      setFreeLine([at]);
+      return;
+    }
+    if (tool === 'curve') {
+      event.stopPropagation();
+      onCurveClick?.(snap(toSvg(event), free(event)));
+      return;
+    }
     if (tool === 'text') {
       // Logos: a click places text there (its top-left corner), like Illustrator's type tool.
+      // No default focus move on the press: it would take the focus from the new text box, so typing went nowhere.
       event.stopPropagation();
+      event.preventDefault();
       onTextClick?.(snap(toSvg(event), free(event)));
       return;
     }
@@ -860,6 +1122,13 @@ export function StudioCanvas({
     // A click inside the frame selects the frame; the margin around it deselects. The press goes on to the
     // viewport, which draws the drag-select box (Shift keeps the current selection).
     const [x, y] = toSvg(event);
+    const r = reference;
+    if (!event.shiftKey && r?.visible && onPickReference && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height) {
+      // Picked here; the press doesn't go on to draw a drag-select box (which would pick nothing on release).
+      event.stopPropagation();
+      onPickReference();
+      return;
+    }
     if (!event.shiftKey) onSelect(x >= vx && x <= vx + vw && y >= vy && y <= vy + vh ? FRAME_SELECTION : EMPTY_SELECTION);
   };
 
@@ -896,12 +1165,25 @@ export function StudioCanvas({
     const text = `${fmt((lineBox[2] - lineBox[0]) * per, 2)} × ${fmt((lineBox[3] - lineBox[1]) * per, 2)}`;
     transformBox = <SizePill x={(lineBox[0] + lineBox[2]) / 2} y={lineBox[3] + sw / 2 + unit * 8} unit={unit} text={text} />;
   }
+  // One turned shape: its box turns with it, like Figma's (drawn in the shape's own frame).
+  const turnedBox = bb && !boxPts && boxIds.length === 1 ? localBox(doc, boxIds[0]) : null;
   if (bb) {
-    const [x1, y1, x2, y2] = bb;
+    const [x1, y1, x2, y2] = turnedBox
+      ? [
+          turnedBox.center[0] - turnedBox.w / 2,
+          turnedBox.center[1] - turnedBox.h / 2,
+          turnedBox.center[0] + turnedBox.w / 2,
+          turnedBox.center[1] + turnedBox.h / 2,
+        ]
+      : bb;
+    const turnTf = turnedBox ? `rotate(${turnedBox.deg} ${turnedBox.center[0]} ${turnedBox.center[1]})` : undefined;
+    const turnInfo = turnedBox ? { deg: turnedBox.deg, center: turnedBox.center } : undefined;
     const w = x2 - x1;
     const h = y2 - y1;
     const hs = unit * 7;
     const tiny = w / unit < 24 || h / unit < 24;
+    // Evenly spaced layers (2 or more, side by side): their gaps get handles, like Figma's smart selection.
+    const spacing = !turnedBox && boxIds.length > 1 ? smartSpacing(doc, boxIds, unit * 1.5) : null;
     const begin = (e: ReactPointerEvent, drag: Drag) => {
       if (e.button !== 0) return;
       e.stopPropagation();
@@ -927,10 +1209,14 @@ export function StudioCanvas({
     // Corner-radius dots: only on a plain rectangle big enough on screen to grab them.
     let dots: { at: Point; corner: Point; dir: Point }[] = [];
     let maxRadius = 0;
+    let radii = [0, 0, 0, 0];
     if (rect && w / unit >= 40 && h / unit >= 40) {
       maxRadius = Math.min(w, h) / 2;
       const rx = Math.min(maxRadius, parseFloat(attr(rect, 'rx') ?? attr(rect, 'ry') ?? '0') || 0);
-      const d = Math.min(maxRadius, Math.max(rx, unit * 14));
+      // Each dot sits at its own corner's radius (independent corners), or at the shared one.
+      const own = (attr(rect, CORNERS_ATTR) ?? '').trim().split(/\s+/).map(Number);
+      radii = own.length === 4 && own.every(Number.isFinite) ? own : [rx, rx, rx, rx];
+      const dAt = (k: number) => Math.min(maxRadius, Math.max(Math.min(maxRadius, radii[k]), unit * 14));
       dots = (
         [
           [
@@ -950,23 +1236,48 @@ export function StudioCanvas({
             [1, -1],
           ],
         ] as [Point, Point][]
-      ).map(([corner, dir]) => ({ corner, dir, at: [corner[0] + dir[0] * d, corner[1] + dir[1] * d] }));
+      ).map(([corner, dir], k) => ({ corner, dir, at: [corner[0] + dir[0] * dAt(k), corner[1] + dir[1] * dAt(k)] }));
     }
     const rectId = rect?.id ?? -1;
     const onRadiusDown = (e: ReactPointerEvent<SVGCircleElement>) => {
-      const dot = dots[Number(e.currentTarget.dataset.corner)];
-      if (dot) begin(e, { mode: 'radius', base: doc.source, id: rectId, corner: dot.corner, dir: dot.dir, max: maxRadius, started: false, from: toSvg(e) });
+      const index = Number(e.currentTarget.dataset.corner);
+      const dot = dots[index];
+      const one = e.altKey || (rect ? attr(rect, CORNERS_ATTR) !== undefined : false);
+      if (dot)
+        begin(e, {
+          mode: 'radius',
+          base: doc.source,
+          id: rectId,
+          corner: dot.corner,
+          dir: dot.dir,
+          max: maxRadius,
+          started: false,
+          from: toSvg(e),
+          index,
+          one,
+          radii,
+        });
     };
     transformBox = (
-      <g className="mvs-tbox">
-        <rect x={x1} y={y1} width={Math.max(w, 0)} height={Math.max(h, 0)} className="mvs-tbox-line" vectorEffect="non-scaling-stroke" pointerEvents="none" />
+      <g className={`mvs-tbox${selComponent ? ' is-component' : ''}`}>
+        <rect
+          x={x1}
+          y={y1}
+          width={Math.max(w, 0)}
+          height={Math.max(h, 0)}
+          transform={turnTf}
+          className="mvs-tbox-line"
+          vectorEffect="non-scaling-stroke"
+          pointerEvents="none"
+        />
         {/* W × H under the box, like Figma's; it updates live while resizing. */}
         {(() => {
           const px = (doc.root && parseFloat(attr(doc.root, 'width') ?? '')) || vw;
           const per = px / vw;
           // While turning it shows the angle instead, like Figma.
           const text = turn !== null ? `${turn}°` : `${fmt(Math.abs(w) * per, 2)} × ${fmt(Math.abs(h) * per, 2)}`;
-          const cx = (x1 + x2) / 2;
+          // A turned box: the pill sits under the whole turned shape, level.
+          const cx = turnedBox ? (bb[0] + bb[2]) / 2 : (x1 + x2) / 2;
           // Below the stroke too, not just the outline, so it never sits on the drawing.
           const sw = Math.max(
             0,
@@ -974,58 +1285,167 @@ export function StudioCanvas({
               (id) => parseFloat(inherited(doc, doc.nodes[id], 'stroke') !== 'none' ? (inherited(doc, doc.nodes[id], 'stroke-width') ?? '1') : '0') || 0,
             ),
           );
-          const ty = Math.max(y1, y2) + sw / 2 + unit * 8;
+          const ty = (turnedBox ? bb[3] : Math.max(y1, y2)) + sw / 2 + unit * 8;
           return <SizePill x={cx} y={ty} unit={unit} text={text} />;
         })()}
         {/* Rotate zones sit just outside each corner. */}
-        {[
-          [x1, y1, -1, -1],
-          [x2, y1, 1, -1],
-          [x2, y2, 1, 1],
-          [x1, y2, -1, 1],
-        ].map(([cx, cy, sx, sy], i) => (
-          <circle
-            key={`rot${i}`}
-            cx={cx + sx * unit * 9}
-            cy={cy + sy * unit * 9}
-            r={unit * 10}
-            className="mvs-tbox-rotate"
-            onPointerDown={(e) => {
-              const from = toSvg(e);
-              begin(e, {
-                mode: 'rotate',
-                base: doc.source,
-                ids: boxIds,
-                points: boxPts,
-                center,
-                start: (Math.atan2(from[1] - center[1], from[0] - center[0]) * 180) / Math.PI,
-                started: false,
-                from,
-              });
-            }}
-          />
-        ))}
-        {handles.map((hd) => (
-          <rect
-            key={hd.k}
-            x={hd.at[0] - hs / 2}
-            y={hd.at[1] - hs / 2}
-            width={hs}
-            height={hs}
-            className="mvs-tbox-handle"
-            data-cur={hd.cur}
-            vectorEffect="non-scaling-stroke"
-            onPointerDown={(e) =>
-              begin(e, { mode: 'scale', base: doc.source, ids: boxIds, box: [x1, y1, x2, y2], handle: hd.k, started: false, from: toSvg(e), points: boxPts })
-            }
-          />
-        ))}
+        <g transform={turnTf}>
+          {[
+            [x1, y1, -1, -1],
+            [x2, y1, 1, -1],
+            [x2, y2, 1, 1],
+            [x1, y2, -1, 1],
+          ].map(([cx, cy, sx, sy], i) => (
+            <circle
+              key={`rot${i}`}
+              cx={cx + sx * unit * 9}
+              cy={cy + sy * unit * 9}
+              r={unit * 10}
+              className="mvs-tbox-rotate"
+              onPointerDown={(e) => {
+                const from = toSvg(e);
+                begin(e, {
+                  mode: 'rotate',
+                  base: doc.source,
+                  ids: boxIds,
+                  points: boxPts,
+                  center,
+                  start: (Math.atan2(from[1] - center[1], from[0] - center[0]) * 180) / Math.PI,
+                  started: false,
+                  from,
+                });
+              }}
+            />
+          ))}
+          {handles.map((hd) => (
+            <rect
+              key={hd.k}
+              x={hd.at[0] - hs / 2}
+              y={hd.at[1] - hs / 2}
+              width={hs}
+              height={hs}
+              className="mvs-tbox-handle"
+              data-cur={hd.cur}
+              vectorEffect="non-scaling-stroke"
+              onPointerDown={(e) =>
+                begin(e, {
+                  mode: 'scale',
+                  base: doc.source,
+                  ids: boxIds,
+                  box: [x1, y1, x2, y2],
+                  handle: hd.k,
+                  started: false,
+                  from: toSvg(e),
+                  points: boxPts,
+                  turn: turnInfo,
+                  flat: turnInfo ? rotateNodes(doc.source, boxIds, -turnInfo.deg, turnInfo.center) : undefined,
+                })
+              }
+            />
+          ))}
+        </g>
         {rect &&
           dots.map((dot, i) => (
             <circle key={`rad${i}`} cx={dot.at[0]} cy={dot.at[1]} r={unit * 4} className="mvs-tbox-radius" data-corner={i} onPointerDown={onRadiusDown} />
           ))}
+        {spacing &&
+          // Figma's smart selection handles: a pink bar in each even gap; drag one to change them all.
+          spacing.items.slice(1).map((it, i) => {
+            const prev = spacing.items[i];
+            const horiz = spacing.axis === 'x';
+            const a = horiz ? prev.box[2] : prev.box[3];
+            const b = horiz ? it.box[0] : it.box[1];
+            const lo = horiz ? Math.max(prev.box[1], it.box[1]) : Math.max(prev.box[0], it.box[0]);
+            const hi = horiz ? Math.min(prev.box[3], it.box[3]) : Math.min(prev.box[2], it.box[2]);
+            const mid = (a + b) / 2;
+            const across = lo <= hi ? (lo + hi) / 2 : horiz ? (y1 + y2) / 2 : (x1 + x2) / 2;
+            const len = unit * 12;
+            return (
+              <g key={`gap${i}`} className="mvs-gap-handle" data-gap={i}>
+                <rect
+                  x={horiz ? a : across - len}
+                  y={horiz ? across - len : a}
+                  width={horiz ? Math.max(0, b - a) : len * 2}
+                  height={horiz ? len * 2 : Math.max(0, b - a)}
+                  className="mvs-gap-area"
+                />
+                <rect
+                  x={horiz ? mid - unit : across - len / 2}
+                  y={horiz ? across - len / 2 : mid - unit}
+                  width={horiz ? unit * 2 : len}
+                  height={horiz ? len : unit * 2}
+                  rx={unit}
+                  className="mvs-gap-bar"
+                  style={{ cursor: horiz ? 'ew-resize' : 'ns-resize' }}
+                  onPointerDown={(e) => begin(e, { mode: 'gap', base: doc.source, started: false, from: toSvg(e), spacing })}
+                />
+              </g>
+            );
+          })}
       </g>
     );
+  }
+
+  // Point editing, one corner picked: a dot inside it to round just that corner (or change its round, or make it
+  // sharp again by pulling the dot back to the corner), like Illustrator's live corners.
+  let cornerDot: React.ReactNode = null;
+  if (vt && tool === 'select' && !(selection.points && selection.points.length > 1)) {
+    type Corner = { id: number; index: number; rounded: ReturnType<typeof roundedCorner>; w: NonNullable<ReturnType<typeof cornerWidget>> };
+    const corners: Corner[] = [];
+    const pathOf = (id: number) => {
+      const n = doc.nodes[id];
+      return n?.tag === 'path' && !attr(n, 'transform') && attr(n, TEXT_ATTR) === undefined ? (attr(n, 'd') ?? '') : null;
+    };
+    // Every rounded corner of the shapes being edited keeps its dot, so its round can be changed (or made sharp) any time.
+    for (const id of selection.ids.slice(0, 12)) {
+      const d = pathOf(id);
+      if (d === null) continue;
+      parsePath(d).forEach((seg, k) => {
+        if (seg.cmd !== 'C') return;
+        const rounded = roundedCorner(d, k);
+        const w = rounded ? cornerWidget(rounded.sharp, rounded.corner) : null;
+        if (rounded && w) corners.push({ id, index: k, rounded, w });
+      });
+    }
+    // A picked sharp corner gets one too, to round it.
+    const pt = selection.point;
+    const pd = pt && pt.key.endsWith(':end') ? pathOf(pt.id) : null;
+    if (pt && pd !== null) {
+      const index = Number(pt.key.split(':')[0]);
+      const w = roundedCorner(pd, index) ? null : cornerWidget(pd, index);
+      if (w) corners.push({ id: pt.id, index, rounded: null, w });
+    }
+    const onCornerDown = (e: ReactPointerEvent<SVGCircleElement>) => {
+      const c = corners[Number(e.currentTarget.dataset.corner)];
+      if (!c || e.button !== 0) return;
+      e.stopPropagation();
+      startDrag(e, {
+        mode: 'corner',
+        base: doc.source,
+        sharp: c.rounded?.sharp ?? null,
+        ref: { id: c.id, key: `${c.rounded ? c.rounded.corner : c.index}:end` },
+        corner: c.w.at,
+        dir: c.w.dir,
+        per: c.w.perRadius,
+        max: c.w.max,
+        started: false,
+        from: toSvg(e),
+      });
+    };
+    cornerDot = corners.map(({ id, index, rounded, w }, i) => {
+      const gap = Math.max(unit * 18, (rounded?.r ?? 0) * w.perRadius);
+      return (
+        <circle
+          key={`corner${id}:${index}`}
+          cx={w.at[0] + w.dir[0] * gap}
+          cy={w.at[1] + w.dir[1] * gap}
+          r={unit * 4}
+          className="mvs-tbox-radius"
+          data-corner={i}
+          onPointerDown={onCornerDown}
+        />
+      );
+    });
   }
 
   /*
@@ -1034,7 +1454,10 @@ export function StudioCanvas({
    */
   let measure: React.ReactNode = null;
   if (measuring && bb && tool === 'select') {
-    const target = hover !== null && !selection.ids.includes(hover) && doc.nodes[hover] ? selectionBounds(doc, [hover]) : ([vx, vy, vx + vw, vy + vh] as const);
+    // Like Figma: to the shape under the pointer; else to another artboard or canvas layer there; else to this
+    // artboard's edges (a canvas layer has none: nothing to measure to).
+    const onShape = hover !== null && !selection.ids.includes(hover) && doc.nodes[hover];
+    const target = onShape ? selectionBounds(doc, [hover]) : (measureTo ?? (freeLayer ? null : ([vx, vy, vx + vw, vy + vh] as const)));
     if (target) {
       const [sx1, sy1, sx2, sy2] = bb;
       const [tx1, ty1, tx2, ty2] = target;
@@ -1063,7 +1486,9 @@ export function StudioCanvas({
       const fs = unit * 11;
       measure = (
         <g className="mvs-measure" pointerEvents="none">
-          {hover !== null && <rect x={tx1} y={ty1} width={tx2 - tx1} height={ty2 - ty1} className="mvs-measure-box" vectorEffect="non-scaling-stroke" />}
+          {(onShape || measureTo) && (
+            <rect x={tx1} y={ty1} width={tx2 - tx1} height={ty2 - ty1} className="mvs-measure-box" vectorEffect="non-scaling-stroke" />
+          )}
           {lines
             .filter((l) => Math.hypot(l.x2 - l.x1, l.y2 - l.y1) > 1e-6)
             .map((l, i) => {
@@ -1118,12 +1543,35 @@ export function StudioCanvas({
 
   const look = rootLook(doc);
   const r = unit * 5.5;
+  // The frame clips its art like Figma's Clip content (the exported SVG crops to its box the same way).
+  const frameClip = `mvs-frame-clip-${clipKey.replace(/:/g, '')}`;
+  const clipOn = !!doc.root && attr(doc.root, 'overflow') !== 'visible';
+  const bgNote = doc.root ? attr(doc.root, PREVIEW_BG) : undefined;
+  const previewBg = bgNote && /^#[0-9a-f]{3,8}$/i.test(bgNote) ? bgNote : null;
+  const frameFill = frameFillOf(doc);
+  // App icon mask previews (editor only): the dim part is what the platform cuts off; Android also shows its safe zone.
+  const previewMask = maskPreview(doc.root ? attr(doc.root, PREVIEW_MASK) : undefined, vx, vy, vw, vh);
+  const offFrame = useMemo(() => {
+    const out = new Set<number>();
+    if (!clipOn || !doc.root) return out;
+    for (const id of doc.root.children) {
+      const n = doc.nodes[id];
+      if (n.tag === 'defs' || n.tag.endsWith('Gradient') || n.tag === 'pattern' || n.tag === 'clipPath' || n.tag === 'mask') continue;
+      // A group: measured by the shapes inside it.
+      const inside: number[] = [];
+      const walk = (k: number) => (doc.nodes[k].children.length ? doc.nodes[k].children.forEach(walk) : inside.push(k));
+      walk(id);
+      const b = selectionBounds(doc, inside);
+      if (b && (b[2] < vx || b[0] > vx + vw || b[3] < vy || b[1] > vy + vh)) out.add(id);
+    }
+    return out;
+  }, [doc, clipOn, vx, vy, vw, vh]);
 
   return (
     <svg
       ref={svgRef}
-      className={`mvs-canvas${tool === 'pen' ? ' is-pen' : ''}${tool === 'text' ? ' is-text' : ''}${isDraw(tool) ? ' is-draw' : ''}${vt ? ` is-v-${vt}` : ''}`}
-      style={{ width, height }}
+      className={`mvs-canvas${tool === 'pen' ? ' is-pen' : ''}${tool === 'text' ? ' is-text' : ''}${isFree(tool) || tool === 'curve' ? ' is-pen' : ''}${outlineView ? ' is-outline' : ''}${isDraw(tool) ? ' is-draw' : ''}${vt ? ` is-v-${vt}` : ''}`}
+      style={{ width, height, overflow: freeLayer ? 'visible' : undefined }}
       viewBox={`${vx - pad} ${vy - pad} ${vw + pad * 2} ${vh + pad * 2}`}
       onPointerDown={onBackgroundDown}
       onPointerMove={onPointerMove}
@@ -1142,7 +1590,9 @@ export function StudioCanvas({
             .map((el) => el.closest<SVGElement>('[data-shape-id]'))
             .find((el): el is SVGElement => !!el);
         if (tool !== 'select' || !hit) return;
-        const id = Number(hit.dataset.shapeId);
+        let id = Number(hit.dataset.shapeId);
+        // A boolean group's result stands for the shapes it's made from: go for the one under the pointer, like Figma.
+        if (attr(doc.nodes[id], 'data-mvs-made') === 'bool') id = boolSourceAt(doc, doc.nodes[id], toSvg(e)) ?? id;
         // Point editing, like Figma: a double-click picks just the path under the pointer (even inside a group).
         if (vt) {
           if (doc.nodes[id] && !isLocked(doc, doc.nodes[id])) onSelect({ ids: [id], point: null });
@@ -1155,31 +1605,110 @@ export function StudioCanvas({
       role="application"
       aria-label="Icon canvas"
     >
-      <rect x={vx} y={vy} width={vw} height={vh} className="mvs-canvas-board" />
-      {grid}
-      {showKeylines && (pixelSnap ? <Keylines x={vx} y={vy} w={vw} h={vh} /> : <LogoGrid x={vx} y={vy} w={vw} h={vh} />)}
+      {!freeLayer && <rect x={vx} y={vy} width={vw} height={vh} className="mvs-canvas-board" />}
+      {/* A background to judge the logo on (editor only: the export stays transparent). */}
+      {previewBg && !freeLayer && <rect x={vx} y={vy} width={vw} height={vh} fill={previewBg} pointerEvents="none" />}
+      {/* The artboard's own Fill (exported), over the preview colour and under the art. */}
+      {frameFill && !freeLayer && <rect x={vx} y={vy} width={vw} height={vh} fill={frameFill} pointerEvents="none" />}
+      {!freeLayer && grid}
+      {showLayout && layouts.length > 0 && !freeLayer && <LayoutGrids list={layouts} x={vx} y={vy} w={vw} h={vh} unit={unit} />}
+      {showKeylines && !freeLayer && (pixelSnap ? <Keylines x={vx} y={vy} w={vw} h={vh} /> : <LogoGrid x={vx} y={vy} w={vw} h={vh} />)}
 
-      {/* Halo under each selected element. */}
-      <g {...look} className="mvs-halos" pointerEvents="none">
-        {doc.shapes
-          .filter((n) => selected.has(n.id) && !grouped.has(n.id))
-          .map((n) => (
-            <ShapeGeometry
-              key={n.id}
-              node={n}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={strokeOf(n) + unit * 10}
-              strokeLinecap="round"
-              strokeLinejoin="round"
+      {/* Behind the drawing: only what the crop cuts off shows faint. */}
+      {cropGhost && (
+        <g
+          className="mvs-crop-ghost"
+          pointerEvents="none"
+          transform={cropGhost.angle && cropGhost.center ? `rotate(${cropGhost.angle} ${cropGhost.center[0]} ${cropGhost.center[1]})` : undefined}
+        >
+          <svg
+            x={cropGhost.box[0]}
+            y={cropGhost.box[1]}
+            width={cropGhost.box[2]}
+            height={cropGhost.box[3]}
+            viewBox={`0 0 ${cropGhost.w} ${cropGhost.h}`}
+            preserveAspectRatio="none"
+            overflow="visible"
+          >
+            <image
+              href={cropGhost.href}
+              width={cropGhost.turn % 2 ? cropGhost.h : cropGhost.w}
+              height={cropGhost.turn % 2 ? cropGhost.w : cropGhost.h}
+              transform={cropGhost.transform || undefined}
+              filter={cropGhost.filter}
+              opacity={0.35}
             />
-          ))}
-      </g>
-
-      {doc.root && (
-        <g {...look} className="mvs-art" pointerEvents="none">
-          {renderChildren(doc, doc.root)}
+          </svg>
+          <rect x={cropGhost.box[0]} y={cropGhost.box[1]} width={cropGhost.box[2]} height={cropGhost.box[3]} fill="none" vectorEffect="non-scaling-stroke" />
         </g>
+      )}
+      {reference?.visible && (
+        <image
+          className="mvs-reference"
+          href={reference.src}
+          x={reference.x}
+          y={reference.y}
+          width={reference.width}
+          height={reference.height}
+          opacity={reference.opacity}
+          preserveAspectRatio="none"
+          pointerEvents="none"
+        />
+      )}
+      {reference?.visible && referenceSelected && (
+        <rect
+          className="mvs-reference-sel"
+          x={reference.x}
+          y={reference.y}
+          width={reference.width}
+          height={reference.height}
+          fill="none"
+          vectorEffect="non-scaling-stroke"
+          pointerEvents="none"
+        />
+      )}
+      {doc.root && (
+        <>
+          <clipPath id={frameClip}>
+            <rect x={vx} y={vy} width={vw} height={vh} />
+          </clipPath>
+          <g clipPath={clipOn ? `url(#${frameClip})` : undefined} pointerEvents="none">
+            {pixelImage ? (
+              <image href={pixelImage} x={vx} y={vy} width={vw} height={vh} preserveAspectRatio="none" className="mvs-pixel-preview" />
+            ) : (
+              <g {...look} className="mvs-art" pointerEvents="none">
+                {renderChildren(doc, doc.root, 'n', clipOn && offFrame.size ? (id) => !offFrame.has(id) : undefined)}
+              </g>
+            )}
+          </g>
+          {clipOn && offFrame.size > 0 && (
+            // Layers wholly off the artboard sit on the canvas, like a Figma layer dragged out of its frame: shown
+            // in full, never clipped (the exported SVG still crops to the artboard).
+            <g {...look} className="mvs-art-outside" pointerEvents="none">
+              {renderChildren(doc, doc.root, 'o', (id) => offFrame.has(id))}
+            </g>
+          )}
+        </>
+      )}
+      {previewMask && (
+        // The app icon mask (iOS rounded square or a circle), dimming what the store would cut off: editor only.
+        <>
+          <path className="mvs-mask-preview" d={previewMask.cut} fillRule="evenodd" pointerEvents="none" />
+          {previewMask.safe && <path className="mvs-mask-safe" d={previewMask.safe} fill="none" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+        </>
+      )}
+      {freeLine && freeLine.length > 1 && (
+        <polyline
+          className="mvs-free-line"
+          points={(tool === 'knife' ? [freeLine[0], freeLine[freeLine.length - 1]] : freeLine).map((p) => p.join(',')).join(' ')}
+          fill="none"
+          stroke="var(--mvs-accent)"
+          strokeWidth={unit * (tool === 'pencil' || tool === 'knife' ? 1.5 : 6)}
+          strokeDasharray={tool === 'knife' ? `${unit * 4} ${unit * 3}` : undefined}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          pointerEvents="none"
+        />
       )}
       {typing && doc.nodes[typing.id] && (
         <TextTyping key={typing.id} node={doc.nodes[typing.id]} fresh={typing.fresh} onChange={typing.onChange} onDone={typing.onDone} />
@@ -1188,9 +1717,15 @@ export function StudioCanvas({
       {/* Path line, like Figma: a thin accent line along each picked shape, drawn over the ink. */}
       <g {...look} pointerEvents="none">
         {doc.shapes
-          .filter((n) => selected.has(n.id) && !grouped.has(n.id))
+          .filter((n) => selected.has(n.id) && !grouped.has(n.id) && !hiddenSource(doc, n, selected))
           .map((n) => (
-            <ShapeGeometry key={`pl${n.id}`} node={n} className="mvs-path-line" fill="none" strokeWidth={1.25} vectorEffect="non-scaling-stroke" />
+            <ShapeGeometry key={`pl${n.id}`} node={n} doc={doc} className="mvs-path-line" fill="none" strokeWidth={1.25} vectorEffect="non-scaling-stroke" />
+          ))}
+        {/* A picked boolean group, like Figma: its result's outline (the shapes it's made from stay out of sight). */}
+        {doc.shapes
+          .filter((n) => selected.has(n.id) && grouped.has(n.id) && inBoolGroup(doc, n) && attr(n, 'data-mvs-made') === 'bool')
+          .map((n) => (
+            <ShapeGeometry key={`bl${n.id}`} node={n} doc={doc} className="mvs-path-line" fill="none" strokeWidth={1} vectorEffect="non-scaling-stroke" />
           ))}
       </g>
 
@@ -1198,15 +1733,17 @@ export function StudioCanvas({
       {tool === 'select' &&
         picking &&
         doc.shapes
-          .filter((n) => !locked.has(n.id))
+          // A boolean group's own shapes aren't drawn, so they can't be clicked (the result can), unless one is picked alone.
+          .filter((n) => !locked.has(n.id) && !(isBoolSource(doc, n) && !insideBool(doc, n, selected)))
           .map((n) => (
             <HitArea
               key={`hit${n.id}`}
               sig={doc.source.slice(n.start, n.end)}
+              placed={placedTransform(doc, n)}
               node={n}
               isSel={selected.has(n.id)}
               width={Math.max(strokeOf(n), unit * 12)}
-              inside={selected.has(n.id) || inherited(doc, n, 'fill') !== 'none'}
+              inside={selected.has(n.id) || n.tag === 'image' || inherited(doc, n, 'fill') !== 'none'}
               onDown={shapeDown}
               onHover={setHover}
             />
@@ -1236,15 +1773,54 @@ export function StudioCanvas({
           ))}
         </g>
       )}
+      {/* Each main component's name above it, purple with Figma's ❖, like a frame's label. */}
+      {!vt &&
+        componentLabels.map((l) => (
+          <text key={`cl${l.id}`} x={l.box[0]} y={l.box[1] - unit * 6} fontSize={unit * 11} className="mvs-comp-label" pointerEvents="none">
+            ❖ {l.name}
+          </text>
+        ))}
+      {/* The ✧ button by a selection that isn't a component yet: one click makes it one, like Figma's. */}
+      {!vt &&
+        tool === 'select' &&
+        onMakeComponent &&
+        selection.ids.length > 0 &&
+        !selComponent &&
+        (() => {
+          const b = selectionBounds(doc, selection.ids);
+          if (!b) return null;
+          const s = unit * 14;
+          const [cx, cy] = [b[2] - s * 0.4, b[1] - unit * 16];
+          return (
+            <g
+              className="mvs-comp-quick"
+              transform={`translate(${cx - s / 2} ${cy - s / 2}) scale(${s / 24})`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMakeComponent();
+              }}
+              role="button"
+              aria-label="Create component"
+            >
+              <rect width="24" height="24" fill="transparent" />
+              <path
+                d="M12 2.5c.7 4.6 2.9 6.8 7.5 7.5v0-.1V10c-4.6.7-6.8 2.9-7.5 7.5h0C11.3 12.9 9.1 10.7 4.5 10c4.6-.7 6.8-2.9 7.5-7.5z"
+                transform="translate(0 2)"
+              />
+            </g>
+          );
+        })()}
       {/* Hover outline, like Figma: a thin accent line round the shape under the pointer. */}
       {/* Over a shape in a group, the whole group lights up with a box round it: a click picks the group. */}
       {tool === 'select' &&
-        hoverIds.length > 0 &&
-        hoverIds.map((id) => (
+        hoverLines.length > 0 &&
+        hoverLines.map((id) => (
           <ShapeGeometry
             key={`hv${id}`}
             node={doc.nodes[id]}
-            className="mvs-hover"
+            doc={doc}
+            className={`mvs-hover${hoverComponent ? ' is-component' : ''}`}
             fill="none"
             strokeWidth={1.5}
             vectorEffect="non-scaling-stroke"
@@ -1257,7 +1833,7 @@ export function StudioCanvas({
           y={hoverBox[1]}
           width={hoverBox[2] - hoverBox[0]}
           height={hoverBox[3] - hoverBox[1]}
-          className="mvs-hover-box"
+          className={`mvs-hover-box${hoverComponent ? ' is-component' : ''}`}
           vectorEffect="non-scaling-stroke"
           pointerEvents="none"
         />
@@ -1279,16 +1855,118 @@ export function StudioCanvas({
       )}
 
       {transformBox}
+      {gradHandles && <GradientHandles g={gradHandles} unit={unit} toSvg={toSvg} />}
+      {cropGhost && onCropScale && (
+        // Figma's crop mode: the picture's own corners scale it, keeping its shape, the far corner staying put.
+        <g
+          className="mvs-crop-handles"
+          transform={cropGhost.angle && cropGhost.center ? `rotate(${cropGhost.angle} ${cropGhost.center[0]} ${cropGhost.center[1]})` : undefined}
+        >
+          {cropGhost.pan && (
+            <rect
+              x={cropGhost.box[0]}
+              y={cropGhost.box[1]}
+              width={cropGhost.box[2]}
+              height={cropGhost.box[3]}
+              fill="transparent"
+              style={{ cursor: 'move' }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                const el = e.currentTarget;
+                el.setPointerCapture(e.pointerId);
+                const [x0, y0] = toSvg(e);
+                const [bx, by, bw, bh] = cropGhost.box;
+                const boxAt = (ev: { clientX: number; clientY: number }): [number, number, number, number] => {
+                  const [x1, y1] = toSvg(ev);
+                  return [bx + x1 - x0, by + y1 - y0, bw, bh];
+                };
+                const move = (ev: PointerEvent) => onCropScale(boxAt(ev), false);
+                const up = (ev: PointerEvent) => {
+                  el.removeEventListener('pointermove', move);
+                  el.removeEventListener('pointerup', up);
+                  el.removeEventListener('pointercancel', up);
+                  onCropScale(boxAt(ev), true);
+                };
+                el.addEventListener('pointermove', move);
+                el.addEventListener('pointerup', up);
+                el.addEventListener('pointercancel', up);
+              }}
+            />
+          )}
+          {[0, 1, 2, 3].map((i) => {
+            const [bx, by, bw, bh] = cropGhost.box;
+            const cx = i % 3 === 0 ? bx : bx + bw;
+            const cy = i < 2 ? by : by + bh;
+            const ox = i % 3 === 0 ? bx + bw : bx;
+            const oy = i < 2 ? by + bh : by;
+            return (
+              <rect
+                key={i}
+                x={cx - unit * 4}
+                y={cy - unit * 4}
+                width={unit * 8}
+                height={unit * 8}
+                className="mvs-crop-handle"
+                style={{ cursor: i % 2 === 0 ? 'nwse-resize' : 'nesw-resize' }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  const el = e.currentTarget;
+                  el.setPointerCapture(e.pointerId);
+                  const boxAt = (ev: { clientX: number; clientY: number }): [number, number, number, number] => {
+                    // In the picture's own (unturned) units.
+                    let [px, py] = toSvg(ev);
+                    if (cropGhost.angle && cropGhost.center) {
+                      const r = (-cropGhost.angle * Math.PI) / 180;
+                      const [qx, qy] = [px - cropGhost.center[0], py - cropGhost.center[1]];
+                      [px, py] = [cropGhost.center[0] + qx * Math.cos(r) - qy * Math.sin(r), cropGhost.center[1] + qx * Math.sin(r) + qy * Math.cos(r)];
+                    }
+                    const k = Math.max(Math.abs(px - ox) / bw, Math.abs(py - oy) / bh, 0.02);
+                    const [nw, nh] = [bw * k, bh * k];
+                    return [ox < cx ? ox : ox - nw, oy < cy ? oy : oy - nh, nw, nh];
+                  };
+                  const move = (ev: PointerEvent) => onCropScale(boxAt(ev), false);
+                  const up = (ev: PointerEvent) => {
+                    el.removeEventListener('pointermove', move);
+                    el.removeEventListener('pointerup', up);
+                    el.removeEventListener('pointercancel', up);
+                    onCropScale(boxAt(ev), true);
+                  };
+                  el.addEventListener('pointermove', move);
+                  el.addEventListener('pointerup', up);
+                  el.addEventListener('pointercancel', up);
+                }}
+              />
+            );
+          })}
+        </g>
+      )}
       {measure}
 
+      {cornerDot}
       {showPoints &&
         // A selected rectangle, circle or ellipse is changed with the box, like Figma, so its points step aside.
         doc.shapes
           // A variable-width line's points are its outline's: it's changed with the Variable width tool instead.
-          .filter((n) => !(bb && selected.has(n.id) && BOXED_TAGS.has(n.tag)) && !grouped.has(n.id) && attr(n, 'data-vw-d') === undefined)
+          .filter(
+            (n) =>
+              !(bb && selected.has(n.id) && (BOXED_TAGS.has(n.tag) || attr(n, 'data-mvs-box') !== undefined)) &&
+              !grouped.has(n.id) &&
+              attr(n, 'data-vw-d') === undefined,
+          )
           // Logos are busy (text, many curves): points show on the picked shape only, like Illustrator. Editable
           // text shows none: it's changed in the Text section until Create outlines.
           .filter((n) => (pixelSnap || selected.has(n.id)) && attr(n, TEXT_ATTR) === undefined)
+          // A boolean group's result is drawn from its shapes (no points of its own), and its hidden shapes show
+          // their points only once you're inside it, like Figma.
+          .filter((n) => attr(n, 'data-mvs-made') === undefined && !unseen(n) && !hiddenSource(doc, n, selected))
+          // An instance's shapes are drawn from its main: their points are edited there, like Figma.
+          .filter((n) => !instanceOf(doc, n.id))
+          // A layer hidden with the eye shows no points, like Figma.
+          .filter(
+            (n) => selected.has(n.id) || (inherited(doc, n, 'display') !== 'none' && (isBoolSource(doc, n) || inherited(doc, n, 'visibility') !== 'hidden')),
+          )
           .map((n) => (
             <NodeHandles
               key={`h${n.id}`}
@@ -1297,7 +1975,7 @@ export function StudioCanvas({
               isSel={selected.has(n.id)}
               activeKey={activeKeysFor(n.id)}
               r={r}
-              passive={tool === 'hand' || isDraw(tool) || locked.has(n.id) || !picking}
+              passive={tool === 'hand' || isDraw(tool) || isFree(tool) || tool === 'curve' || locked.has(n.id) || !picking}
               onDown={handleDown}
             />
           ))}
@@ -1322,6 +2000,8 @@ export function StudioCanvas({
  */
 type HitProps = {
   sig: string;
+  /** The transforms of the groups it sits in, so the hit area lies where the shape shows. */
+  placed: string;
   node: SvgNode;
   isSel: boolean;
   width: number;
@@ -1331,11 +2011,63 @@ type HitProps = {
   onHover: (id: number | null) => void;
 };
 
+/** A shape a boolean group is made from, picked along with that group's result: hidden, so not outlined. */
+function hiddenSource(doc: SvgDoc, n: SvgNode, selected: Set<number>): boolean {
+  if (attr(n, 'data-mvs-made') === 'bool') return false;
+  for (let p = n.parent; p !== null; p = doc.nodes[p].parent) {
+    const g = doc.nodes[p];
+    if (boolOf(g) && g.children.some((c) => selected.has(c) && attr(doc.nodes[c], 'data-mvs-made') === 'bool')) return true;
+  }
+  return false;
+}
+
+/** The shape of a boolean group under a point (the top one), or its bottom shape when none is (an Intersect's edge). */
+function boolSourceAt(doc: SvgDoc, result: SvgNode, at: Point): number | null {
+  const group = result.parent === null ? null : doc.nodes[result.parent];
+  if (!group) return null;
+  const shapes = group.children
+    .map((c) => doc.nodes[c])
+    .filter((c) => attr(c, 'data-mvs-made') === undefined)
+    .flatMap((c) => shapesWithin(doc, c).map((i) => doc.nodes[i]));
+  if (!shapes.length) return null;
+  const ctx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
+  if (ctx)
+    for (let k = shapes.length - 1; k >= 0; k--) {
+      const d = shapeToPathData(shapes[k]);
+      if (d && ctx.isPointInPath(new Path2D(d), at[0], at[1])) return shapes[k].id;
+    }
+  return shapes[0].id;
+}
+
+/**
+ * Inside a boolean group, like Figma: once one of its shapes is picked on its own, all of them can be clicked (and
+ * hovered); otherwise only its result can.
+ */
+function insideBool(doc: SvgDoc, n: SvgNode, selected: Set<number>): boolean {
+  for (let p = n.parent; p !== null; p = doc.nodes[p].parent) {
+    const g = doc.nodes[p];
+    if (!boolOf(g)) continue;
+    const kids = shapesWithin(doc, g);
+    const resultPicked = kids.some((i) => selected.has(i) && attr(doc.nodes[i], 'data-mvs-made') === 'bool');
+    return !resultPicked && kids.some((i) => selected.has(i));
+  }
+  return false;
+}
+
+const isBoolSource = (doc: SvgDoc, n: SvgNode) => attr(n, 'data-mvs-made') !== 'bool' && inBoolGroup(doc, n);
+
+function inBoolGroup(doc: SvgDoc, n: SvgNode): boolean {
+  for (let p = n.parent; p !== null; p = doc.nodes[p].parent) if (boolOf(doc.nodes[p])) return true;
+  return false;
+}
+
 const HitArea = memo(
-  function HitArea({ node, isSel, width, inside, onDown, onHover }: HitProps) {
+  function HitArea({ node, placed, isSel, width, inside, onDown, onHover }: HitProps) {
+    const own = node.attrs.find((a) => a.name === 'transform')?.value;
     return (
       <ShapeGeometry
         node={node}
+        transform={placed ? (own ? `${placed} ${own}` : placed) : own}
         className={isSel ? 'mvs-hit is-selected' : 'mvs-hit'}
         fill={inside ? 'transparent' : 'none'}
         stroke="transparent"
@@ -1352,6 +2084,7 @@ const HitArea = memo(
   },
   (a, b) =>
     a.sig === b.sig &&
+    a.placed === b.placed &&
     a.node.id === b.node.id &&
     a.isSel === b.isSel &&
     a.width === b.width &&
@@ -1602,5 +2335,230 @@ function smoothTwin(tag: string, handles: ReturnType<typeof shapeHandles>, me: R
   if (lu < 1e-6 || lv < 1e-6) return undefined;
   // Smooth when the two handles point opposite ways (within about 3°).
   if ((u[0] * v[0] + u[1] * v[1]) / (lu * lv) > -0.9986) return undefined;
-  return { key: twin.key, anchor: a, len: lv };
+  return { key: twin.key, anchor: a, len: lv, same: Math.abs(lu - lv) <= Math.max(lu, lv) * 0.01 };
+}
+
+/** App icon mask previews (editor only): `cut` is the dim part the platform cuts off; Android also has its safe zone. */
+export function maskPreview(kind: string | undefined, vx: number, vy: number, vw: number, vh: number): { cut: string; safe?: string } | null {
+  const outer = `M${vx} ${vy}h${vw}v${vh}h${-vw}Z`;
+  const side = Math.min(vw, vh);
+  const [cx, cy] = [vx + vw / 2, vy + vh / 2];
+  const circle = (d: number) => `M${cx - d / 2} ${cy}a${d / 2} ${d / 2} 0 1 0 ${d} 0a${d / 2} ${d / 2} 0 1 0 ${-d} 0Z`;
+  const rounded = (s: number, r: number) => {
+    const [x, y] = [cx - s / 2, cy - s / 2];
+    return `M${x + r} ${y}h${s - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${s - 2 * r}a${r} ${r} 0 0 1 ${-r} ${r}h${-(s - 2 * r)}a${r} ${r} 0 0 1 ${-r} ${-r}v${-(s - 2 * r)}a${r} ${r} 0 0 1 ${r} ${-r}Z`;
+  };
+  // iOS: the full square with Apple's ~22.37% corner.
+  if (kind === 'ios') return { cut: outer + rounded(side, side * 0.2237) };
+  // macOS (Big Sur on): a smaller rounded square, 824 of 1024 with a 185 corner, centred.
+  if (kind === 'macos') return { cut: outer + rounded(side * (824 / 1024), side * (185.4 / 1024)) };
+  // Android adaptive: 108dp canvas, 72dp shown, 66dp safe zone (keep the logo inside the dashed circle).
+  if (kind === 'android') return { cut: outer + circle(side * (72 / 108)), safe: circle(side * (66 / 108)) };
+  if (kind === 'circle') return { cut: outer + circle(side) };
+  return null;
+}
+
+/** A point turned by `deg` about `c`. */
+function turnAbout(p: Point, deg: number, c: Point): Point {
+  const r = (deg * Math.PI) / 180;
+  const [co, si] = [Math.cos(r), Math.sin(r)];
+  return [c[0] + (p[0] - c[0]) * co - (p[1] - c[1]) * si, c[1] + (p[0] - c[0]) * si + (p[1] - c[1]) * co];
+}
+
+export type GradHandles = {
+  kind: 'linear' | 'radial' | 'angular' | 'diamond';
+  /** The shape's box, x y w h: gradients sit in it (objectBoundingBox). */
+  box: readonly [number, number, number, number];
+  angle: number;
+  onAngle: (angle: number, done: boolean) => void;
+  /** Radial: its centre and radius in the box (0–1), and where dragging puts them. */
+  center?: [number, number];
+  radius?: number;
+  onRadial?: (center: [number, number], radius: number, done: boolean) => void;
+};
+
+/**
+ * Figma's on-canvas gradient handles. Linear: a line across the shape, a handle at each end; drag either to turn it
+ * (Shift: 15° steps). Angular and diamond: from the centre to one handle, which turns it. In the box's own units,
+ * as the gradient is drawn.
+ */
+function GradientHandles({ g, unit, toSvg }: { g: GradHandles; unit: number; toSvg: (e: { clientX: number; clientY: number }) => [number, number] }) {
+  const [bx, by, bw, bh] = g.box;
+  const at = (nx: number, ny: number): [number, number] => [bx + bw * nx, by + bh * ny];
+  const a = (g.angle * Math.PI) / 180;
+  const linear = g.kind === 'linear';
+  // Linear runs from (0.5 − d) to (0.5 + d); angular and diamond point from the centre.
+  const d: [number, number] = linear ? [Math.cos(a) / 2, Math.sin(a) / 2] : [Math.sin(a) / 2, -Math.cos(a) / 2];
+  const start = linear ? at(0.5 - d[0], 0.5 - d[1]) : at(0.5, 0.5);
+  const end = at(0.5 + d[0], 0.5 + d[1]);
+  const angleAt = (ev: { clientX: number; clientY: number; shiftKey?: boolean }, flip: boolean) => {
+    const [px, py] = toSvg(ev);
+    const nx = (px - (bx + bw / 2)) / Math.max(bw, 1e-6);
+    const ny = (py - (by + bh / 2)) / Math.max(bh, 1e-6);
+    let deg = linear ? (Math.atan2(ny, nx) * 180) / Math.PI : (Math.atan2(nx, -ny) * 180) / Math.PI;
+    if (flip) deg += 180;
+    if (ev.shiftKey) deg = Math.round(deg / 15) * 15;
+    return Math.round(((deg % 360) + 360) % 360);
+  };
+  const handle = (p: [number, number], flip: boolean, key: string) => (
+    <circle
+      key={key}
+      cx={p[0]}
+      cy={p[1]}
+      r={unit * 5}
+      className="mvs-grad-handle"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const el = e.currentTarget;
+        el.setPointerCapture(e.pointerId);
+        const move = (ev: PointerEvent) => g.onAngle(angleAt(ev, flip), false);
+        const up = (ev: PointerEvent) => {
+          el.removeEventListener('pointermove', move);
+          el.removeEventListener('pointerup', up);
+          el.removeEventListener('pointercancel', up);
+          g.onAngle(angleAt(ev, flip), true);
+        };
+        el.addEventListener('pointermove', move);
+        el.addEventListener('pointerup', up);
+        el.addEventListener('pointercancel', up);
+      }}
+    />
+  );
+  const drag = (el: SVGElement, pointerId: number, at: (ev: PointerEvent) => void, end: (ev: PointerEvent) => void) => {
+    el.setPointerCapture(pointerId);
+    const up = (ev: PointerEvent) => {
+      el.removeEventListener('pointermove', at as EventListener);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      end(ev);
+    };
+    el.addEventListener('pointermove', at as EventListener);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  };
+  if (g.kind === 'radial' && g.onRadial) {
+    // Figma's radial handles: the centre moves it, the edge handle sizes it (a circle in the box, so an ellipse here).
+    const [cx, cy] = g.center ?? [0.5, 0.5];
+    const r = g.radius ?? 0.5;
+    const c = at(cx, cy);
+    const edge = at(cx + r, cy);
+    const norm = (ev: { clientX: number; clientY: number }): [number, number] => {
+      const [px, py] = toSvg(ev);
+      return [(px - bx) / Math.max(bw, 1e-6), (py - by) / Math.max(bh, 1e-6)];
+    };
+    const r3 = (v: number) => Math.round(v * 1000) / 1000;
+    const moveCentre = (ev: { clientX: number; clientY: number }): [number, number] => {
+      const [nx, ny] = norm(ev);
+      return [r3(nx), r3(ny)];
+    };
+    const sizeAt = (ev: { clientX: number; clientY: number }) => {
+      const [nx, ny] = norm(ev);
+      return r3(Math.max(0.02, Math.hypot(nx - cx, ny - cy)));
+    };
+    return (
+      <g className="mvs-grad-handles">
+        <ellipse cx={c[0]} cy={c[1]} rx={bw * r} ry={bh * r} className="mvs-grad-line" fill="none" strokeWidth={unit * 1.5} />
+        <line x1={c[0]} y1={c[1]} x2={edge[0]} y2={edge[1]} className="mvs-grad-line" strokeWidth={unit * 1.5} />
+        <circle
+          cx={c[0]}
+          cy={c[1]}
+          r={unit * 5}
+          className="mvs-grad-handle"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            drag(
+              e.currentTarget,
+              e.pointerId,
+              (ev) => g.onRadial!(moveCentre(ev), r, false),
+              (ev) => g.onRadial!(moveCentre(ev), r, true),
+            );
+          }}
+        />
+        <circle
+          cx={edge[0]}
+          cy={edge[1]}
+          r={unit * 5}
+          className="mvs-grad-handle"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            drag(
+              e.currentTarget,
+              e.pointerId,
+              (ev) => g.onRadial!([cx, cy], sizeAt(ev), false),
+              (ev) => g.onRadial!([cx, cy], sizeAt(ev), true),
+            );
+          }}
+        />
+      </g>
+    );
+  }
+  return (
+    <g className="mvs-grad-handles">
+      <line x1={start[0]} y1={start[1]} x2={end[0]} y2={end[1]} className="mvs-grad-line" strokeWidth={unit * 1.5} />
+      {linear ? handle(start, true, 's') : <circle cx={start[0]} cy={start[1]} r={unit * 3} className="mvs-grad-centre" />}
+      {handle(end, false, 'e')}
+    </g>
+  );
+}
+
+/**
+ * Construction grids drawn over the artboard: square modules (every Nth line stronger), divisions, golden-ratio lines
+ * and circles, radial rings and spokes, or an angled lattice; each inside its inset, solid or dashed.
+ */
+/** Layout grids drawn over an artboard (also over the artboards that aren't open, in the viewport). */
+export function LayoutGrids({ list, x, y, w, h, unit }: { list: LayoutGrid[]; x: number; y: number; w: number; h: number; unit: number }) {
+  return (
+    <g className="mvs-layout-grids" pointerEvents="none" fill="none">
+      {list.map((g, i) => {
+        if (g.off) return null;
+        // Too fine to see at this zoom: left out, like a grid finer than a few screen pixels.
+        if ((g.kind === 'grid' || g.kind === 'angled') && g.size / unit < 3) return null;
+        const area = gridArea(g, [x, y, w, h]);
+        const [ax, ay, aw, ah] = area;
+        const lines = straightLines(g, area);
+        const path = (xs: number[], ys: number[]) => [...xs.map((v) => `M${v} ${ay}V${ay + ah}`), ...ys.map((v) => `M${ax} ${v}H${ax + aw}`)].join('');
+        const slanted = slantedLines(g, area)
+          .map(([x1, y1, x2, y2]) => `M${x1} ${y1}L${x2} ${y2}`)
+          .join('');
+        // Line weight in screen pixels, like the rest of the editor's guides.
+        const sw = unit * g.weight;
+        return (
+          <g key={i} stroke={g.color} strokeOpacity={g.opacity} strokeWidth={sw} strokeDasharray={g.dashed ? `${sw * 4} ${sw * 3}` : undefined}>
+            <path d={path(lines.xs, lines.ys) + slanted + extraPath(g, area)} />
+            {g.kind === 'type' && (
+              // Each type line's name, small, at its left end.
+              <g stroke="none" fill={g.color} fillOpacity={Math.min(1, g.opacity * 1.6)} fontSize={unit * 10} fontFamily="Inter, system-ui, sans-serif">
+                {(
+                  [
+                    // Ascender and descender sit at the right end, so close lines' names don't overlap.
+                    ['Ascender', -g.ascender, true],
+                    ['Cap height', -g.capHeight, false],
+                    ['x-height', -g.xHeight, false],
+                    ['Baseline', 0, false],
+                    ['Descender', g.descender, true],
+                  ] as const
+                ).map(([name, dy, right]) => (
+                  <text key={name} x={right ? ax + aw - unit * 4 : ax + unit * 4} y={ay + g.baseline + dy - unit * 3} textAnchor={right ? 'end' : undefined}>
+                    {name}
+                  </text>
+                ))}
+              </g>
+            )}
+            {/* Every Nth square-grid line, drawn stronger. */}
+            {(lines.major.xs.length > 0 || lines.major.ys.length > 0) && (
+              <path d={path(lines.major.xs, lines.major.ys)} strokeOpacity={Math.min(1, g.opacity * 2)} strokeWidth={sw * 1.5} />
+            )}
+            {gridCircles(g, area).map((r, k) => (
+              <circle key={k} cx={ax + aw / 2} cy={ay + ah / 2} r={r} />
+            ))}
+            {/* The inset's edge: the live area the grid fills. */}
+            {g.inset > 0 && <rect x={ax} y={ay} width={aw} height={ah} strokeOpacity={Math.min(1, g.opacity * 2)} />}
+          </g>
+        );
+      })}
+    </g>
+  );
 }

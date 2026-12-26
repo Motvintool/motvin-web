@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assetName, DEFAULT_LOOK, lookSvg, pixelSize } from './assets';
+import { assetName, DEFAULT_LOOK, defaultSuffix, exportRowsOf, exportRowsValue, lookSvg, pixelSize } from './assets';
 
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M4 4h16v16H4z" stroke="currentColor"/></svg>';
 
@@ -26,5 +26,28 @@ describe('export assets', () => {
     expect(out).not.toContain('currentColor');
     expect(out).toMatch(/<svg[^>]*><circle cx="12" cy="12" r="14" fill="#fff"/);
     expect(lookSvg(ICON, { ...DEFAULT_LOOK, background: '#000' })).toContain('<rect x="0" y="0" width="24" height="24" rx="5.28" fill="#000"');
+  });
+});
+
+describe('export suffix, like Figma', () => {
+  it('uses the typed suffix, or the size when it is empty', () => {
+    expect(assetName('Logo Mark', { format: 'png', size: '2x' })).toBe('logo-mark@2x.png');
+    expect(assetName('Logo Mark', { format: 'png', size: '2x', suffix: '-retina' })).toBe('logo-mark-retina.png');
+    expect(assetName('Logo Mark', { format: 'png', size: '2x', suffix: '  ' })).toBe('logo-mark@2x.png');
+    expect(defaultSuffix({ format: 'png', size: '3x' })).toBe('@3x');
+    expect(defaultSuffix({ format: 'svg', size: '1x' })).toBe('');
+  });
+});
+
+describe('export settings kept on a layer', () => {
+  it('round-trips rows, suffixes with spaces included', () => {
+    const rows = [
+      { format: 'png' as const, size: '2x', suffix: ' big one' },
+      { format: 'svg' as const, size: '1x' },
+    ];
+    const v = exportRowsValue(rows)!;
+    expect(exportRowsOf(v)).toEqual(rows);
+    expect(exportRowsValue([])).toBeNull();
+    expect(exportRowsOf('nope 2x;png')).toEqual([]);
   });
 });

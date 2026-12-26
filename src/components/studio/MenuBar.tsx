@@ -268,7 +268,7 @@ export function AppMenu({ logo, name, quick, menus }: { logo: ReactNode; name: s
   // ⌘K / Ctrl+K: open the menu with the search ready, like Framer's Quick actions.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === 'KeyK') {
         e.preventDefault();
         setOpen((v) => !v);
         setSub(null);
@@ -473,6 +473,93 @@ export const ToolIcon = {
       <path d="M5.5 18.5l13-13" />
     </Glyph>
   ),
+  arrow: () => (
+    <Glyph>
+      <path d="M5.5 18.5l13-13M10 5.5h8.5V14" />
+    </Glyph>
+  ),
+  roundrect: () => (
+    <Glyph>
+      <rect x="4.5" y="6.5" width="15" height="11" rx="4" />
+    </Glyph>
+  ),
+  arc: () => (
+    <Glyph>
+      <path d="M5.5 18.5A13 13 0 0 1 18.5 5.5" />
+    </Glyph>
+  ),
+  spiral: () => (
+    <Glyph>
+      <path d="M12 12.5c.8 0 1.2-.8.9-1.5-.4-1-1.8-1.1-2.6-.4-1.2 1-1 3 .3 3.9 1.7 1.2 4.1.6 5-1.2 1.1-2.2.1-4.9-2.1-5.9-2.7-1.2-5.9.2-6.9 3-1.1 3.2.8 6.6 4 7.5" />
+    </Glyph>
+  ),
+  grid: () => (
+    <Glyph>
+      <path d="M4.5 4.5h15v15h-15zM9.5 4.5v15M14.5 4.5v15M4.5 9.5h15M4.5 14.5h15" />
+    </Glyph>
+  ),
+  polar: () => (
+    <Glyph>
+      <circle cx="12" cy="12" r="7.5" />
+      <circle cx="12" cy="12" r="3.5" />
+      <path d="M12 4.5v15M4.5 12h15" />
+    </Glyph>
+  ),
+  pencil: () => (
+    <Glyph>
+      <path d="M5 19l1-4L16 5l3 3L9 18zM14 7l3 3" />
+    </Glyph>
+  ),
+  brush: () => (
+    <Glyph>
+      <path d="M19 5l-7.5 8M11.5 13c-2 0-3.5 1.4-3.5 3.3 0 1.3-1 2.2-2.5 2.2 2.6 1.5 7.8 1 7.8-3 0-1-.8-2.5-1.8-2.5z" />
+    </Glyph>
+  ),
+  blob: () => (
+    <Glyph>
+      <path d="M6 15c-1.5-3 .5-6.5 4-6.5 2.5 0 3 1.5 5 1.5 3 0 4.5 2.5 3.5 5S14 19 11.5 18 7.4 17.8 6 15z" fill="currentColor" fillOpacity="0.25" />
+    </Glyph>
+  ),
+  curve: () => (
+    <Glyph>
+      <path d="M4.5 17c3-8 6-8 7.5-5s4.5 3 7.5-5" />
+      <circle cx="4.5" cy="17" r="1.3" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.3" fill="currentColor" />
+      <circle cx="19.5" cy="7" r="1.3" fill="currentColor" />
+    </Glyph>
+  ),
+  knife: () => (
+    <Glyph>
+      <path d="M4.5 19.5 17 7c1.2-1.2 3-.4 2.6 1.3-.6 2.6-3.3 5.2-6.6 6.2L9 15.8" />
+    </Glyph>
+  ),
+  plus: () => (
+    <Glyph>
+      <path d="M12 5v14M5 12h14" />
+    </Glyph>
+  ),
+  // The Artboard tool: the same # as an artboard in the layers, like Figma's Frame tool.
+  artboard: () => (
+    <Glyph>
+      <path d="M8 4v16M16 4v16M4 8h16M4 16h16" />
+    </Glyph>
+  ),
+  frame: () => (
+    <Glyph>
+      <path d="M5 9V6.5A1.5 1.5 0 0 1 6.5 5H9M15 5h2.5A1.5 1.5 0 0 1 19 6.5V9M19 15v2.5a1.5 1.5 0 0 1-1.5 1.5H15M9 19H6.5A1.5 1.5 0 0 1 5 17.5V15" />
+    </Glyph>
+  ),
+  shapes: () => (
+    <Glyph>
+      <path d="M12 5 19.5 18h-15z" />
+    </Glyph>
+  ),
+  symmetry: () => (
+    <Glyph>
+      <path d="M12 3.5v17" strokeDasharray="2 2" />
+      <path d="M9.5 7L4.5 12l5 5zM14.5 7l5 5-5 5z" />
+    </Glyph>
+  ),
   select: () => (
     <Glyph>
       {/* Soft cursor drawn on a 14 grid, fitted into the 24 grid with the same margin as the other icons. */}
@@ -573,6 +660,13 @@ export const ToolIcon = {
   download: () => (
     <Glyph>
       <path d="M12 4v10.5M7.5 10.5l3.8 3.8c.4.4 1 .4 1.4 0l3.8-3.8M5 19.5h14" />
+    </Glyph>
+  ),
+  // Scale tool: a small square growing into a big one from its corner.
+  scale: () => (
+    <Glyph>
+      <rect x="4.5" y="11.5" width="8" height="8" rx="1" />
+      <path d="M12.5 4.5h7v7M19.5 4.5l-7 7M12.5 7.5v4h4" />
     </Glyph>
   ),
   hand: () => (

@@ -1,3 +1,5 @@
+import type { ColourStyle, EffectStyle, TextStyle } from './styles';
+import type { Variables } from './variables';
 /**
  * Motvin Studio files, kept in this browser (IndexedDB) for now; cloud storage
  * comes later behind the same functions. Every file and project belongs to the
@@ -7,6 +9,8 @@
  * Lists come a page at a time (offset/limit) and single files by id, like the
  * site's other data files. Components never open the database themselves.
  */
+
+import type { Reference } from './reference';
 
 /** What a file is: an icon (small, on the pixel grid) or a logo (a free canvas, any size). */
 export type StudioTool = 'icon' | 'logo';
@@ -27,10 +31,30 @@ export type StudioFile = {
   trashedAt: number | null;
   /** A logo's saved colours (its brand palette), like Illustrator's document swatches. */
   swatches?: string[];
+  /** Named colour and text styles, like Figma's (shapes that use one are linked to it). */
+  colourStyles?: ColourStyle[];
+  textStyles?: TextStyle[];
+  /** Named effect styles, like Figma's (shadows, blurs, glows and grain saved by name). */
+  effectStyles?: EffectStyle[];
+  /** Colour variables, like Figma's: collections, modes, groups and aliases. */
+  variables?: Variables;
+  /** A placed picture to draw or trace over (logos); kept with the file, never in the SVG. */
+  reference?: Reference | null;
+  /**
+   * Figma's pages: each its own canvas. The open page's artboards are `frames` (its entry here keeps none);
+   * missing on files with one page.
+   */
+  pages?: StudioPage[];
+  /** The page open when the file was last saved. */
+  pageId?: string;
 };
 
+/** One page of a file: a name, its canvas colour and (unless it is the open one) its artboards. */
+export type StudioPage = { id: string; name: string; frames: StudioFrame[]; bg?: string };
+
 /** One icon on a file's canvas: its own name and SVG, placed at x/y (in icon pixels) like a Figma frame. */
-export type StudioFrame = { id: string; name: string; source: string; x: number; y: number };
+/** One artboard on the canvas; `free` is a loose layer outside any artboard (no frame of its own, hugs its drawing), like Figma. */
+export type StudioFrame = { id: string; name: string; source: string; x: number; y: number; free?: boolean };
 
 export type StudioProject = {
   id: string;
@@ -175,7 +199,7 @@ export async function getFilesByIds(owner: string, ids: string[]): Promise<Studi
 
 export async function createFile(
   owner: string,
-  input: { name: string; source: string; frames?: StudioFrame[]; tool?: StudioTool; projectId?: string | null },
+  input: { name: string; source: string; frames?: StudioFrame[]; tool?: StudioTool; projectId?: string | null; pages?: StudioPage[]; pageId?: string },
 ): Promise<StudioFile> {
   const now = Date.now();
   const file: StudioFile = {
@@ -185,6 +209,7 @@ export async function createFile(
     name: input.name.trim() || 'Untitled',
     source: input.source,
     ...(input.frames?.length ? { frames: input.frames } : {}),
+    ...(input.pages?.length ? { pages: input.pages, pageId: input.pageId } : {}),
     projectId: input.projectId ?? null,
     createdAt: now,
     updatedAt: now,
@@ -199,7 +224,25 @@ export async function createFile(
 export async function updateFile(
   owner: string,
   id: string,
-  patch: Partial<Pick<StudioFile, 'name' | 'source' | 'frames' | 'projectId' | 'trashedAt' | 'tool' | 'swatches'>>,
+  patch: Partial<
+    Pick<
+      StudioFile,
+      | 'name'
+      | 'source'
+      | 'frames'
+      | 'projectId'
+      | 'trashedAt'
+      | 'tool'
+      | 'swatches'
+      | 'colourStyles'
+      | 'textStyles'
+      | 'effectStyles'
+      | 'variables'
+      | 'reference'
+      | 'pages'
+      | 'pageId'
+    >
+  >,
   { touch = true }: { touch?: boolean } = {},
 ): Promise<StudioFile | null> {
   const file = await getFile(owner, id);
@@ -214,7 +257,15 @@ export async function updateFile(
 export async function duplicateFile(owner: string, id: string): Promise<StudioFile | null> {
   const file = await getFile(owner, id);
   if (!file) return null;
-  return createFile(owner, { name: `${file.name} copy`, source: file.source, frames: file.frames, tool: file.tool, projectId: file.projectId });
+  return createFile(owner, {
+    name: `${file.name} copy`,
+    source: file.source,
+    frames: file.frames,
+    tool: file.tool,
+    projectId: file.projectId,
+    pages: file.pages,
+    pageId: file.pageId,
+  });
 }
 
 export const trashFile = (owner: string, id: string) => updateFile(owner, id, { trashedAt: Date.now() }, { touch: false });

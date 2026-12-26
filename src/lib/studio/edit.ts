@@ -1,7 +1,28 @@
+import { isFillLayers } from './fills';
+import { textBox } from './text';
+import { instanceOf, moveInstances, rotateInstances, scaleInstances } from './symbols';
+import { multiply, parseTransform, type Matrix } from './transform';
+import { arcD, gridD, polarD, roundRadius, spiralD } from './draw';
 import { POLYGON_DEFAULT, spikyMarkup, STAR_DEFAULT } from './logo';
 import { fmt, parsePath, serializePath, splitPathAt, splitSubpaths, type Point } from './pathData';
-import { normalizePath, pieceLength, piecesOf, type Piece } from './vector';
-import { GEOMETRY_ATTRS, deleteHandle, mapShape, moveHandle, rotateShape, scaleShape, shapeBounds, shapeHandles, shapeToPathData } from './shapes';
+import { normalizePath, pieceLength, piecesOf, writePath, type Piece } from './vector';
+import {
+  GEOMETRY_ATTRS,
+  deleteHandle,
+  mapShape,
+  moveHandle,
+  rotateShape,
+  scaleShape,
+  shapeBounds,
+  shapeHandles,
+  shapeToPathData,
+  turnsAsBox,
+  smoothingOf,
+  SMOOTH_ATTR,
+  cornersOf,
+  CORNERS_ATTR,
+  imageAngle,
+} from './shapes';
 import {
   appendToRootEdit,
   applyEdits,
@@ -13,7 +34,9 @@ import {
   isLocked,
   LOCK_ATTR,
   NAME_ATTR,
+  inherited,
   parseSvg,
+  pruneDefs,
   removeAttrEdit,
   removeNodeEdit,
   setAttrEdit,
@@ -47,12 +70,15 @@ export function moveHandleIn(source: string, nodeId: number, key: string, at: Po
 export function translateNodes(source: string, ids: number[], dx: number, dy: number): string {
   if (!dx && !dy) return source;
   const doc = parseSvg(source);
-  const edits = shapesById(doc, ids).flatMap((n) =>
-    attrEdits(
-      n,
-      mapShape(n, (p) => [p[0] + dx, p[1] + dy]),
-    ),
-  );
+  // Symbol copies move as wholes (their shapes are redrawn from the master).
+  const { rest, edits } = moveInstances(doc, ids, dx, dy);
+  for (const n of shapesById(doc, rest))
+    edits.push(
+      ...attrEdits(
+        n,
+        mapShape(n, (p) => [p[0] + dx, p[1] + dy]),
+      ),
+    );
   return applyEdits(source, edits);
 }
 
@@ -70,7 +96,7 @@ export function flipNodes(source: string, ids: number[], axis: 'h' | 'v'): strin
   );
 }
 
-/** Removes elements. A group left with nothing in it goes too (and so on up), like Figma. */
+/** Removes elements. A group left with nothing in it goes too (and so on up), like Figma, and so do defs left unused. */
 export function deleteNodes(source: string, ids: number[]): string {
   const doc = parseSvg(source);
   const gone = new Set(ids.filter((id) => doc.nodes[id] && doc.nodes[id] !== doc.root));
@@ -79,7 +105,8 @@ export function deleteNodes(source: string, ids: number[]): string {
     for (const id of [...gone]) {
       const parent = doc.nodes[id].parent === null ? null : doc.nodes[doc.nodes[id].parent!];
       if (!parent || parent === doc.root || parent.tag !== 'g' || gone.has(parent.id)) continue;
-      if (parent.children.every((c) => gone.has(c))) {
+      // Made copies (live effects, symbol copies) go with the last real shape of their group.
+      if (parent.children.every((c) => gone.has(c) || attr(doc.nodes[c], 'data-mvs-made') !== undefined)) {
         gone.add(parent.id);
         grew = true;
       }
@@ -90,10 +117,16 @@ export function deleteNodes(source: string, ids: number[]): string {
     return false;
   };
   const nodes = [...gone].map((id) => doc.nodes[id]).filter((n) => !inGone(n));
-  return applyEdits(
-    source,
-    nodes.map((n) => removeNodeEdit(source, n)),
-  );
+  // Neighbours on one line can each claim the newline between them: join ranges that touch, so none cuts twice.
+  const ranges = nodes.map((n) => removeNodeEdit(source, n)).sort((a, b) => a.start - b.start);
+  const merged: TextEdit[] = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r.start < last.end) last.end = Math.max(last.end, r.end);
+    else merged.push({ ...r });
+  }
+  // Gradients and patterns only the deleted shapes used go too (a deleted mesh leaves nothing behind).
+  return pruneDefs(applyEdits(source, merged));
 }
 
 /** Removes one point; an element left with too few points goes too. */
@@ -203,7 +236,16 @@ export function drillPick(doc: SvgDoc, selectionIds: number[], id: number): numb
   const cur = selectedLayer(doc, selectionIds);
   const at = cur ? levels.indexOf(cur) : -1;
   if (at === levels.length - 1) return null;
-  if (at >= 0) return shapesWithin(doc, levels[at + 1]);
+  if (at >= 0) {
+    // A level holding the very same shapes (a component around one group, a group in a group) is no step in:
+    // go on to the first level that picks fewer, so the double-click always lands deeper.
+    const now = new Set(shapesWithin(doc, cur!));
+    for (let i = at + 1; i < levels.length; i++) {
+      const pick = shapesWithin(doc, levels[i]);
+      if (!sameSet(pick, now)) return pick;
+    }
+    return null;
+  }
   return clickPick(doc, selectionIds, id);
 }
 
@@ -284,19 +326,41 @@ export function deletePoints(source: string, points: PointRef[]): string {
   return out;
 }
 
+/** The layers a selection stands for, in document order: each group picked whole counts as one (its outermost). */
+export function pickedLayers(doc: SvgDoc, ids: number[]): SvgNode[] {
+  const picked = new Set(ids);
+  const units = new Map<number, SvgNode>();
+  for (const n of shapesById(doc, ids)) {
+    const unit = groupsAbove(doc, n.id).find((g) => shapesWithin(doc, g).every((i) => picked.has(i))) ?? n;
+    units.set(unit.id, unit);
+  }
+  return [...units.values()].sort((a, b) => a.start - b.start);
+}
+
 export function duplicateNodes(source: string, ids: number[]): EditResult {
   const doc = parseSvg(source);
-  const nodes = shapesById(
-    doc,
-    [...ids].sort((a, b) => a - b),
-  );
+  // Like Figma: a group picked whole (a boolean group too) is copied as one group, next to itself.
+  const nodes = pickedLayers(doc, ids);
   const edits = nodes.map((n) => insertAfterEdit(source, n, source.slice(n.start, n.end)));
-  return { source: applyEdits(source, edits), select: nodes.map((n, k) => n.id + k + 1) };
+  const next = applyEdits(source, edits);
+  // Where each copy landed: after its original, shifted by the copies put in before it.
+  let shift = 0;
+  const spans = edits.map((e) => {
+    const from = e.start + shift;
+    shift += e.text.length;
+    return [from, from + e.text.length];
+  });
+  const select = parseSvg(next)
+    .shapes.filter((n) => spans.some(([a, b]) => n.start >= a && n.end <= b))
+    .map((n) => n.id);
+  return { source: next, select };
 }
 
 /** Markup for a path that keeps an element's non-geometry attributes. */
 export function pathMarkup(node: SvgNode, d: string): string {
-  const rest = cleanAttrs(node).filter(([k]) => k !== 'd' && !GEOMETRY_ATTRS.includes(k));
+  // A turned picture's path already has its angle in its points (see shapeToPathData): its own turn goes.
+  const turned = turnsAsBox(node) && imageAngle(node) !== 0;
+  const rest = cleanAttrs(node).filter(([k]) => k !== 'd' && !GEOMETRY_ATTRS.includes(k) && !(turned && k === 'transform'));
   // The layer keeps its name when it turns into a path.
   const name = attr(node, NAME_ATTR);
   const attrs = [['d', d], ...rest, ...(name ? [[NAME_ATTR, name]] : [])].map(([k, v]) => `${k}="${escapeAttr(v)}"`).join(' ');
@@ -411,16 +475,52 @@ export function joinNodes(source: string, ids: number[]): EditResult {
   return { source: applyEdits(source, edits), select: [first.id] };
 }
 
+/** Editor notes that only mean something on the shape they were made for (its corners, arc, box), dropped as a path. */
+const SHAPE_ONLY_NOTES = new Set([
+  'data-mvs-arc',
+  'data-mvs-box',
+  'data-mvs-corners',
+  'data-mvs-made',
+  'data-mvs-radius',
+  'data-mvs-rot',
+  'data-mvs-smooth',
+  'data-mvs-star',
+  'data-mvs-poly',
+]);
+
+/**
+ * A shape's outline as an editable path. Circles and ellipses (and their arcs and rings) become curve points with
+ * handles, like Figma's: a whole ellipse is 4 points (left, bottom, right, top), each with its two handles.
+ */
+function editableD(n: SvgNode): string {
+  const d = shapeToPathData(n) ?? '';
+  return (n.tag === 'circle' || n.tag === 'ellipse') && /A/i.test(d) ? writePath(normalizePath(d)) : d;
+}
+
 export function convertToPath(source: string, ids: number[]): string {
   const doc = parseSvg(source);
   const edits = shapesById(doc, ids)
-    .filter((n) => n.tag !== 'path')
-    .map((n) => ({ start: n.start, end: n.end, text: pathMarkup(n, shapeToPathData(n) ?? '') }));
+    .filter((n) => n.tag !== 'path' && n.tag !== 'image')
+    .map((n) => {
+      // Its editor notes (effects, style and variable links, export settings) stay on the path, like Figma keeps a
+      // layer's effects when it's flattened; only notes about the old shape's own geometry go.
+      const notes = n.attrs
+        .filter((a) => a.name.startsWith('data-mvs-') && a.name !== NAME_ATTR && !SHAPE_ONLY_NOTES.has(a.name))
+        .map((a) => ` ${a.name}="${escapeAttr(a.value)}"`)
+        .join('');
+      return { start: n.start, end: n.end, text: pathMarkup(n, editableD(n)).replace(/ \/>$/, `${notes} />`) };
+    });
   return applyEdits(source, edits);
 }
 
 /** Pen tool: starts a new path at a point. Returns the new path's id. */
 /** A drawn line or shape always starts as a stroke, never a filled shape: whatever the icon doesn't already give it. */
+/** A line in a logo: a thin stroke of the current colour, round ends. */
+function lineLook(doc: SvgDoc): string {
+  const [, , vw] = viewBoxOf(doc);
+  return ` fill="none" stroke="currentColor" stroke-width="${fmt(Math.max(1, vw / 128))}" stroke-linecap="round" stroke-linejoin="round"`;
+}
+
 function strokeLook(doc: SvgDoc): string {
   const look: string[] = [];
   if (doc.root) {
@@ -435,18 +535,32 @@ function strokeLook(doc: SvgDoc): string {
   return look.length ? ` ${look.join(' ')}` : '';
 }
 
-export type DrawKind = 'rect' | 'ellipse' | 'line' | 'polygon' | 'star';
+export type DrawKind = 'rect' | 'ellipse' | 'line' | 'polygon' | 'star' | 'roundrect' | 'arc' | 'spiral' | 'grid' | 'polar';
+/** Drawn as lines only (never filled), like Illustrator's line-type tools. */
+export const LINE_KINDS: readonly DrawKind[] = ['line', 'arc', 'spiral', 'grid', 'polar'];
 
 /** Rectangle, ellipse (a circle when square) or line tool: a new shape from corner `a` to corner `b`. */
-export function addShape(source: string, kind: DrawKind, a: Point, b: Point): EditResult {
+/**
+ * A new shape, drawn from corner `a` to corner `b`. Icons draw outlines (their style); logos (`filled`) draw solid
+ * shapes, like Illustrator and Figma, except a line, which is only a stroke.
+ */
+export function addShape(source: string, kind: DrawKind, a: Point, b: Point, filled = false): EditResult {
   const doc = parseSvg(source);
-  const extra = strokeLook(doc);
+  const lineKind = LINE_KINDS.includes(kind);
+  const extra = filled && !lineKind ? ' fill="currentColor" stroke="none"' : filled ? lineLook(doc) : strokeLook(doc);
   const [x1, x2] = [Math.min(a[0], b[0]), Math.max(a[0], b[0])];
   const [y1, y2] = [Math.min(a[1], b[1]), Math.max(a[1], b[1])];
   const w = x2 - x1;
   const h = y2 - y1;
   let markup: string;
   if (kind === 'polygon' || kind === 'star') markup = spikyMarkup(kind === 'star' ? STAR_DEFAULT : POLYGON_DEFAULT, x1, y1, w, h, extra);
+  else if (kind === 'roundrect') {
+    const r = fmt(roundRadius(w, h));
+    markup = `<rect x="${fmt(x1)}" y="${fmt(y1)}" width="${fmt(w)}" height="${fmt(h)}" rx="${r}"${extra} />`;
+  } else if (kind === 'arc') markup = `<path d="${arcD(a, b)}"${extra} />`;
+  else if (kind === 'spiral') markup = `<path d="${spiralD({ x: x1, y: y1, w, h })}"${extra} />`;
+  else if (kind === 'grid') markup = `<path d="${gridD({ x: x1, y: y1, w, h })}"${extra} />`;
+  else if (kind === 'polar') markup = `<path d="${polarD({ x: x1, y: y1, w, h })}"${extra} />`;
   else if (kind === 'line') markup = `<line x1="${fmt(a[0])}" y1="${fmt(a[1])}" x2="${fmt(b[0])}" y2="${fmt(b[1])}"${extra} />`;
   else if (kind === 'rect') markup = `<rect x="${fmt(x1)}" y="${fmt(y1)}" width="${fmt(w)}" height="${fmt(h)}"${extra} />`;
   else if (Math.abs(w - h) < 1e-6) markup = `<circle cx="${fmt(x1 + w / 2)}" cy="${fmt(y1 + h / 2)}" r="${fmt(w / 2)}"${extra} />`;
@@ -519,8 +633,20 @@ export type ColorUse = { attr: 'stroke' | 'fill'; value: string; count: number }
 export function listColors(doc: SvgDoc): ColorUse[] {
   const map = new Map<string, ColorUse>();
   const scope = doc.root ? [doc.root, ...descendants(doc, doc.root)] : [];
+  // A group's (or the <svg>'s) colour counts only if some shape paints with it: a shape setting its own (even "none")
+  // hides it. So an icon-wide stroke no shape draws isn't listed.
+  const used = { stroke: new Set<number>(), fill: new Set<number>() };
+  for (const shape of doc.shapes)
+    for (const name of ['stroke', 'fill'] as const) {
+      let n: SvgNode | undefined = shape;
+      while (n && attr(n, name) === undefined) n = n.parent === null ? undefined : doc.nodes[n.parent];
+      if (n) used[name].add(n.id);
+    }
+  // A shape's several fills (a fill-layer pattern) are its fill colours too.
+  for (const n of doc.nodes) if (n.tag === 'pattern' && isFillLayers(attr(n, 'id'))) for (const c of n.children) used.fill.add(c);
   for (const node of scope) {
     for (const name of ['stroke', 'fill'] as const) {
+      if (!doc.shapes.includes(node) && !used[name].has(node.id)) continue;
       const value = attr(node, name);
       // Gradients (logos) aren't one colour: they're changed in the Fill section instead.
       if (!value || value === 'none' || value.trim().startsWith('url(')) continue;
@@ -606,6 +732,78 @@ export function setSize(source: string, w: number, h: number): string {
  * `left`/`top` are how many grid units the frame's left/top edge moved out (the drawing shifts by that inside it);
  * `w`/`h` are the new grid size. The pixel size follows at the same pixels per unit.
  */
+/**
+ * A new pixel size for the artboard, like picking a Figma frame preset or swapping its orientation: the frame changes
+ * around the drawing, which keeps its size and place (top-left stays put).
+ */
+export function resizeArtboardPx(source: string, wPx: number, hPx: number): string {
+  const doc = parseSvg(source);
+  if (!doc.root || !(wPx > 0) || !(hPx > 0)) return source;
+  const [, , vw, vh] = viewBoxOf(doc);
+  const pxW = parseFloat(attr(doc.root, 'width') ?? '') || vw;
+  const pxH = parseFloat(attr(doc.root, 'height') ?? '') || vh;
+  // New origin 0 0 with the drawing keeping its place from the top-left.
+  return resizeArtboard(source, 0, 0, (wPx * vw) / pxW, (hPx * vh) / pxH);
+}
+
+/**
+ * Resize to fit, like Figma's (⌥⇧⌘R): the artboard shrinks or grows to the drawing's bounds (whole grid units), the
+ * drawing staying where it is on the canvas. Returns how far the artboard's top-left moved, in pixels, so the caller
+ * moves the artboard by that; null when there's nothing to fit.
+ */
+export function fitArtboard(source: string): { source: string; dx: number; dy: number } | null {
+  const doc = parseSvg(source);
+  if (!doc.root) return null;
+  const box = drawingBox(doc);
+  if (!box) return null;
+  const [vx, vy, vw, vh] = viewBoxOf(doc);
+  const pxW = parseFloat(attr(doc.root, 'width') ?? '') || vw;
+  const pxH = parseFloat(attr(doc.root, 'height') ?? '') || vh;
+  const [x1, y1, x2, y2] = [Math.floor(box[0]), Math.floor(box[1]), Math.ceil(box[2]), Math.ceil(box[3])];
+  if (x2 - x1 <= 0 || y2 - y1 <= 0) return null;
+  const next = resizeArtboard(source, vx - x1, vy - y1, x2 - x1, y2 - y1);
+  return { source: next, dx: ((x1 - vx) * pxW) / vw, dy: ((y1 - vy) * pxH) / vh };
+}
+
+/**
+ * A free layer (outside any artboard, like Figma's) hugs its drawing: only its viewBox moves, never the shapes, so
+ * points and picks stay valid mid-edit. Returns how far its top-left moved, in pixels; null when nothing changes.
+ */
+export function hugFree(source: string): { source: string; dx: number; dy: number } | null {
+  const doc = parseSvg(source);
+  if (!doc.root) return null;
+  const box = drawingBox(doc);
+  if (!box) return null;
+  const [vx, vy, vw, vh] = viewBoxOf(doc);
+  const k = (parseFloat(attr(doc.root, 'width') ?? '') || vw) / vw;
+  const w = Math.max(box[2] - box[0], 1e-3);
+  const h = Math.max(box[3] - box[1], 1e-3);
+  const round = (v: number) => Math.round(v * 1000) / 1000;
+  const [nx, ny, nw, nh] = [box[0], box[1], w, h].map(round);
+  if (nx === round(vx) && ny === round(vy) && nw === round(vw) && nh === round(vh)) return null;
+  const next = applyEdits(source, [
+    setAttrEdit(doc.root, 'viewBox', `${fmt(nx, 3)} ${fmt(ny, 3)} ${fmt(nw, 3)} ${fmt(nh, 3)}`),
+    setAttrEdit(doc.root, 'width', fmt(nw * k, 3)),
+    setAttrEdit(doc.root, 'height', fmt(nh * k, 3)),
+  ]);
+  return { source: next, dx: (nx - vx) * k, dy: (ny - vy) * k };
+}
+
+/** The drawing's box: each shape's, grown by half its stroke so a thick outline isn't cut off at the edge. */
+function drawingBox(doc: SvgDoc): [number, number, number, number] | null {
+  let box: [number, number, number, number] | null = null;
+  for (const n of doc.shapes) {
+    const b = selectionBounds(doc, [n.id]);
+    if (!b) continue;
+    const stroke = inherited(doc, n, 'stroke');
+    const sw = stroke && stroke !== 'none' ? parseFloat(inherited(doc, n, 'stroke-width') ?? '1') || 0 : 0;
+    const p = sw / 2;
+    const grown: [number, number, number, number] = [b[0] - p, b[1] - p, b[2] + p, b[3] + p];
+    box = box ? [Math.min(box[0], grown[0]), Math.min(box[1], grown[1]), Math.max(box[2], grown[2]), Math.max(box[3], grown[3])] : grown;
+  }
+  return box;
+}
+
 export function resizeArtboard(source: string, left: number, top: number, w: number, h: number): string {
   const doc = parseSvg(source);
   if (!doc.root || !(w > 0) || !(h > 0)) return source;
@@ -619,14 +817,23 @@ export function resizeArtboard(source: string, left: number, top: number, w: num
   ];
   const dx = left - vx;
   const dy = top - vy;
-  if (dx || dy)
-    for (const n of doc.shapes)
+  if (dx || dy) {
+    // Instances move by their transform (their shapes are drawn from the main component).
+    const moved = moveInstances(
+      doc,
+      doc.shapes.map((n) => n.id),
+      dx,
+      dy,
+    );
+    edits.push(...moved.edits);
+    for (const n of shapesById(doc, moved.rest))
       edits.push(
         ...attrEdits(
           n,
           mapShape(n, (p) => [p[0] + dx, p[1] + dy]),
         ),
       );
+  }
   return applyEdits(source, edits);
 }
 
@@ -635,12 +842,47 @@ export function resizeArtboard(source: string, left: number, top: number, w: num
 export type Box = [number, number, number, number]; // x1, y1, x2, y2
 
 /** One box around every selected element. */
+/**
+ * A shape's box where it shows on the artboard: through the transforms of the groups it sits in (an instance's
+ * offset and scale, an imported group's transform).
+ */
+function placedBox(doc: SvgDoc, n: SvgNode, box: Box | null): Box | null {
+  if (!box) return null;
+  let m: Matrix | null = null;
+  for (let p = n.parent; p !== null && p !== undefined && doc.nodes[p].parent !== null; p = doc.nodes[p].parent) {
+    const t = attr(doc.nodes[p], 'transform');
+    if (t) m = m ? multiply(parseTransform(t), m) : parseTransform(t);
+  }
+  if (!m) return box;
+  const pts = [
+    [box[0], box[1]],
+    [box[2], box[1]],
+    [box[0], box[3]],
+    [box[2], box[3]],
+  ].map(([x, y]) => [m![0] * x + m![2] * y + m![4], m![1] * x + m![3] * y + m![5]]);
+  return [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+}
+
 export function selectionBounds(doc: SvgDoc, ids: number[]): Box | null {
-  const boxes = shapesById(doc, ids)
-    .map(shapeBounds)
+  const boxes = drawnShapes(doc, shapesById(doc, ids))
+    .map((n) => placedBox(doc, n, textBox(n) ?? shapeBounds(n)))
     .filter((b): b is Box => Boolean(b));
   if (!boxes.length) return null;
   return [Math.min(...boxes.map((b) => b[0])), Math.min(...boxes.map((b) => b[1])), Math.max(...boxes.map((b) => b[2])), Math.max(...boxes.map((b) => b[3]))];
+}
+
+/**
+ * A live boolean group (see boolLive) picked whole is as big as its result, like Figma: the shapes it's made from
+ * are hidden and don't count, unless one of them is picked on its own.
+ */
+function drawnShapes(doc: SvgDoc, nodes: SvgNode[]): SvgNode[] {
+  const results = new Set(nodes.filter((n) => attr(n, 'data-mvs-made') === 'bool').map((n) => n.parent));
+  if (!results.size) return nodes;
+  const inPickedBool = (n: SvgNode) => {
+    for (let p = n.parent; p !== null; p = doc.nodes[p].parent) if (results.has(p)) return attr(n, 'data-mvs-made') !== 'bool';
+    return false;
+  };
+  return nodes.filter((n) => !inPickedBool(n));
 }
 
 /** Sets (or, with null, removes) attributes on several elements at once — the root included. */
@@ -664,14 +906,22 @@ export function setAttrsOn(source: string, ids: number[], updates: Record<string
 
 export type Align = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom';
 
-/** Lines elements up with the icon's frame (one element) or with each other (several). */
+/**
+ * Lines layers up with the icon's frame (one layer) or with each other (several), like Figma: a group counts as one
+ * layer and moves whole, so its shapes keep their places inside it.
+ */
 export function alignNodes(source: string, ids: number[], how: Align, frame: Box): string {
   const doc = parseSvg(source);
-  const nodes = shapesById(doc, ids);
-  const target = nodes.length > 1 ? (selectionBounds(doc, ids) ?? frame) : frame;
-  const edits = nodes.flatMap((n) => {
-    const b = shapeBounds(n);
-    if (!b) return [];
+  const items = layerItems(doc, ids);
+  const target =
+    items.length > 1
+      ? (selectionBounds(
+          doc,
+          items.flatMap((it) => it.all),
+        ) ?? frame)
+      : frame;
+  let out = source;
+  for (const { all, box: b } of items) {
     let dx = 0;
     let dy = 0;
     if (how === 'left') dx = target[0] - b[0];
@@ -680,13 +930,30 @@ export function alignNodes(source: string, ids: number[], how: Align, frame: Box
     if (how === 'top') dy = target[1] - b[1];
     if (how === 'bottom') dy = target[3] - b[3];
     if (how === 'vcenter') dy = (target[1] + target[3]) / 2 - (b[1] + b[3]) / 2;
-    if (!dx && !dy) return [];
-    return attrEdits(
-      n,
-      mapShape(n, (p) => [p[0] + dx, p[1] + dy]),
-    );
-  });
-  return applyEdits(source, edits);
+    // Only attributes change, so every id stays put for the next one.
+    if (dx || dy) out = translateNodes(out, all, dx, dy);
+  }
+  return out;
+}
+
+/** The picked layers, outermost only (a group's own shapes go with it), each with its shapes and box. */
+function layerItems(doc: SvgDoc, ids: number[]): { all: number[]; box: Box }[] {
+  // Picking a group picks its shapes: a group whose every shape is picked counts as that group (outermost first).
+  const picked = new Set(ids);
+  const lifted = new Set(ids);
+  for (const id of ids) {
+    for (let p = doc.nodes[id]?.parent ?? null; p !== null && doc.nodes[p].tag === 'g'; p = doc.nodes[p].parent) {
+      const inside = shapesWithin(doc, doc.nodes[p]);
+      if (!inside.length || !inside.every((s) => picked.has(s))) break;
+      lifted.add(p);
+    }
+  }
+  return outermost(doc, [...lifted])
+    .map((n) => {
+      const all = n.tag === 'g' ? [n.id, ...shapesWithin(doc, n)] : [n.id];
+      return { all, box: selectionBounds(doc, all) };
+    })
+    .filter((it): it is { all: number[]; box: Box } => !!it.box);
 }
 
 /** Moves and resizes the selection so its box becomes x, y, w, h. */
@@ -701,34 +968,159 @@ export function setSelectionBox(source: string, ids: number[], next: { x: number
   let out = source;
   if (sx !== 1 || sy !== 1) {
     const scaled = parseSvg(out);
-    out = applyEdits(
-      out,
-      shapesById(scaled, ids).flatMap((n) => attrEdits(n, scaleShape(n, sx, sy, [box[0], box[1]]))),
-    );
+    // Instances scale as wholes (their transform), so they keep following their main component, like Figma.
+    const { rest, edits } = scaleInstances(scaled, ids, sx, sy, [box[0], box[1]]);
+    out = applyEdits(out, [...edits, ...shapesById(scaled, rest).flatMap((n) => attrEdits(n, scaleShape(n, sx, sy, [box[0], box[1]])))]);
   }
   return translateNodes(out, ids, next.x - box[0], next.y - box[1]);
 }
 
 /** Turns the selection about its centre. Rects and ellipses become paths for angles off the quarter turns. */
-export function rotateNodes(source: string, ids: number[], degrees: number): string {
+/** A shape's turn in degrees, kept on it so Rotate shows its real angle (like Figma's rotation). */
+export const ROT_ATTR = 'data-mvs-rot';
+/** A turned rectangle or ellipse (drawn as a path while turned): its own kind and size, "rect w h r" or "ellipse w h". */
+export const BOX_ATTR = 'data-mvs-box';
+
+/** The turn of a shape (0 when none). */
+export function rotOf(n: SvgNode | undefined): number {
+  const v = n ? parseFloat(attr(n, ROT_ATTR) ?? '') : NaN;
+  return Number.isFinite(v) ? v : 0;
+}
+
+/** -180 < a <= 180. */
+const normDeg = (a: number) => {
+  const r = ((((a + 180) % 360) + 360) % 360) - 180;
+  return Math.abs(r + 180) < 1e-9 ? 180 : r;
+};
+
+const turnPoint = (p: Point, deg: number, c: Point): Point => {
+  const r = (deg * Math.PI) / 180;
+  const [co, si] = [Math.cos(r), Math.sin(r)];
+  return [c[0] + (p[0] - c[0]) * co - (p[1] - c[1]) * si, c[1] + (p[0] - c[0]) * si + (p[1] - c[1]) * co];
+};
+
+/**
+ * A turned shape's own box, like Figma's: its centre, its unturned width and height and its angle. Null for a shape
+ * that isn't turned.
+ */
+export function localBox(doc: SvgDoc, id: number): { center: Point; w: number; h: number; deg: number } | null {
+  const n = doc.nodes[id];
+  const deg = rotOf(n);
+  if (!n || !SHAPE_TAGS.has(n.tag) || Math.abs(deg) < 1e-9) return null;
+  const b0 = selectionBounds(doc, [id]);
+  if (!b0) return null;
+  const c0: Point = [(b0[0] + b0[2]) / 2, (b0[1] + b0[3]) / 2];
+  const back = parseSvg(applyEdits(doc.source, attrEdits(n, rotateShape(n, -deg, c0))));
+  const b = selectionBounds(back, [id]);
+  if (!b) return null;
+  return { center: turnPoint([(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], deg, c0), w: b[2] - b[0], h: b[3] - b[1], deg };
+}
+
+/**
+ * Turns shapes by `degrees` about `center` (default: the selection's centre). A rectangle or ellipse turned off the
+ * right angles is drawn as a path but stays one, like Figma: its kind, size and angle are kept on it, and back at 0°
+ * it is a plain rectangle or ellipse again.
+ */
+export function rotateNodes(source: string, ids: number[], degrees: number, center?: Point): string {
   if (!degrees) return source;
   let out = source;
-  if (degrees % 90 !== 0) {
+  // A rectangle or ellipse about to go off the right angles: remember what it is.
+  const boxes = new Map<number, string>();
+  {
     const doc = parseSvg(out);
-    const awkward = shapesById(doc, ids)
-      .filter((n) => n.tag === 'rect' || n.tag === 'ellipse')
-      .map((n) => n.id);
+    for (const n of shapesById(doc, ids)) {
+      if (instanceOf(doc, n.id) || turnsAsBox(n) || Math.abs(normDeg(rotOf(n) + degrees)) % 90 < 1e-9) continue;
+      if (n.tag === 'rect') {
+        const r = parseFloat(attr(n, 'rx') ?? attr(n, 'ry') ?? '0') || 0;
+        // (Its corner smoothing comes along, so it's a smoothed rectangle again back at 0°.)
+        const sm = smoothingOf(n);
+        // (And its own corner radii, as a 5th part: "a,b,c,d".)
+        const cs = cornersOf(n);
+        boxes.set(
+          n.id,
+          `rect ${fmt(num(n, 'width'), 4)} ${fmt(num(n, 'height'), 4)} ${fmt(r, 4)}${sm || cs ? ` ${fmt(sm, 3)}` : ''}${cs ? ` ${cs.map((c) => fmt(c, 3)).join(',')}` : ''}`,
+        );
+      } else if (n.tag === 'ellipse' || n.tag === 'circle') {
+        const rx = n.tag === 'circle' ? num(n, 'r') : num(n, 'rx');
+        const ry = n.tag === 'circle' ? num(n, 'r') : num(n, 'ry');
+        boxes.set(n.id, `ellipse ${fmt(rx * 2, 4)} ${fmt(ry * 2, 4)}`);
+      }
+    }
+    const awkward = [...boxes.keys()].filter((id) => doc.nodes[id].tag === 'rect' || doc.nodes[id].tag === 'ellipse');
     if (awkward.length) out = convertToPath(out, awkward);
+    for (const [id, box] of boxes) out = setAttrsOn(out, [id], { [BOX_ATTR]: box });
   }
   const doc = parseSvg(out);
   const box = selectionBounds(doc, ids);
   if (!box) return out;
-  const center: Point = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
-  return applyEdits(
-    out,
-    shapesById(doc, ids).flatMap((n) => attrEdits(n, rotateShape(n, degrees, center))),
-  );
+  const c: Point = center ?? [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
+  // Instances turn as wholes, so they keep following their main component.
+  const { rest, edits } = rotateInstances(doc, ids, degrees, c);
+  out = applyEdits(out, [...edits, ...shapesById(doc, rest).flatMap((n) => attrEdits(n, rotateShape(n, degrees, c)))]);
+  // Each shape keeps its angle; one back at 0° that was a rectangle or ellipse becomes one again.
+  const after = parseSvg(out);
+  for (const n of shapesById(after, rest)) {
+    const deg = normDeg(rotOf(n) + degrees);
+    if (Math.abs(deg) > 1e-6) {
+      out = setAttrsOn(out, [n.id], { [ROT_ATTR]: fmt(deg, 4) });
+      continue;
+    }
+    out = setAttrsOn(out, [n.id], { [ROT_ATTR]: null });
+    const kept = attr(n, BOX_ATTR);
+    if (kept && n.tag === 'path') out = unturnedShape(out, n.id, kept);
+  }
+  return out;
 }
+
+/**
+ * Width and height of a turned shape in its own frame, like Figma's W and H: its own top-left corner stays put.
+ * (A drag on its turned box does the same, through `inFrame`.)
+ */
+export function setLocalSize(source: string, id: number, w: number, h: number): string {
+  const lb = localBox(parseSvg(source), id);
+  if (!lb) return source;
+  return inFrame(source, [id], lb.deg, lb.center, (flat) => {
+    const d = parseSvg(flat);
+    const b = selectionBounds(d, [id]);
+    return b ? setSelectionBox(flat, [id], { x: b[0], y: b[1], w: Math.max(0, w), h: Math.max(0, h) }) : flat;
+  });
+}
+
+/** Runs an edit on shapes turned back flat (about `center`), then turns them again: edits in their own frame. */
+export function inFrame(source: string, ids: number[], deg: number, center: Point, edit: (flat: string) => string): string {
+  return rotateNodes(edit(rotateNodes(source, ids, -deg, center)), ids, deg, center);
+}
+
+/** A path that was a rectangle or ellipse, back at 0°: the plain shape again (if its points still make that shape). */
+function unturnedShape(source: string, id: number, kept: string): string {
+  const doc = parseSvg(source);
+  const n = doc.nodes[id];
+  const b = selectionBounds(doc, [id]);
+  if (!n || !b) return source;
+  const [kind, ...nums] = kept.split(' ');
+  const [w, h, r = 0, sm = 0] = nums.slice(0, 4).map(Number);
+  const cs = nums[4] && /^[\d.,]+$/.test(nums[4]) ? nums[4] : '';
+  const [cx, cy] = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+  const geo =
+    kind === 'rect'
+      ? `x="${fmt(cx - w / 2, 4)}" y="${fmt(cy - h / 2, 4)}" width="${fmt(w, 4)}" height="${fmt(h, 4)}"${r ? ` rx="${fmt(r, 4)}"` : ''}${(r || cs) && sm ? ` ${SMOOTH_ATTR}="${fmt(sm, 3)}"` : ''}${cs ? ` ${CORNERS_ATTR}="${cs.replace(/,/g, ' ')}"` : ''}`
+      : `cx="${fmt(cx, 4)}" cy="${fmt(cy, 4)}" rx="${fmt(w / 2, 4)}" ry="${fmt(h / 2, 4)}"`;
+  const tag = kind === 'rect' ? 'rect' : 'ellipse';
+  // Only when the points still are that shape (not reshaped point by point since).
+  const plain = parseSvg(`<svg><${tag} ${geo} /></svg>`).shapes[0];
+  const same =
+    Math.abs(b[2] - b[0] - w) < 1e-3 && Math.abs(b[3] - b[1] - h) < 1e-3 && countSegs(shapeToPathData(plain) ?? '') === countSegs(attr(n, 'd') ?? '');
+  const markup = source.slice(n.start, n.end);
+  if (!same) return setAttrsOn(source, [id], { [BOX_ATTR]: null });
+  const rest = markup
+    .replace(/^<path\b/, `<${tag}`)
+    .replace(/\sd="[^"]*"/, ` ${geo}`)
+    .replace(new RegExp(`\\s${BOX_ATTR}="[^"]*"`), '');
+  return applyEdits(source, [{ start: n.start, end: n.end, text: rest }]);
+}
+
+const num = (n: SvgNode, k: string) => parseFloat(attr(n, k) ?? '0') || 0;
+const countSegs = (d: string) => parsePath(d).length;
 
 /** The icon's exported size in pixels (its width/height, else its viewBox), for placing it on the canvas. */
 export function iconSize(source: string): { w: number; h: number } {
@@ -906,4 +1298,73 @@ export function moveNodesTo(source: string, ids: number[], targetId: number, pla
 /** Lock or unlock elements (⇧⌘L in Figma). */
 export function setLocked(source: string, ids: number[], locked: boolean): string {
   return setAttrsOn(source, ids, { [LOCK_ATTR]: locked ? 'true' : null });
+}
+
+/**
+ * Pasted copies whose name another layer already has get the next free number ("Circle 1" → "Circle 2"), so a copy
+ * placed before its original (Paste in back) doesn't take the original's name, like Figma.
+ */
+export function renameCopies(source: string, ids: number[]): string {
+  const doc = parseSvg(source);
+  const mine = new Set(ids);
+  const names = doc.nodes.filter((n) => !mine.has(n.id)).map((n) => attr(n, NAME_ATTR));
+  const taken = new Set(names.filter(Boolean));
+  const edits: TextEdit[] = [];
+  for (const id of ids) {
+    const n = doc.nodes[id];
+    const name = n && attr(n, NAME_ATTR);
+    if (!n || !name || !taken.has(name)) continue;
+    const base = /^(.*) \d+$/.exec(name)?.[1] ?? name;
+    let k = 1;
+    for (const t of taken) {
+      const m = t && new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} (\\d+)$`).exec(t);
+      if (m) k = Math.max(k, Number(m[1]) + 1);
+    }
+    const next = `${base} ${k}`;
+    taken.add(next);
+    edits.push(setAttrEdit(n, NAME_ATTR, next));
+  }
+  return edits.length ? applyEdits(source, edits) : source;
+}
+
+/**
+ * Distribute spacing, like Figma's: the picked layers (a group counts as one) keep the outer two where they are and
+ * get equal gaps between them, across ('h') or down ('v').
+ */
+export function distributeNodes(source: string, ids: number[], axis: 'h' | 'v'): string {
+  const doc = parseSvg(source);
+  const items = layerItems(doc, ids);
+  if (items.length < 3) return source;
+  const [lo, hi] = axis === 'h' ? [0, 2] : [1, 3];
+  items.sort((a, b) => a.box[lo] - b.box[lo]);
+  const first = items[0].box[lo];
+  const last = Math.max(...items.map((it) => it.box[hi]));
+  const sizes = items.reduce((sum, it) => sum + (it.box[hi] - it.box[lo]), 0);
+  const gap = (last - first - sizes) / (items.length - 1);
+  let out = source;
+  let at = first;
+  for (const it of items) {
+    const d = +(at - it.box[lo]).toFixed(4);
+    // Only attributes change, so every id stays put for the next one.
+    if (d) out = translateNodes(out, it.all, axis === 'h' ? d : 0, axis === 'v' ? d : 0);
+    at += it.box[hi] - it.box[lo] + gap;
+  }
+  return out;
+}
+
+/**
+ * Adds an image layer (Figma's placed image) on top: the picture `href` (embedded data) in the box x, y, w, h,
+ * filling it like Figma's Fill (cropped to the box when the box is resized to another shape).
+ */
+export function addImageLayer(source: string, href: string, box: [number, number, number, number], name?: string): EditResult {
+  const doc = parseSvg(source);
+  const [x, y, w, h] = box;
+  const label = name ? ` data-name="${escapeAttr(name.slice(0, 80))}"` : '';
+  const markup = `<image href="${href}" x="${fmt(x, 3)}" y="${fmt(y, 3)}" width="${fmt(w, 3)}" height="${fmt(h, 3)}" preserveAspectRatio="xMidYMid slice"${label} />`;
+  const edit = appendToRootEdit(doc, markup);
+  if (!edit) return { source };
+  const next = applyEdits(source, [edit]);
+  const after = parseSvg(next);
+  const id = after.root?.children[after.root.children.length - 1];
+  return { source: next, select: id === undefined ? [] : [id] };
 }

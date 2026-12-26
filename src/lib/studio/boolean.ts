@@ -2,19 +2,7 @@ import type { EditResult } from './edit';
 import { pathMarkup } from './edit';
 import { parsePath, serializePath } from './pathData';
 import { shapeToPathData } from './shapes';
-import {
-  applyEdits,
-  attr,
-  inherited,
-  NAME_ATTR,
-  parseSvg,
-  removeNodeEdit,
-  setAttrEdit,
-  SHAPE_TAGS,
-  viewBoxOf,
-  type SvgDoc,
-  type SvgNode,
-} from './svgDoc';
+import { applyEdits, attr, inherited, NAME_ATTR, parseSvg, removeNodeEdit, setAttrEdit, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from './svgDoc';
 
 /**
  * Boolean shapes (Union, Subtract, Intersect, Exclude) and Outline stroke, like
@@ -162,113 +150,157 @@ export function smoothPolygon(paper: PaperScope, raw: Pt[], minLong: number, tol
  * Outline stroke (⌥⌘O in Figma): turns each selected shape's stroke into a filled shape of the same look, so it
  * scales and exports like a drawn shape. Ends (round, square, butt) and corners (round, miter, bevel) are kept.
  */
-export async function outlineStroke(source: string, ids: number[]): Promise<EditResult> {
+/** How a line is stroked, for outlining it. */
+export type StrokeLook = { width: number; cap: string; join: string; limit: number };
+
+/** The read stroke settings of a shape (null when it has no visible stroke). */
+export function strokeLookOf(doc: SvgDoc, n: SvgNode): (StrokeLook & { stroke: string }) | null {
+  const stroke = inherited(doc, n, 'stroke');
+  const width = parseFloat(inherited(doc, n, 'stroke-width') ?? '1');
+  if (!stroke || stroke === 'none' || !(width > 0)) return null;
+  return {
+    stroke,
+    width,
+    cap: inherited(doc, n, 'stroke-linecap') ?? 'butt',
+    join: inherited(doc, n, 'stroke-linejoin') ?? 'miter',
+    limit: parseFloat(inherited(doc, n, 'stroke-miterlimit') ?? '4') || 4,
+  };
+}
+
+/**
+ * The area a stroke covers, as filled path data (holes even-odd), like Outline stroke. `vw` is the artboard width,
+ * for how finely curves are followed. Synchronous: needs paper.js loaded.
+ */
+export function strokeOutlineData(paper: Paper, lineD: string, look: StrokeLook, vw: number): { d: string; loops: number } | null {
+  const { width, cap, join, limit } = look;
+  const origin = new paper.Point(0, 0);
+  const r = width / 2;
+  // Fine enough that the flattening can't be seen at any export size.
+  const flat = Math.min(vw / 3000, r / 20);
+  const disc = (c: Pt) => {
+    const d = new paper.Path.Circle({ center: c, radius: r, insert: false });
+    d.flatten(flat);
+    return d;
+  };
+  const poly = (segments: Pt[]) => new paper.Path({ segments, closed: true, insert: false });
+  const shape = new paper.CompoundPath(lineD);
+  const pieces: paper.PathItem[] = [];
+  for (const child of shape.children as paper.Path[]) {
+    const line = child.clone({ insert: false }) as paper.Path;
+    line.flatten(flat);
+    const pts = line.segments.map((s) => s.point);
+    const closed = child.closed;
+    if (closed && pts.length > 1 && pts[0].getDistance(pts[pts.length - 1]) < 1e-6) pts.pop();
+    if (pts.length < 2) continue;
+    const count = closed ? pts.length : pts.length - 1;
+    // A band along each straight piece of the (flattened) line.
+    for (let i = 0; i < count; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      if (b.getDistance(a) < 1e-9) continue;
+      const nrm = b.subtract(a).normalize(r).rotate(90, origin);
+      pieces.push(poly([a.add(nrm), b.add(nrm), b.subtract(nrm), a.subtract(nrm)]));
+    }
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (!closed && (i === 0 || i === pts.length - 1)) {
+        // Line ends.
+        const other = i === 0 ? pts[1] : pts[i - 1];
+        if (cap === 'round') pieces.push(disc(p));
+        else if (cap === 'square') {
+          const out = p.subtract(other).normalize(r);
+          const nrm = out.rotate(90, origin);
+          pieces.push(poly([p.add(nrm), p.add(out).add(nrm), p.add(out).subtract(nrm), p.subtract(nrm)]));
+        }
+        continue;
+      }
+      // Corners. Bends from flattening a curve are tiny and need only the bevel wedge.
+      const prev = pts[(i - 1 + pts.length) % pts.length];
+      const next = pts[(i + 1) % pts.length];
+      const d1 = p.subtract(prev);
+      const d2 = next.subtract(p);
+      if (d1.length < 1e-9 || d2.length < 1e-9) continue;
+      const bend = Math.abs(d1.getDirectedAngle(d2));
+      const n1 = d1.normalize(r).rotate(90, origin);
+      const n2 = d2.normalize(r).rotate(90, origin);
+      if (bend > 8 && join === 'round') {
+        pieces.push(disc(p));
+        continue;
+      }
+      const half = (180 - bend) / 2;
+      const miter = 1 / Math.sin((half * Math.PI) / 180);
+      for (const s of [1, -1]) {
+        const a = p.add(n1.multiply(s));
+        const b = p.add(n2.multiply(s));
+        if (bend > 8 && join !== 'bevel' && miter <= limit && bend < 179) {
+          const m = p.add(
+            n1
+              .add(n2)
+              .normalize(r * miter)
+              .multiply(s),
+          );
+          pieces.push(poly([p, a, m, b]));
+        } else pieces.push(poly([p, a, b]));
+      }
+    }
+  }
+  shape.remove();
+  if (!pieces.length) return null;
+  let outline = pieces[0];
+  for (const piece of pieces.slice(1)) outline = outline.unite(piece, { insert: false });
+  const loops = (outline instanceof paper.CompoundPath ? (outline.children as paper.Path[]) : [outline as paper.Path]).filter((c) => c.segments.length > 2);
+  const minLong = flat * 20;
+  const tolerance = (vw / 1500) ** 2;
+  const clean = loops.map((loop) =>
+    smoothPolygon(
+      paper,
+      loop.segments.map((s) => s.point),
+      minLong,
+      tolerance,
+    ),
+  );
+  const result = new paper.CompoundPath({ children: clean, insert: false });
+  const d = tidyD(result.pathData);
+  result.remove();
+  return d ? { d, loops: clean.length } : null;
+}
+
+export async function outlineStroke(source: string, ids: number[], keepFill = false): Promise<EditResult> {
   const doc = parseSvg(source);
   const nodes = chosenShapes(doc, ids);
   if (!nodes.length) return { source };
   const paper = await paperScope();
   const [, , vw] = viewBoxOf(doc);
-  const origin = new paper.Point(0, 0);
   const edits: { start: number; end: number; text: string }[] = [];
   for (const n of nodes) {
-    const stroke = inherited(doc, n, 'stroke');
-    const width = parseFloat(inherited(doc, n, 'stroke-width') ?? '1');
-    if (!stroke || stroke === 'none' || !(width > 0)) continue;
-    const cap = inherited(doc, n, 'stroke-linecap') ?? 'butt';
-    const join = inherited(doc, n, 'stroke-linejoin') ?? 'miter';
-    const limit = parseFloat(inherited(doc, n, 'stroke-miterlimit') ?? '4') || 4;
-    const r = width / 2;
-    // Fine enough that the flattening can't be seen at any export size.
-    const flat = Math.min(vw / 3000, r / 20);
-    const disc = (c: Pt) => {
-      const d = new paper.Path.Circle({ center: c, radius: r, insert: false });
-      d.flatten(flat);
-      return d;
-    };
-    const poly = (segments: Pt[]) => new paper.Path({ segments, closed: true, insert: false });
-    const shape = new paper.CompoundPath(shapeToPathData(n) ?? '');
-    const pieces: paper.PathItem[] = [];
-    for (const child of shape.children as paper.Path[]) {
-      const line = child.clone({ insert: false }) as paper.Path;
-      line.flatten(flat);
-      const pts = line.segments.map((s) => s.point);
-      const closed = child.closed;
-      if (closed && pts.length > 1 && pts[0].getDistance(pts[pts.length - 1]) < 1e-6) pts.pop();
-      if (pts.length < 2) continue;
-      const count = closed ? pts.length : pts.length - 1;
-      // A band along each straight piece of the (flattened) line.
-      for (let i = 0; i < count; i++) {
-        const a = pts[i];
-        const b = pts[(i + 1) % pts.length];
-        if (b.getDistance(a) < 1e-9) continue;
-        const nrm = b.subtract(a).normalize(r).rotate(90, origin);
-        pieces.push(poly([a.add(nrm), b.add(nrm), b.subtract(nrm), a.subtract(nrm)]));
-      }
-      for (let i = 0; i < pts.length; i++) {
-        const p = pts[i];
-        if (!closed && (i === 0 || i === pts.length - 1)) {
-          // Line ends.
-          const other = i === 0 ? pts[1] : pts[i - 1];
-          if (cap === 'round') pieces.push(disc(p));
-          else if (cap === 'square') {
-            const out = p.subtract(other).normalize(r);
-            const nrm = out.rotate(90, origin);
-            pieces.push(poly([p.add(nrm), p.add(out).add(nrm), p.add(out).subtract(nrm), p.subtract(nrm)]));
-          }
-          continue;
-        }
-        // Corners. Bends from flattening a curve are tiny and need only the bevel wedge.
-        const prev = pts[(i - 1 + pts.length) % pts.length];
-        const next = pts[(i + 1) % pts.length];
-        const d1 = p.subtract(prev);
-        const d2 = next.subtract(p);
-        if (d1.length < 1e-9 || d2.length < 1e-9) continue;
-        const bend = Math.abs(d1.getDirectedAngle(d2));
-        const n1 = d1.normalize(r).rotate(90, origin);
-        const n2 = d2.normalize(r).rotate(90, origin);
-        if (bend > 8 && join === 'round') {
-          pieces.push(disc(p));
-          continue;
-        }
-        const half = (180 - bend) / 2;
-        const miter = 1 / Math.sin((half * Math.PI) / 180);
-        for (const s of [1, -1]) {
-          const a = p.add(n1.multiply(s));
-          const b = p.add(n2.multiply(s));
-          if (bend > 8 && join !== 'bevel' && miter <= limit && bend < 179) {
-            const m = p.add(
-              n1
-                .add(n2)
-                .normalize(r * miter)
-                .multiply(s),
-            );
-            pieces.push(poly([p, a, m, b]));
-          } else pieces.push(poly([p, a, b]));
-        }
-      }
-    }
-    shape.remove();
-    if (!pieces.length) continue;
-    let outline = pieces[0];
-    for (const piece of pieces.slice(1)) outline = outline.unite(piece, { insert: false });
-    const loops = (outline instanceof paper.CompoundPath ? (outline.children as paper.Path[]) : [outline as paper.Path]).filter((c) => c.segments.length > 2);
-    const minLong = flat * 20;
-    const tolerance = (vw / 1500) ** 2;
-    const clean = loops.map((loop) =>
-      smoothPolygon(
-        paper,
-        loop.segments.map((s) => s.point),
-        minLong,
-        tolerance,
-      ),
-    );
-    const result = new paper.CompoundPath({ children: clean, insert: false });
-    const d = tidyD(result.pathData);
-    if (!d) continue;
+    const sl = strokeLookOf(doc, n);
+    if (!sl) continue;
+    const { stroke } = sl;
+    const out = strokeOutlineData(paper, shapeToPathData(n) ?? '', sl, vw);
+    if (!out) continue;
+    const { d } = out;
+    const clean = { length: out.loops };
     // Filled with the stroke's colour, no stroke of its own; holes (a ring) stay open with even-odd.
     const look = pathMarkup(n, d)
       .replace(/\s(?:fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|fill-rule)="[^"]*"/g, '')
       .replace('<path ', `<path fill="${stroke}" stroke="none"${clean.length > 1 ? ' fill-rule="evenodd"' : ''} `);
+    // `keepFill` (the Outline stroke command): a shape with a fill (a colour, gradient or picture) keeps it, like
+    // Figma's: a group of the fill shape and the outlined line, under the shape's name.
+    const fill = inherited(doc, n, 'fill');
+    const filled =
+      keepFill && n.tag !== 'line' && n.tag !== 'polyline' && !!fill && fill !== 'none' && fill !== 'transparent' && inherited(doc, n, 'fill-opacity') !== '0';
+    if (filled) {
+      const nameRe = new RegExp(`\\s${NAME_ATTR}="[^"]*"`);
+      const name = attr(n, NAME_ATTR);
+      const own = source
+        .slice(n.start, n.end)
+        .replace(nameRe, '')
+        .replace(/\s(?:stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset)="[^"]*"/g, '')
+        .replace(/^<(\w+)/, '<$1 stroke="none"');
+      const group = `<g${name ? ` ${NAME_ATTR}="${name.replace(/"/g, '&quot;')}"` : ''}>${own}${look.replace(nameRe, '')}</g>`;
+      edits.push({ start: n.start, end: n.end, text: group });
+      continue;
+    }
     edits.push({ start: n.start, end: n.end, text: look });
   }
   if (!edits.length) return { source, select: ids };
@@ -283,14 +315,16 @@ export async function outlineStroke(source: string, ids: number[]): Promise<Edit
       starts.add(e.start + shift);
       shift += e.text.length - (e.end - e.start);
     });
-  return { source: next, select: after.shapes.filter((s) => starts.has(s.start)).map((s) => s.id) };
+  // (A kept-fill group is picked as its shapes, like any group.)
+  const made = after.nodes.filter((s) => starts.has(s.start) && (s.tag === 'g' || SHAPE_TAGS.has(s.tag)));
+  return { source: next, select: after.shapes.filter((s) => made.some((m) => s.start >= m.start && s.end <= m.end)).map((s) => s.id) };
 }
 
 /**
  * Offset path, like Illustrator's: a new shape grown (positive `by`) or shrunk (negative) evenly all round each
  * picked shape, with round or sharp corners. The copy sits just above its shape, with the same look, and is picked.
  */
-export async function offsetPath(source: string, ids: number[], by: number, corners: 'round' | 'miter' = 'round'): Promise<EditResult> {
+export async function offsetPath(source: string, ids: number[], by: number, corners: 'round' | 'miter' = 'round', replace = false): Promise<EditResult> {
   const doc = parseSvg(source);
   const nodes = chosenShapes(doc, ids);
   if (!nodes.length || !by) return { source, select: ids };
@@ -322,15 +356,46 @@ export async function offsetPath(source: string, ids: number[], by: number, corn
     copies.push({ after: n, markup });
   }
   if (!copies.length) return { source, select: ids };
+  // Replace: each shape itself grows or shrinks (the Shape menu's Grow / Shrink), keeping its name.
+  if (replace)
+    return {
+      source: applyEdits(
+        source,
+        copies.map((c) => {
+          const name = attr(c.after, NAME_ATTR);
+          const markup = name === undefined ? c.markup : c.markup.replace('<path ', `<path ${NAME_ATTR}="${name}" `);
+          return { start: c.after.start, end: c.after.end, text: markup };
+        }),
+      ),
+      select: copies.map((c) => c.after.id),
+    };
   const out = applyEdits(
     source,
-    // Like Illustrator's Offset Path, each copy goes right behind its shape, so the shape stays on top.
+    // Like Illustrator's Offset Path, a grown copy goes right behind its shape, so the shape stays on top. A shrunk
+    // copy goes in front instead: behind, it would be hidden by the shape.
     copies.map((c) => {
       const lineStart = source.lastIndexOf('\n', c.after.start - 1) + 1;
       const indent = /^[ \t]*$/.test(source.slice(lineStart, c.after.start)) ? source.slice(lineStart, c.after.start) : '';
-      return { start: c.after.start, end: c.after.start, text: `${c.markup}\n${indent}` };
+      return by > 0
+        ? { start: c.after.start, end: c.after.start, text: `${c.markup}\n${indent}` }
+        : { start: c.after.end, end: c.after.end, text: `\n${indent}${c.markup}` };
     }),
   );
-  // Each copy takes its shape's place: its id is the shape's own, plus the copies already placed before it.
-  return { source: out, select: copies.map((c, k) => c.after.id + k) };
+  // A grown copy takes its shape's place (its id plus the copies placed before it); a shrunk one comes right after it.
+  return { source: out, select: copies.map((c, k) => c.after.id + k + (by > 0 ? 0 : 1)) };
+}
+
+/**
+ * Points every `step` along a path, straight sides included (paper's flatten leaves a straight side as one segment,
+ * so a warp or twist would only move the corners). Corners stay, as the first point of each side.
+ */
+export function densify(path: InstanceType<PaperLib['Path']>, step: number) {
+  const pts = [];
+  for (const curve of path.curves) {
+    const n = Math.max(1, Math.min(400, Math.ceil(curve.length / step)));
+    for (let i = 0; i < n; i++) pts.push(curve.getPointAt((curve.length * i) / n));
+  }
+  if (!path.closed && path.lastSegment) pts.push(path.lastSegment.point.clone());
+  path.removeSegments();
+  path.add(...pts);
 }

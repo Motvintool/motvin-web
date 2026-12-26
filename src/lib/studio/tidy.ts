@@ -1,5 +1,7 @@
 import { fmt, parsePath, serializePath } from './pathData';
 import {
+  attr,
+  FRAME_FILL,
   isEditorAttr,
   keepAttr,
   gradientRef,
@@ -63,7 +65,9 @@ function build(doc: SvgDoc, node: SvgNode, isRoot: boolean): TNode {
       continue;
     }
     // The editor's own notes (lock, variable width…) stay while editing; exports drop them: they aren't SVG settings.
-    if (!keepAttr(node.tag, a.name, a.value) && !(isEditorAttr(a.name) && safeValue(a.value))) continue;
+    // (The artboard's Fill note may point at a picture in the file.)
+    const editorOk = isEditorAttr(a.name) && (safeValue(a.value) || (a.name === FRAME_FILL && /^url\(#[\w-]+\)$/.test(a.value.trim())));
+    if (!keepAttr(node.tag, a.name, a.value) && !editorOk) continue;
     if (a.name === 'xmlns' && !isRoot) continue;
     // A style rule wins over the attribute it repeats, so don't let the attribute overwrite it.
     if (!attrs.has(a.name)) attrs.set(a.name, a.value.trim());
@@ -76,11 +80,29 @@ function build(doc: SvgDoc, node: SvgNode, isRoot: boolean): TNode {
 }
 
 /** Unwraps groups with nothing a child couldn't carry itself. */
-function unwrapGroups(node: TNode): TNode[] {
-  const children = node.children.flatMap(unwrapGroups);
+/** Clips that cut nothing away: one rectangle over the whole frame (design tools add these to every export). */
+function junkClips(doc: SvgDoc, vbW: number, vbH: number): Set<string> {
+  const out = new Set<string>();
+  for (const n of doc.nodes) {
+    if (n.tag !== 'clipPath') continue;
+    const kids = n.children.map((c) => doc.nodes[c]);
+    const r = kids.length === 1 && kids[0].tag === 'rect' ? kids[0] : null;
+    const id = attr(n, 'id');
+    if (!r || !id) continue;
+    const v = (k: string) => parseFloat(attr(r, k) ?? '0') || 0;
+    if (v('x') <= 0 && v('y') <= 0 && v('width') >= vbW && v('height') >= vbH && !attr(r, 'transform')) out.add(id);
+  }
+  return out;
+}
+
+function unwrapGroups(node: TNode, junk: Set<string> = new Set()): TNode[] {
+  const clip = gradientRef(node.attrs.get('clip-path'));
+  if (clip && junk.has(clip)) node.attrs.delete('clip-path');
+  const children = node.children.flatMap((c) => unwrapGroups(c, junk));
   if (node.tag !== 'g') return [{ ...node, children }];
   if (!children.length) return [];
-  const keep = node.attrs.has('transform') || node.attrs.has('opacity');
+  // A group that clips, masks, blurs or blends keeps its children together.
+  const keep = ['transform', 'opacity', 'clip-path', 'mask', 'filter', 'style'].some((k) => node.attrs.has(k));
   if (keep) return [{ ...node, children }];
   for (const child of children) {
     for (const [k, v] of node.attrs) if (INHERITED.has(k) && !child.attrs.has(k)) child.attrs.set(k, v);
@@ -125,10 +147,12 @@ function pruneGradients(root: TNode) {
     n.children.forEach(walk);
   };
   walk(root);
-  const held = new Set(all.filter((n) => n.tag === 'linearGradient' || n.tag === 'radialGradient').map((n) => n.attrs.get('id')));
+  // (Patterns: a picture fill or a fill stack.)
+  const DEF = new Set(['linearGradient', 'radialGradient', 'clipPath', 'mask', 'filter', 'pattern']);
+  const held = new Set(all.filter((n) => DEF.has(n.tag)).map((n) => n.attrs.get('id')));
   const used = new Set<string>();
   for (const n of all) {
-    for (const name of ['fill', 'stroke']) {
+    for (const name of ['fill', 'stroke', 'clip-path', 'mask', 'filter', FRAME_FILL]) {
       const ref = gradientRef(n.attrs.get(name));
       if (!ref) continue;
       if (held.has(ref)) used.add(ref);
@@ -138,7 +162,7 @@ function pruneGradients(root: TNode) {
   const drop = (n: TNode): TNode => ({
     ...n,
     children: n.children
-      .filter((c) => !((c.tag === 'linearGradient' || c.tag === 'radialGradient') && !used.has(c.attrs.get('id') ?? '')))
+      .filter((c) => !(DEF.has(c.tag) && !used.has(c.attrs.get('id') ?? '')))
       .map(drop)
       .filter((c) => !(c.tag === 'defs' && !c.children.length)),
   });
@@ -151,13 +175,14 @@ function hoist(root: TNode) {
   if (kids.length) {
     for (const name of PRESENTATION) {
       const first = kids[0].attrs.get(name);
-      if (first !== undefined && kids.every((k) => k.attrs.get(name) === first)) root.attrs.set(name, first);
+      // A picture or gradient stays on its own shapes (the editor reads each shape's paint).
+      if (first !== undefined && !first.startsWith('url(') && kids.every((k) => k.attrs.get(name) === first)) root.attrs.set(name, first);
     }
   }
   const strip = (node: TNode, inheritedFrom: Map<string, string>) => {
     for (const name of INHERITED) {
       const own = node.attrs.get(name);
-      if (own !== undefined && inheritedFrom.get(name) === own) node.attrs.delete(name);
+      if (own !== undefined && !own.startsWith('url(') && inheritedFrom.get(name) === own) node.attrs.delete(name);
     }
     const next = new Map(inheritedFrom);
     for (const name of INHERITED) {
@@ -201,7 +226,8 @@ export function tidySvg(source: string): TidyResult {
   const precision = vbW <= 64 ? 2 : 1;
 
   const built = build(doc, doc.root, true);
-  const root: TNode = { ...built, children: built.children.flatMap(unwrapGroups) };
+  const junk = junkClips(doc, vbW, vbH);
+  const root: TNode = { ...built, children: built.children.flatMap((c) => unwrapGroups(c, junk)) };
   roundNumbers(root, precision);
   const clean = prune(root);
   pruneGradients(clean);

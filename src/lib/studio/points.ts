@@ -276,6 +276,28 @@ export function maxCornerRadius(d: string, index: number): number {
 }
 
 /**
+ * A sharp corner's round-dot, like Illustrator's live corners: the corner, the way into it (half-way between its two
+ * lines) and how a distance along that way turns into a radius (the dot sits where the round's centre will be).
+ * Null when the point can't be rounded.
+ */
+export function cornerWidget(d: string, index: number): { at: Point; dir: Point; perRadius: number; max: number } | null {
+  const c = cornerOf(parsePath(d), index);
+  const max = maxCornerRadius(d, index);
+  if (!c || max <= 0) return null;
+  const { p, prev, next } = c;
+  const a: Point = [prev[0] - p[0], prev[1] - p[1]];
+  const b: Point = [next[0] - p[0], next[1] - p[1]];
+  const la = Math.hypot(a[0], a[1]);
+  const lb = Math.hypot(b[0], b[1]);
+  const m: Point = [a[0] / la + b[0] / lb, a[1] / la + b[1] / lb];
+  const lm = Math.hypot(m[0], m[1]);
+  if (lm < 1e-9) return null;
+  // Half the corner's inside angle: the round's centre is r / sin(half) from the corner.
+  const half = Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1]) / (la * lb)))) / 2;
+  return { at: p, dir: [m[0] / lm, m[1] / lm], perRadius: 1 / Math.sin(half), max };
+}
+
+/**
  * Rounds the sharp corner at point `index` with radius `r`, like Figma's corner radius for one point: the corner
  * becomes a round curve meeting both lines. Gives the new path data, or null when that point isn't a straight corner.
  */
@@ -301,6 +323,62 @@ export function roundPoint(d: string, index: number, r: number): string | null {
   work.splice(inn + 1, 0, curve);
   // A loop's closing line that now has nothing left to draw.
   return serializePath(work.filter((s, i) => !(s.cmd === 'L' && i > 0 && work[i - 1].end && same(work[i - 1].end!, s.end!))));
+}
+
+/**
+ * A rounded corner, like Figma keeps it: point `index` is one end of a round that joins two straight lines (as
+ * `roundPoint` makes it). Gives the path with that corner sharp again, the corner's point index there, and the round's
+ * radius; null when the point isn't the end of such a round.
+ */
+export function roundedCorner(d: string, index: number): { sharp: string; corner: number; r: number } | null {
+  const work = copy(parsePath(d));
+  if (!simple(work) || !work[index]?.end) return null;
+  const st = starts(work);
+  // The round: the curve ending at this point, or the one starting from it.
+  const tryCurve = (k: number) => {
+    const seg = work[k];
+    if (seg?.cmd !== 'C') return null;
+    const [m] = subOf(work, k);
+    const a = st[k];
+    const b = seg.end!;
+    const aIdx = k - 1 === m ? m : k - 1;
+    const probe = copy(work);
+    const inA = sides(probe, aIdx).inn;
+    const outB = sides(probe, k).out;
+    if (inA === null || outB === null || probe[inA].cmd !== 'L' || probe[outB].cmd !== 'L') return null;
+    const st2 = starts(probe);
+    const from = st2[inA];
+    const to = probe[outB].end!;
+    const u1: Point = [a[0] - from[0], a[1] - from[1]];
+    const u2: Point = [to[0] - b[0], to[1] - b[1]];
+    const l1 = Math.hypot(u1[0], u1[1]);
+    const l2 = Math.hypot(u2[0], u2[1]);
+    if (l1 < 1e-9 || l2 < 1e-9) return null;
+    // Its handles run along the lines (a round, not any curve).
+    const along = (q: Point, o: Point, u: Point, l: number) => {
+      const v: Point = [q[0] - o[0], q[1] - o[1]];
+      return Math.abs(v[0] * u[1] - v[1] * u[0]) / l <= 1e-3 * Math.max(1, Math.hypot(v[0], v[1]));
+    };
+    if (!along(seg.c1!, a, u1, l1) || !along(seg.c2!, b, u2, l2)) return null;
+    // The corner: where the two lines meet.
+    const den = u1[0] * u2[1] - u1[1] * u2[0];
+    if (Math.abs(den) < 1e-9) return null;
+    const t = ((b[0] - a[0]) * u2[1] - (b[1] - a[1]) * u2[0]) / den;
+    const p: Point = [a[0] + u1[0] * t, a[1] + u1[1] * t];
+    const turn = Math.acos(Math.max(-1, Math.min(1, (u1[0] * u2[0] + u1[1] * u2[1]) / (l1 * l2))));
+    const r = Math.hypot(p[0] - a[0], p[1] - a[1]) / Math.tan(turn / 2);
+    // Sharp again: the line into the round goes on to the corner, and the round goes.
+    const fx = (n: number) => Number(n.toFixed(4));
+    const corner: Point = [fx(p[0]), fx(p[1])];
+    const out = copy(probe);
+    out[inA].end = corner;
+    if (same(out[m].end!, b)) out[m].end = [...corner] as Point; // a loop that started at the round's end
+    out.splice(k, 1);
+    const sharp = serializePath(out.filter((s, i) => !(s.cmd === 'L' && i > 0 && out[i - 1].end && same(out[i - 1].end!, s.end!))));
+    const at = parsePath(sharp).findIndex((s) => s.cmd !== 'Z' && s.end && same(s.end, corner));
+    return at < 0 ? null : { sharp, corner: at, r };
+  };
+  return tryCurve(index) ?? tryCurve(sides(copy(work), index).out ?? -1);
 }
 
 /** Rounds every picked sharp corner by `r` (later points of a path first, so earlier keys stay right). */
