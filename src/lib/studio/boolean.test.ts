@@ -50,6 +50,21 @@ describe('boolean shapes', () => {
 });
 
 describe('outline stroke', () => {
+  it('outlines a long, detailed line quickly (pieces joined in pairs, not one by one)', async () => {
+    // A closed wavy loop of 120 curves on a 512 artboard, like a hand-drawn logo part with a 4px stroke.
+    let d = 'M256 56';
+    for (let i = 1; i <= 120; i++) {
+      const a = (i / 120) * Math.PI * 2;
+      const r = 200 + (i % 2 ? 14 : -14);
+      d += ` Q${(256 + (r + 20) * Math.sin(a - 0.02)).toFixed(1)} ${(256 - (r + 20) * Math.cos(a - 0.02)).toFixed(1)} ${(256 + r * Math.sin(a)).toFixed(1)} ${(256 - r * Math.cos(a)).toFixed(1)}`;
+    }
+    const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"><path d="${d}Z" /></svg>`;
+    const t = performance.now();
+    const r = await outlineStroke(src, ids(src));
+    expect(performance.now() - t).toBeLessThan(4000);
+    // A ring: the outside and the inside edge of the band.
+    expect(only(r.source).attrs.find((a) => a.name === 'fill-rule')?.value).toBe('evenodd');
+  });
   it('turns a stroked line into a filled shape of the stroke colour', async () => {
     const src =
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="12" x2="20" y2="12" /></svg>';

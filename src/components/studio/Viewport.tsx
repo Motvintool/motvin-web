@@ -84,6 +84,7 @@ type Props = {
   gradHandles?: React.ComponentProps<typeof StudioCanvas>['gradHandles'];
   scaleTool?: boolean;
   showLayout?: boolean;
+  showComb?: boolean;
   onActivate: (id: string) => void;
   onMoveFrame: (id: string, x: number, y: number) => void;
   /** Icons picked together (drag-box from empty canvas, Shift-click); dragging one moves them all. */
@@ -179,7 +180,7 @@ const drawnCache = new Map<string, string>();
 function drawnFrame(source: string): string {
   let out = drawnCache.get(source);
   if (out === undefined) {
-    out = exportSvg(parseSvg(withFrameFill(source)));
+    out = exportSvg(parseSvg(withFrameFill(source)), { guides: true });
     if (drawnCache.size > 64) drawnCache.clear();
     drawnCache.set(source, out);
   }
@@ -219,6 +220,7 @@ export function Viewport({
   gradHandles = null,
   scaleTool = false,
   showLayout = true,
+  showComb = false,
   onActivate,
   onMoveFrame,
   picked,
@@ -377,16 +379,20 @@ export function Viewport({
     if (!el) return;
     // When the area changes size (a side panel is dragged, the window resizes) keep the canvas
     // where it sits relative to the centre, like Figma, instead of pinning it to the left edge.
-    let last: { w: number; h: number } | null = null;
+    // When its edges move on screen instead (the panels fold away, a panel's edge is dragged), the drawing stays
+    // exactly where it is on screen, like Figma's collapsed panels: nothing jumps.
+    let last: { w: number; h: number; left: number; top: number } | null = null;
     const observer = new ResizeObserver(([entry]) => {
-      const next = { w: entry.contentRect.width, h: entry.contentRect.height };
+      const r = el.getBoundingClientRect();
+      const next = { w: entry.contentRect.width, h: entry.contentRect.height, left: r.left, top: r.top };
       if (last && last.w > 0) {
-        const dx = (next.w - last.w) / 2;
-        const dy = (next.h - last.h) / 2;
+        const moved = Math.abs(next.left - last.left) > 0.5 || Math.abs(next.top - last.top) > 0.5;
+        const dx = moved ? last.left - next.left : (next.w - last.w) / 2;
+        const dy = moved ? last.top - next.top : (next.h - last.h) / 2;
         if (dx || dy) setPan((p) => ({ x: p.x + dx, y: p.y + dy }));
       }
       last = next;
-      setSize(next);
+      setSize({ w: next.w, h: next.h });
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -1725,6 +1731,7 @@ export function Viewport({
             gradHandles={gradHandles}
             scaleTool={scaleTool}
             showLayout={showLayout}
+            showComb={showComb}
             doc={doc}
             selection={selection}
             tool={panning ? 'hand' : tool}

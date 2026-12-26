@@ -32,7 +32,12 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
   const { user, signOut } = useAuth();
   const router = useRouter();
   const [projects, setProjects] = useState<StudioProject[]>([]);
-  const [counts, setCounts] = useState<{ all: number; trash: number; byProject: Record<string, number> }>({ all: 0, trash: 0, byProject: {} });
+  const [counts, setCounts] = useState<{ all: number; trash: number; favourites: number; byProject: Record<string, number> }>({
+    all: 0,
+    trash: 0,
+    favourites: 0,
+    byProject: {},
+  });
   const [accountOpen, setAccountOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -72,6 +77,7 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
 
   const nav = [
     { id: 'files', label: 'My files', href: '/studio', icon: I.files, count: counts.all },
+    { id: 'favourites', label: 'Favourites', href: '/studio?view=favourites', icon: I.star, count: counts.favourites || undefined },
     { id: 'templates', label: 'Templates', href: '/studio?view=templates', icon: I.template },
     { id: 'trash', label: 'Trash', href: '/studio?view=trash', icon: I.trash, count: counts.trash || undefined },
   ];

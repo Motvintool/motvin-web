@@ -15,20 +15,19 @@ import {
   onFilesChange,
   readSettings,
   restoreFile,
+  setFavourite,
   trashFile,
   TRASH_DAYS,
   updateFile,
   writeSettings,
   type FileSort,
   type StudioFile,
-  type StudioTool,
   type StudioProject,
 } from '@/lib/studio/files';
 import { driveAvailable, saveFileToDrive } from '@/lib/studio/google';
 import { exportSvg, slugName, studioHref } from '@/lib/studio/share';
 import { parseSvg } from '@/lib/studio/svgDoc';
 import { prettifySvg } from '@/lib/studio/tidy';
-import { STUDIO_TOOLS } from '@/lib/studio/tools';
 import { ConfirmDialog, I, Popover, PopoverPanel, relTime, thumbUrl, Toast, ToolTile, useToast, type ConfirmRequest, type MenuItem } from './common';
 import { NameInput, NEW_PROJECT_EVENT, StudioShell } from './StudioShell';
 
@@ -37,7 +36,7 @@ import { NameInput, NEW_PROJECT_EVENT, StudioShell } from './StudioShell';
  * templates and trash. Files live in this browser for now (see lib/studio/files).
  */
 
-type View = 'files' | 'templates' | 'trash';
+type View = 'files' | 'favourites' | 'templates' | 'trash';
 const PAGE = 48;
 const SIZES = [16, 20, 24, 32, 48];
 const SORTS: { value: FileSort; label: string }[] = [
@@ -58,13 +57,8 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
   const [sort, setSort] = useState<FileSort>(() => readSettings().sort);
   const [createOpen, setCreateOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
-  // Icon / Logo tab, like two studios in one: My files and projects show that kind; Trash shows every file.
-  const [kind, setKind] = useState<StudioTool>(() => readSettings().homeTool);
-  const setKindSaved = (k: StudioTool) => {
-    setKind(k);
-    writeSettings({ homeTool: k });
-  };
-  const tool: StudioTool | 'all' = view === 'trash' ? 'all' : kind;
+  // One kind of file, Vector: icons and logos live together (the editor switches a file between them).
+  const tool = 'all' as const;
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [moveFor, setMoveFor] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -74,7 +68,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
   const fileInput = useRef<HTMLInputElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
-  const scope = view === 'trash' ? 'trash' : (projectId ?? 'all');
+  const scope = view === 'trash' ? 'trash' : view === 'favourites' ? 'favourites' : (projectId ?? 'all');
   const project = projects.find((p) => p.id === projectId) ?? null;
 
   const load = useCallback(async () => {
@@ -113,13 +107,8 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     else router.push(href);
   };
 
-  /** Start a new file with a tool. Each tool adds its own case as it lands. */
-  const createWith = (t: StudioTool) => {
-    if (t === 'icon') void newIcon();
-    else void newLogo();
-  };
-
-  const newLogo = async () => {
+  /** A new Vector file: a free canvas with a first artboard; the editor can turn it into a pixel-grid icon. */
+  const newVector = async () => {
     const file = await createFile(owner, { name: 'Untitled', source: blankLogo(), tool: 'logo', projectId });
     router.push(`/studio/icon/${file.id}`);
   };
@@ -137,7 +126,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     const mod = e.metaKey || e.ctrlKey;
     if (!mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n') {
       e.preventDefault();
-      createWith(kind);
+      void newVector();
     } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       fileInput.current?.click();
@@ -159,7 +148,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     for (const f of svgs) {
       const text = await f.text();
       if (!parseSvg(text).root) continue;
-      await createFile(owner, { name: slugName(f.name.replace(/\.svg$/i, '')), source: prettifySvg(text), tool: kind, projectId });
+      await createFile(owner, { name: slugName(f.name.replace(/\.svg$/i, '')), source: prettifySvg(text), tool: 'logo', projectId });
       added++;
     }
     showToast(added ? `Added ${added} file${added === 1 ? '' : 's'}` : 'Those files are not SVGs Studio can read');
@@ -217,6 +206,10 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
           { label: 'Open', onSelect: () => open(f) },
           { label: 'Open in new tab', onSelect: () => open(f, true) },
           null,
+          {
+            label: f.favourite ? 'Remove from favourites' : 'Add to favourites',
+            onSelect: () => void setFavourite(owner, f.id, !f.favourite),
+          },
           { label: 'Rename', onSelect: () => setRenaming(f.id) },
           { label: 'Duplicate', onSelect: () => void duplicateFile(owner, f.id).then(() => showToast('Duplicated')) },
           { label: 'Move to project…', onSelect: () => setMoveFor(f.id) },
@@ -237,7 +230,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     writeSettings({ sort: v });
   };
 
-  const title = view === 'trash' ? 'Trash' : view === 'templates' ? 'Templates' : project ? project.name : 'My files';
+  const title = view === 'trash' ? 'Trash' : view === 'favourites' ? 'Favourites' : view === 'templates' ? 'Templates' : project ? project.name : 'My files';
   const active = view === 'files' ? (projectId ?? 'files') : view;
   const { resolved: shade } = useStudioTheme();
   const thumbs = useMemo(() => new Map(files.map((f) => [f.id, thumbUrl(f.source, iconInk(shade))])), [files, shade]);
@@ -248,7 +241,6 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     <StudioShell
       owner={owner}
       active={active}
-      tool={kind}
       search={
         <label className="sth-side-search-box">
           <I.search />
@@ -277,22 +269,6 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
       <header className="sth-head">
         <div className="sth-head-left">
           <h1 className="sth-title">{title}</h1>
-          {view !== 'trash' && view !== 'templates' && (
-            <div className="sth-seg sth-seg--text sth-kind" role="tablist" aria-label="File kind">
-              {STUDIO_TOOLS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={kind === t.id}
-                  className={kind === t.id ? 'is-on' : ''}
-                  onClick={() => setKindSaved(t.id)}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
         <div className="sth-head-right">
           {view !== 'templates' && (
@@ -366,24 +342,21 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                 <I.chevron />
               </button>
               <PopoverPanel open={createOpen} onClose={() => setCreateOpen(false)} className="sth-create-pop">
-                {STUDIO_TOOLS.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="menuitem"
-                    className="sth-create-item"
-                    onClick={() => {
-                      setCreateOpen(false);
-                      createWith(t.id);
-                    }}
-                  >
-                    <ToolTile tool={t.id} />
-                    <span className="sth-create-text">
-                      <strong>{t.label}</strong>
-                      <small>{t.blurb}</small>
-                    </span>
-                  </button>
-                ))}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sth-create-item"
+                  onClick={() => {
+                    setCreateOpen(false);
+                    void newVector();
+                  }}
+                >
+                  <ToolTile tool="logo" />
+                  <span className="sth-create-text">
+                    <strong>Vector</strong>
+                    <small>Icons and logos on a free canvas</small>
+                  </span>
+                </button>
                 <div className="sth-pop-sep" />
                 <button
                   type="button"
@@ -437,8 +410,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
           <Empty
             view={view}
             searching={Boolean(search)}
-            kind={kind}
-            onCreate={createWith}
+            onCreate={() => void newVector()}
             onImport={() => fileInput.current?.click()}
             onProject={() => window.dispatchEvent(new Event(NEW_PROJECT_EVENT))}
             onLibrary={() => router.push('/icons')}
@@ -463,32 +435,49 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                     <span className="sth-thumb-empty">Empty</span>
                   )}
                 </button>
+                {view !== 'trash' && (
+                  <button
+                    type="button"
+                    className={`sth-star sth-star--card${f.favourite ? ' is-on' : ''}`}
+                    aria-label={f.favourite ? `Remove ${f.name} from favourites` : `Add ${f.name} to favourites`}
+                    aria-pressed={Boolean(f.favourite)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void setFavourite(owner, f.id, !f.favourite);
+                    }}
+                  >
+                    <I.star />
+                  </button>
+                )}
                 <div className="sth-card-meta">
-                  {renaming === f.id ? (
-                    <NameInput
-                      initial={f.name}
-                      onDone={(v) => {
-                        setRenaming(null);
-                        if (v) void updateFile(owner, f.id, { name: v }, { touch: false });
-                      }}
-                    />
-                  ) : (
-                    <h3
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        if (view !== 'trash') setRenaming(f.id);
-                      }}
-                      title={f.name}
-                    >
-                      {f.name}
-                    </h3>
-                  )}
-                  <p>
-                    {view === 'trash' ? `Deleted ${relTime(f.trashedAt ?? f.updatedAt)}` : `Edited ${relTime(f.updatedAt)}`}
-                    {!projectId && view !== 'trash' && f.projectId && projects.find((p) => p.id === f.projectId)
-                      ? ` · ${projects.find((p) => p.id === f.projectId)!.name}`
-                      : ''}
-                  </p>
+                  <ToolTile tool="logo" size={24} />
+                  <div className="sth-card-text">
+                    {renaming === f.id ? (
+                      <NameInput
+                        initial={f.name}
+                        onDone={(v) => {
+                          setRenaming(null);
+                          if (v) void updateFile(owner, f.id, { name: v }, { touch: false });
+                        }}
+                      />
+                    ) : (
+                      <h3
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          if (view !== 'trash') setRenaming(f.id);
+                        }}
+                        title={f.name}
+                      >
+                        {f.name}
+                      </h3>
+                    )}
+                    <p>
+                      {view === 'trash' ? `Deleted ${relTime(f.trashedAt ?? f.updatedAt)}` : `Edited ${relTime(f.updatedAt)}`}
+                      {!projectId && view !== 'trash' && f.projectId && projects.find((p) => p.id === f.projectId)
+                        ? ` · ${projects.find((p) => p.id === f.projectId)!.name}`
+                        : ''}
+                    </p>
+                  </div>
                 </div>
                 <div className="sth-card-more">
                   <button type="button" className="sth-icon-btn" aria-label={`${f.name} options`} onClick={() => setMenuFor(menuFor === f.id ? null : f.id)}>
@@ -540,6 +529,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                     {/* eslint-disable-next-line @next/next/no-img-element -- local SVG preview (data URL) */}
                     {thumbs.get(f.id) && <img src={thumbs.get(f.id)!} alt="" />}
                   </span>
+                  <ToolTile tool="logo" size={20} />
                   {renaming === f.id ? (
                     <NameInput
                       initial={f.name}
@@ -551,6 +541,20 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                   ) : (
                     <button type="button" className="sth-link" onClick={() => view !== 'trash' && open(f)}>
                       {f.name}
+                    </button>
+                  )}
+                  {view !== 'trash' && (
+                    <button
+                      type="button"
+                      className={`sth-star sth-star--row${f.favourite ? ' is-on' : ''}`}
+                      aria-label={f.favourite ? `Remove ${f.name} from favourites` : `Add ${f.name} to favourites`}
+                      aria-pressed={Boolean(f.favourite)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void setFavourite(owner, f.id, !f.favourite);
+                      }}
+                    >
+                      <I.star />
                     </button>
                   )}
                 </span>
@@ -600,7 +604,6 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
 function Empty({
   view,
   searching,
-  kind,
   onCreate,
   onImport,
   onProject,
@@ -608,8 +611,7 @@ function Empty({
 }: {
   view: View;
   searching: boolean;
-  kind: StudioTool;
-  onCreate: (tool: StudioTool) => void;
+  onCreate: () => void;
   onImport: () => void;
   onProject: () => void;
   onLibrary: () => void;
@@ -619,6 +621,13 @@ function Empty({
       <div className="sth-empty">
         <h2>No files match</h2>
         <p>Try a different name.</p>
+      </div>
+    );
+  if (view === 'favourites')
+    return (
+      <div className="sth-empty">
+        <h2>No favourites yet</h2>
+        <p>Star a file to keep it here.</p>
       </div>
     );
   if (view === 'trash')
@@ -632,11 +641,11 @@ function Empty({
     <div className="sth-start">
       <h2>Get started</h2>
       <div className="sth-start-list">
-        <button type="button" className="sth-start-row" onClick={() => onCreate(kind)}>
+        <button type="button" className="sth-start-row" onClick={onCreate}>
           <span className="sth-start-icon">
             <I.pen />
           </span>
-          <span className="sth-start-text">New {kind}</span>
+          <span className="sth-start-text">New vector</span>
           <kbd>N</kbd>
         </button>
         <button type="button" className="sth-start-row" onClick={onImport}>

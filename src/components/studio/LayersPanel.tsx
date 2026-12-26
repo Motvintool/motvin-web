@@ -20,7 +20,6 @@ type Props = {
   frames: { id: string; name: string; free?: boolean; tag?: string }[];
   activeId: string;
   onActivate: (id: string) => void;
-  onAddFrame: () => void;
   /** Double-click the icon's row to rename it. */
   onRename: (next: string) => void;
   selection: Selection;
@@ -50,6 +49,8 @@ type Props = {
   pageId?: string;
   onOpenPage?: (id: string) => void;
   onAddPage?: () => void;
+  /** Folds both side panels away (the top bar's button brings them back). */
+  onCollapse?: () => void;
   onRenamePage?: (id: string, name: string) => void;
   /** Right-click on a page's row: its menu (rename, duplicate, delete) at the pointer. */
   onPageMenu?: (id: string, at: { x: number; y: number }) => void;
@@ -88,7 +89,6 @@ function LayersPanelView({
   frames,
   activeId,
   onActivate,
-  onAddFrame,
   selection,
   onSelect,
   onToggleVisible,
@@ -109,6 +109,7 @@ function LayersPanelView({
   pageId,
   onOpenPage,
   onAddPage,
+  onCollapse,
   onRenamePage,
   onPageMenu,
   onMovePage,
@@ -324,31 +325,31 @@ function LayersPanelView({
 
   return (
     <aside className="mvs-left" aria-label="Layers">
-      <div className="mvs-side-tabs">
-        <button type="button" className="is-on" aria-current="true">
-          Layers
-        </button>
-        <button type="button" className="mvs-side-add" aria-label="New icon" onClick={onAddFrame}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-            <path d="M12 6v12M6 12h12" />
-          </svg>
-        </button>
-      </div>
       {pages && pageId && (
         // Figma's Pages: one row per page, the open one marked; + adds one, the chevron folds the list.
         <div className="mvs-pages">
-          <div className="mvs-pages-head">
+          <div className="mvs-pages-head mvs-section-head">
             <button type="button" className="mvs-pages-toggle" aria-expanded={pagesOpen} onClick={() => setPagesOpen((v) => !v)}>
+              <span>{pagesOpen ? 'Pages' : (pages.find((p) => p.id === pageId)?.name ?? 'Pages')}</span>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
                 <path d={pagesOpen ? 'M7 10l5 5 5-5' : 'M10 7l5 5-5 5'} />
               </svg>
-              <span>{pagesOpen ? 'Pages' : (pages.find((p) => p.id === pageId)?.name ?? 'Pages')}</span>
             </button>
-            <button type="button" className="mvs-side-add" aria-label="New page" onClick={onAddPage}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                <path d="M12 6v12M6 12h12" />
-              </svg>
-            </button>
+            <div className="mvs-section-actions">
+              <button type="button" className="mvs-side-add" aria-label="New page" onClick={onAddPage}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                  <path d="M12 6v12M6 12h12" />
+                </svg>
+              </button>
+              {onCollapse && (
+                <button type="button" className="mvs-side-add" aria-label="Collapse panels" onClick={onCollapse}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+                    <path d="M9.5 5v14" />
+                  </svg>
+                </button>
+              )}
+            </div>
           </div>
           {pagesOpen && (
             <div className="mvs-pages-list" role="listbox" aria-label="Pages">
@@ -409,27 +410,33 @@ function LayersPanelView({
           )}
         </div>
       )}
-      <div className="mvs-layer-search">
-        <label className="mvs-search">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="6.5" />
-            <path d="M16 16l4 4" />
-          </svg>
-          <input
-            type="search"
-            value={query}
-            placeholder="Search…"
-            aria-label="Search layers"
-            spellCheck={false}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                setQuery('');
-                e.currentTarget.blur();
-              }
-            }}
-          />
-        </label>
+      {/* Layers: a section header like Pages, its search always under it. Sticky, so both stay while the tree scrolls. */}
+      <div className="mvs-layers-top">
+        <div className="mvs-section-head">
+          <span className="mvs-section-head-title">Layers</span>
+        </div>
+        <div className="mvs-layer-search">
+          <label className="mvs-search">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5" />
+              <path d="M16 16l4 4" />
+            </svg>
+            <input
+              type="search"
+              value={query}
+              placeholder="Search…"
+              aria-label="Search layers"
+              spellCheck={false}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setQuery('');
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+          </label>
+        </div>
       </div>
       {/* (frameClick: ⌘-click adds or removes one icon, Shift-click picks the run from the last one clicked.) */}
       <div className={`mvs-layers${dragging ? ' is-dragging' : ''}`} role="tree" aria-label="Icon layers">

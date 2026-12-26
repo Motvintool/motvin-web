@@ -166,10 +166,15 @@ export async function warpShapes(source: string, ids: number[], style: WarpStyle
   const box = selectionBounds(doc, ids);
   if (!nodes.length || !box || !bend) return { source, select: ids };
   const paper = await loadPaper();
-  const [x0, y0, x1, y1] = box;
-  const [w, h] = [Math.max(1e-6, x1 - x0), Math.max(1e-6, y1 - y0)];
+  const [bx0, by0, bx1, by1] = box;
+  const size = Math.max(1e-6, bx1 - bx0, by1 - by0);
+  // A flat selection (a straight line) has no height to bend: warp it inside a box half as tall as it is long,
+  // so a Wave on a line makes a wavy line (Illustrator does the same).
+  const flat = size * 0.5;
+  const [x0, x1] = bx1 - bx0 < flat * 0.2 ? [(bx0 + bx1) / 2 - flat / 2, (bx0 + bx1) / 2 + flat / 2] : [bx0, bx1];
+  const [y0, y1] = by1 - by0 < flat * 0.2 ? [(by0 + by1) / 2 - flat / 2, (by0 + by1) / 2 + flat / 2] : [by0, by1];
+  const [w, h] = [x1 - x0, y1 - y0];
   const b = Math.max(-1, Math.min(1, bend / 100));
-  const size = Math.max(w, h);
   const edits: TextEdit[] = [];
   for (const n of nodes) {
     const item = new paper.CompoundPath({ pathData: shapeToPathData(n) ?? '', insert: false });

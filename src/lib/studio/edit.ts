@@ -615,6 +615,16 @@ export function penBend(source: string, nodeId: number, out: Point): string {
 }
 
 /** Pen tool: closes a path back to its first point. */
+/**
+ * Pen tool: takes away a path that is still only its first point (one click and nothing more), which draws nothing.
+ * Null when the path has more than that. Figma drops such a point when the pen moves on.
+ */
+export function dropLonePath(source: string, nodeId: number): string | null {
+  const node = parseSvg(source).nodes[nodeId];
+  if (!node || node.tag !== 'path' || parsePath(attr(node, 'd') ?? '').length > 1) return null;
+  return applyEdits(source, [{ start: node.start, end: node.end, text: '' }]);
+}
+
 export function closePath(source: string, nodeId: number): string {
   const doc = parseSvg(source);
   const node = doc.nodes[nodeId];

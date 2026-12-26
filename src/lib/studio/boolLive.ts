@@ -34,6 +34,36 @@ export function boolGroupOf(doc: SvgDoc, ids: number[]): SvgNode | null {
   return null;
 }
 
+/**
+ * What a selection paints, like Figma's: each boolean group picked whole counts as its look shape (the one its result
+ * takes fill and stroke from), and every other picked shape counts as itself, so groups and loose shapes picked
+ * together all change. `groups` are the boolean groups picked whole; `loose` the shapes outside them.
+ */
+export function paintTargetsOf(doc: SvgDoc, ids: number[]): { ids: number[]; groups: number[]; loose: number[] } {
+  const picked = new Set(ids);
+  const out: number[] = [];
+  const groups: number[] = [];
+  const loose: number[] = [];
+  for (const id of ids) {
+    // The outermost boolean group around this shape that is picked whole.
+    let whole: SvgNode | null = null;
+    for (let p = doc.nodes[id]?.parent ?? null; p !== null; p = doc.nodes[p].parent) {
+      const g = doc.nodes[p];
+      if (boolOf(g) && shapesWithin(doc, g).every((i) => picked.has(i))) whole = g;
+    }
+    if (!whole) {
+      if (!out.includes(id)) out.push(id);
+      loose.push(id);
+      continue;
+    }
+    if (groups.includes(whole.id)) continue;
+    groups.push(whole.id);
+    const look = boolLookOf(doc, whole)?.id ?? id;
+    if (!out.includes(look)) out.push(look);
+  }
+  return { ids: out, groups, loose };
+}
+
 /** A shape that is only a line (a stroke, no fill): it has no area of its own. */
 function isLineOnly(doc: SvgDoc, n: SvgNode): boolean {
   if (!SHAPE_TAGS.has(n.tag)) return false;
@@ -80,7 +110,29 @@ function firstShape(doc: SvgDoc, n: SvgNode): SvgNode | null {
 
 type Paper = NonNullable<ReturnType<typeof paperNow>>;
 
+/**
+ * Results kept from earlier redraws: every edit redraws every boolean group, and most groups haven't changed. Keyed by
+ * everything the result depends on; the oldest go first.
+ */
+const remembered = new Map<string, string | null>();
+function remember<T extends string | null>(key: string, make: () => T): T {
+  if (remembered.has(key)) {
+    const v = remembered.get(key) as T;
+    remembered.delete(key);
+    remembered.set(key, v);
+    return v;
+  }
+  const v = make();
+  remembered.set(key, v);
+  if (remembered.size > 200) remembered.delete(remembered.keys().next().value!);
+  return v;
+}
+
 function combineData(paper: Paper, parts: string[][], op: BooleanOp): string {
+  return remember(`${op}\n${JSON.stringify(parts)}`, () => combineNow(paper, parts, op));
+}
+
+function combineNow(paper: Paper, parts: string[][], op: BooleanOp): string {
   const items = parts.map((ds) => {
     const p = new paper.CompoundPath(ds.join(' '));
     return p as paper.PathItem;
@@ -170,7 +222,9 @@ function refreshOne(source: string, doc: SvgDoc, g: SvgNode, paper: Paper): Text
     const vw = viewBoxOf(doc)[2];
     const outline = (n: SvgNode) => {
       const sl = strokeLookOf(doc, n);
-      return sl ? (strokeOutlineData(paper, shapeToPathData(n) ?? '', sl, vw)?.d ?? null) : null;
+      if (!sl) return null;
+      const line = shapeToPathData(n) ?? '';
+      return remember(`outline\n${vw} ${sl.width} ${sl.cap} ${sl.join} ${sl.limit}\n${line}`, () => strokeOutlineData(paper, line, sl, vw)?.d ?? null);
     };
     d = combineData(
       paper,

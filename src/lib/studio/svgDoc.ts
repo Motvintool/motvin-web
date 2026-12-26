@@ -412,6 +412,21 @@ const LOCAL_REF = /^url\(#[A-Za-z][\w-]{0,63}\)$/;
 const BLEND_STYLE =
   /^mix-blend-mode:\s*(multiply|screen|overlay|darken|lighten|color-dodge|color-burn|hard-light|soft-light|difference|exclusion|hue|saturation|color|luminosity);?$/;
 
+/**
+ * Whether a picture's data is safe to keep. A photo's data is megabytes and this runs on every redraw (a drag), so
+ * the answer for each big picture is remembered: checking it each time made dragging anything in that file lag.
+ */
+const checkedHrefs = new Map<string, boolean>();
+function safeImageHref(value: string): boolean {
+  if (value.length < 20000) return SAFE_IMAGE_HREF.test(value.trim());
+  const known = checkedHrefs.get(value);
+  if (known !== undefined) return known;
+  const ok = SAFE_IMAGE_HREF.test(value.trim());
+  if (checkedHrefs.size >= 16) checkedHrefs.delete(checkedHrefs.keys().next().value!);
+  checkedHrefs.set(value, ok);
+  return ok;
+}
+
 /** Whether an attribute may be kept: allowed for its tag, with a safe value (a fill or stroke may name a gradient here). */
 export function keepAttr(tag: string, name: string, value: string): boolean {
   if (GRADIENT_TAGS.has(tag)) return GRADIENT_ATTRS.has(name) && safeValue(value) && (name !== 'id' || /^[A-Za-z][\w-]{0,63}$/.test(value));
@@ -420,7 +435,7 @@ export function keepAttr(tag: string, name: string, value: string): boolean {
   // A clip, mask or filter may only point at one in the same file.
   if (name === 'clip-path' || name === 'mask' || name === 'filter') return LOCAL_REF.test(value.trim());
   // An image layer's picture: embedded data only; how it fills its box (Figma's Fill / Fit / Stretch).
-  if (tag === 'image' && name === 'href') return SAFE_IMAGE_HREF.test(value.trim());
+  if (tag === 'image' && name === 'href') return safeImageHref(value);
   if (tag === 'image' && name === 'preserveAspectRatio') return /^(none|xMidYMid (meet|slice))$/.test(value.trim());
   if (!ALLOWED_ATTRS.has(name)) return false;
   if ((name === 'fill' || name === 'stroke') && LOCAL_REF.test(value.trim())) return true;

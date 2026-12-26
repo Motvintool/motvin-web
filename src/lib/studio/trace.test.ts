@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parsePath, pathBounds } from './pathData';
+import { loadPaper } from './boolean';
 import { maskLoops, quantize, traceImage, type Pixels } from './trace';
 
 /** A test picture: `paint(x, y)` gives each pixel's colour (or null: see-through). */
@@ -50,5 +51,58 @@ describe('image trace', () => {
       expect(Math.min(x0, y0)).toBeGreaterThanOrEqual(95);
       expect(Math.max(x1, y1)).toBeLessThanOrEqual(305);
     }
+  });
+
+  it('traces a black logo on white with one colour and No white as black, not a grey square', async () => {
+    const px = picture(60, 60, (x, y) => ((x - 30) ** 2 + (y - 30) ** 2 < 15 ** 2 ? [10, 10, 10] : [255, 255, 255]));
+    const out = await traceImage(px, { colors: 1, detail: 'medium', ignoreWhite: true }, { x: 0, y: 0, width: 60, height: 60 });
+    expect(out.match(/<path/g)).toHaveLength(1);
+    expect(out).toContain('fill="#0a0a0a"');
+    const [x0, y0, x1, y1] = pathBounds(parsePath(out.match(/ d="([^"]+)"/)![1]))!;
+    expect(x1 - x0).toBeLessThan(45); // the dot, not the whole 60px picture
+    expect(y1 - y0).toBeLessThan(45); // the dot, not the whole 60px picture
+  });
+
+  it('draws a round shape with few curves', async () => {
+    const px = picture(200, 200, (x, y) => ((x - 100) ** 2 + (y - 100) ** 2 < 70 ** 2 ? [0, 0, 0] : null));
+    const out = await traceImage(px, { colors: 1, detail: 'high', ignoreWhite: true }, { x: 0, y: 0, width: 200, height: 200 });
+    expect((out.match(/[cC]/g) ?? []).length).toBeLessThanOrEqual(8);
+  });
+
+  it('gives a soft-edged dot no grey slivers when asked for more colours than it has', async () => {
+    // Anti-aliased like a real picture: the edge pixels are greys between black and white.
+    const px = picture(360, 120, (x, y) => {
+      let edge = Infinity;
+      for (let k = 0; k < 5; k++) edge = Math.min(edge, Math.hypot(x + 0.5 - 40 - k * 60, y + 0.5 - 60) - 21);
+      const v = Math.round(Math.max(0, Math.min(1, edge / 1.5 + 0.5)) * 255);
+      return [v, v, v];
+    });
+    const out = await traceImage(px, { colors: 4, detail: 'medium', ignoreWhite: true }, { x: 0, y: 0, width: 360, height: 120 });
+    expect(out.match(/<path/g)).toHaveLength(1);
+    expect(out.match(/M/g)).toHaveLength(5);
+  });
+
+  it('keeps a thin line of its own colour', async () => {
+    // A red ring 2px wide round a black dot, on white: red isn't a mix of black and white, so it stays.
+    const px = picture(120, 120, (x, y) => {
+      const r = Math.hypot(x + 0.5 - 60, y + 0.5 - 60);
+      return r < 20 ? [0, 0, 0] : r < 22 ? [220, 30, 30] : [255, 255, 255];
+    });
+    const out = await traceImage(px, { colors: 3, detail: 'medium', ignoreWhite: true }, { x: 0, y: 0, width: 120, height: 120 });
+    expect(out).toMatch(/fill="#dc1e1e"/);
+  });
+
+  it('keeps small dots round at every detail (no flat sides)', async () => {
+    const paper = await loadPaper();
+    for (const r of [8, 12, 16, 22, 30])
+      for (const detail of ['low', 'medium', 'high'] as const) {
+        const px = picture(120, 120, (x, y) => ((x + 0.5 - 60) ** 2 + (y + 0.5 - 60) ** 2 < r * r ? [0, 0, 0] : [255, 255, 255]));
+        const out = await traceImage(px, { colors: 2, detail, ignoreWhite: true }, { x: 0, y: 0, width: 120, height: 120 });
+        const dot = new paper.Path({ pathData: out.match(/ d="([^"]+)"/)![1], insert: false });
+        for (let s = 0; s < 100; s++) {
+          const q = dot.getPointAt((dot.length * s) / 100);
+          expect(Math.abs(Math.hypot(q.x - 60, q.y - 60) - r)).toBeLessThan(2.5);
+        }
+      }
   });
 });

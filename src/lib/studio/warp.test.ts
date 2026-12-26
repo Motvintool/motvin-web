@@ -27,6 +27,16 @@ describe('transform and warp', () => {
     }
   });
 
+  it('waves a flat straight line', async () => {
+    const LINE = doc('<line x1="10" y1="50" x2="90" y2="50" stroke="#000" stroke-width="4" />');
+    const out = await warpShapes(LINE, ids(LINE), 'wave', 40);
+    const d = out.source.match(/ d="([^"]+)"/)?.[1] ?? '';
+    const ys = (d.match(/-?\d+(\.\d+)?/g) ?? []).map(Number).filter((_, i) => i % 2 === 1);
+    // The line now goes up and down around its old height, and keeps its stroke.
+    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(4);
+    expect(out.source).toMatch(/stroke="#000"/);
+  });
+
   it('keeps live mirrors and shadows up to date', () => {
     const [a] = ids(SQ);
     const live = addLive(SQ, [a], { kind: 'mirror', axis: 'h' });

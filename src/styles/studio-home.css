@@ -700,3 +700,66 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 }
 .sth-side-search-box input::placeholder { color: var(--st-placeholder); }
 .sth-side-search-box input::-webkit-search-cancel-button { display: none; }
+
+/* File cards: the original preview card, with the file's icon beside its name and edit time (like Figma's). */
+.sth-card-meta { display: flex; align-items: center; gap: 10px; }
+.sth-card-meta .sth-tool-tile { border-radius: 6px; }
+.sth-card-meta .sth-tool-tile svg { width: 14px; height: 14px; }
+.sth-card-text { flex: 1; min-width: 0; }
+.sth-row-name .sth-tool-tile { border-radius: 5px; }
+.sth-row-name .sth-tool-tile svg { width: 12px; height: 12px; }
+
+/* Favourite star, like Figma's: shows on hover, stays (filled) once a file is starred. */
+.sth-app .sth-star {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sth-muted);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity var(--sth-ease), color var(--sth-ease);
+}
+.sth-app .sth-star svg { width: 16px; height: 16px; }
+.sth-app .sth-star:hover { color: var(--sth-ink); background: rgba(var(--st-ink-rgb), 0.06); }
+.sth-card:hover .sth-star, .sth-row:hover .sth-star, .sth-app .sth-star:focus-visible, .sth-app .sth-star.is-on { opacity: 1; }
+.sth-app .sth-star.is-on { color: #f5b83d; }
+.sth-app .sth-star.is-on svg path { fill: currentColor; }
+/* On a card, the star sits on the preview's top right, a small dark tile like Figma's. */
+.sth-app .sth-star--card {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--st-surface);
+  color: var(--sth-ink);
+  box-shadow: 0 0 0 1px var(--sth-edge), 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+.sth-app .sth-star--card:hover { background: var(--st-surface); color: var(--sth-ink); box-shadow: 0 0 0 1px var(--sth-edge-hover), 0 2px 6px rgba(0, 0, 0, 0.25); }
+.sth-app .sth-star--card.is-on, .sth-app .sth-star--card.is-on:hover { color: #f5b83d; }
+/* Star tile: light frosted glass over the preview, so it reads on dark and light drawings alike. */
+.sth-app .sth-star--card,
+.sth-app .sth-star--card:hover {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(18, 18, 22, 0.55);
+  color: rgba(255, 255, 255, 0.92);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.sth-app .sth-star--card:hover { background: rgba(18, 18, 22, 0.75); }
+.sth-app .sth-star--card svg { width: 15px; height: 15px; }
+/* Touch screens have no hover: keep every file's star in reach. */
+@media (hover: none) {
+  .sth-app .sth-star { opacity: 1; }
+}

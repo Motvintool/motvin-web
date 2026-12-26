@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addPath, appendPoint, penBend } from './edit';
+import { addPath, appendPoint, closePath, dropLonePath, penBend } from './edit';
 import { attr, parseSvg } from './svgDoc';
 
 const d = (source: string) => attr(parseSvg(source).shapes[0], 'd');
@@ -24,5 +24,22 @@ describe('pen curves (click and drag, like Figma)', () => {
 
   it('dragging the first point changes nothing yet (its handle waits for the next piece)', () => {
     expect(penBend(start.source, id, [5, 12])).toBe(start.source);
+  });
+});
+
+describe('pen leaves no lone points behind (like Figma)', () => {
+  const base = '<svg viewBox="0 0 24 24"><path d="M2 2 8 2 8 8Z" /></svg>';
+  it('a path of one click goes when the pen moves on', () => {
+    const one = addPath(base, [12, 12]);
+    const next = dropLonePath(one.source, one.select![0]);
+    expect(parseSvg(next!).shapes.map((n) => attr(n, 'd'))).toEqual(['M2 2 8 2 8 8Z']);
+  });
+  it('a drawn path stays, open or closed', () => {
+    const one = addPath(base, [12, 12]);
+    const id = one.select![0];
+    const two = appendPoint(one.source, id, [20, 12]);
+    expect(dropLonePath(two, id)).toBeNull();
+    expect(dropLonePath(closePath(appendPoint(two, id, [20, 20]), id), id)).toBeNull();
+    expect(dropLonePath(base, parseSvg(base).shapes[0].id)).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { loadPaper } from './boolean';
-import { BOOL_OFF_ATTR, flattenBool, makeBoolGroup, refreshBool, releaseBool } from './boolLive';
+import { BOOL_OFF_ATTR, flattenBool, makeBoolGroup, paintTargetsOf, refreshBool, releaseBool } from './boolLive';
 import { applyEdits, attr, parseSvg } from './svgDoc';
 
 const two = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
@@ -132,5 +132,24 @@ describe('exporting a boolean group', () => {
     expect(Math.max(...xs)).toBeGreaterThan(21);
     expect(attr(made, 'fill')).toBe('#f00');
     expect(doc.shapes.length).toBe(3);
+  });
+
+  it('paints a whole boolean group and loose shapes picked together', () => {
+    const three = two.replace('</svg>', '  <circle cx="90" cy="90" r="5" />\n</svg>');
+    const [a, b] = ids(three);
+    const r = makeBoolGroup(three, [a, b], 'subtract');
+    const doc = parseSvg(r.source);
+    const g = doc.nodes.find((n) => attr(n, 'data-mvs-bool') === 'subtract')!;
+    const rects = doc.shapes.filter((s) => s.tag === 'rect').map((s) => s.id);
+    const circle = doc.shapes.find((s) => s.tag === 'circle')!.id;
+    const all = doc.shapes.filter((s) => s.tag !== 'path' || attr(s, 'data-mvs-made') !== 'bool').map((s) => s.id);
+    const made = result(r.source)!.id;
+    const picked = paintTargetsOf(doc, [...all, made]);
+    expect(picked.groups).toEqual([g.id]);
+    expect(picked.loose).toEqual([circle]);
+    expect(picked.ids).toEqual(expect.arrayContaining([rects[0], circle]));
+    expect(picked.ids).toHaveLength(2);
+    // Only part of the group picked: each shape stays itself.
+    expect(paintTargetsOf(doc, [rects[1], circle])).toEqual({ ids: [rects[1], circle], groups: [], loose: [rects[1], circle] });
   });
 });

@@ -20,6 +20,7 @@ import {
   type IconAsset,
 } from '@/lib/studio/assets';
 import { iconSize } from '@/lib/studio/edit';
+import { iconFont } from '@/lib/studio/iconFont';
 import { slugName } from '@/lib/studio/share';
 import { NumberField, Row, Section, Segmented } from './EditPanel';
 import { ContextMenu, type MenuItem } from './MenuBar';
@@ -244,6 +245,31 @@ export function AssetsPanel({ icon, all, fileName, save, flash }: Props) {
           </div>
         </Section>
       )}
+
+      {/* An icon set as one font: a glyph per icon, with its CSS classes. */}
+      <Section title="Icon font">
+        <p className="mvs-assets-note">
+          {all.length > 1 ? `All ${all.length} icons` : 'This icon'} as one font (.otf), with CSS classes. Strokes are outlined; hidden layers and guides stay
+          out.
+        </p>
+        <div className="mvs-side-actions">
+          <button
+            type="button"
+            className="mvs-side-btn"
+            disabled={busy !== null}
+            onClick={() =>
+              void run('font', async () => {
+                const out = await iconFont(all.length ? all : [icon], fileName || icon.name);
+                if (!out) throw new Error('empty');
+                flash(`Icon font with ${out.glyphs.length} icon${out.glyphs.length === 1 ? '' : 's'}`);
+                return out;
+              })
+            }
+          >
+            {busy === 'font' ? 'Making font…' : 'Download icon font'}
+          </button>
+        </div>
+      </Section>
 
       <ContextMenu at={menu?.at ?? null} items={menu?.items ?? []} onClose={() => setMenu(null)} />
     </>

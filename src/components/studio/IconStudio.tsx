@@ -1,9 +1,10 @@
 'use client';
 
+import { constructionCircle } from '@/lib/studio/construct';
 import { layoutValue, scaleLayout, withLayout, type LayoutGrid } from '@/lib/studio/layoutGrid';
 import { THEME_OPTIONS, iconInk, useStudioTheme } from '@/lib/studio/theme';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAuthModal } from '@/components/shared/AuthModal';
 import { useOwner } from '@/components/studio-home/common';
 import {
@@ -32,6 +33,7 @@ import {
   deletePoint,
   deletePoints,
   closePath,
+  dropLonePath,
   penBend,
   movePointsIn,
   flipNodes,
@@ -113,9 +115,11 @@ import {
 } from '@/lib/studio/warp';
 import { imageAngle, shapeHandles, shapeToPathData } from '@/lib/studio/shapes';
 import { continueFrom, joinEnds, openEnds } from '@/lib/studio/points';
+import { hidePictures, showPictures } from '@/lib/studio/pictureKeys';
 import { CODE_FORMATS, codeFor, componentName, decodeValue, exportSvg, slugName, studioHref, type CodeFormat } from '@/lib/studio/share';
 import {
   appendToRootEdit,
+  insertAfterEdit,
   applyEdits,
   attr,
   inherited,
@@ -135,6 +139,7 @@ import { convertToStroke, strokeTargets } from '@/lib/studio/centerline';
 import { prettifySvg, tidySvg } from '@/lib/studio/tidy';
 import {
   CanvasPanel,
+  PictureSection,
   EditPanel,
   LOGO_GROUPS,
   LogoGroupPanel,
@@ -148,7 +153,7 @@ import {
   type StyleTools,
 } from './EditPanel';
 import { gradientOf, mirrorCopy, repeatAround, setGradient } from '@/lib/studio/logo';
-import { imageLayerData, isImageFile, placeImage, referencePixels, type Reference } from '@/lib/studio/reference';
+import { imageLayerData, isImageFile, layerPixels, placeImage, referencePixels, type Reference } from '@/lib/studio/reference';
 import {
   addImageRect,
   anchorTiles,
@@ -291,6 +296,9 @@ const isEmptyBoard = (source: string) => /^\s*<svg\b[^>]*\sdata-mvs-empty="1"/.t
 const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 const noSubscribe = () => () => {};
 
+/** Shapes that become paths for point editing (a double-click converts them). */
+const SHAPE_ONLY_TAGS = new Set(['rect', 'circle', 'ellipse', 'line', 'polygon', 'polyline']);
+
 function download(href: string, filename: string) {
   const a = document.createElement('a');
   a.href = href;
@@ -358,6 +366,13 @@ const packPics = (src: string) =>
 const unpackPics = (src: string) => (src.includes('mvs-pic:') ? src.replace(/mvs-pic:\d+/g, (k) => PIC_DATA.get(k) ?? k) : src);
 const packFrames = (frames: StudioFrame[]) => frames.map((f) => (f.source.length < 4096 ? f : { ...f, source: packPics(f.source) }));
 const unpackFrames = (frames: StudioFrame[]) => frames.map((f) => (f.source.includes('mvs-pic:') ? { ...f, source: unpackPics(f.source) } : f));
+const PHONE = '(max-width: 640px)';
+const subscribePhone = (on: () => void) => {
+  const q = window.matchMedia(PHONE);
+  q.addEventListener('change', on);
+  return () => q.removeEventListener('change', on);
+};
+const phoneNow = () => window.matchMedia(PHONE).matches;
 const freshHistory = () => ({ past: [] as Snapshot[], future: [] as Snapshot[], lastKey: null as string | null, lastAt: 0 });
 const newFrameId = () => `icon-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 /** What the file store keeps, as one string, to tell whether anything changed since the last save. */
@@ -406,6 +421,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     if (file) document.title = `${fileName.trim() || 'Untitled'} · Motvin Studio`;
   }, [file, fileName]);
   const [projectId, setProjectId] = useState(() => file?.projectId ?? null);
+
   // Icon or logo: a logo is a free canvas, so nothing snaps to the pixel grid.
   const [kind, setKind] = useState<StudioTool>(() => file?.tool ?? 'icon');
   const [swatches, setSwatches] = useState<string[]>(() => file?.swatches ?? []);
@@ -428,6 +444,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   const [pixelPreview, setPixelPreview] = useState<0 | 1 | 2>(0);
   /** Layout grids shown (⌃G), like Figma's. */
   const [showLayout, setShowLayout] = useState(true);
+  /** Curvature comb over the picked shapes (View menu), to see how smoothly curves flow. */
+  const [showComb, setShowComb] = useState(false);
   /** Symmetry drawing: freehand and curvature lines are mirrored across the frame's middle as you draw. */
   const [symmetry, setSymmetry] = useState(false);
   /** The Curvature tool's path being drawn and the points it goes through. */
@@ -498,6 +516,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   // Pointing at Split: the canvas shows the pieces it will make.
   const [splitHover, setSplitHover] = useState(false);
   const [penPath, setPenPath] = useState<number | null>(null);
+  // The undo steps there were just after the pen's last new path started (its first click).
+  const loneStep = useRef<{ id: number; steps: number } | null>(null);
   /** The pen's last point was dragged into a curve: the handle the next piece leaves along (Figma's pen). */
   const penOut = useRef<Point | null>(null);
   const [codeFormat, setCodeFormat] = useState<CodeFormat>('svg');
@@ -516,6 +536,9 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   const [contextAt, setContextAt] = useState<{ x: number; y: number } | null>(null);
   /** Figma's ⌘\: the panels and toolbars hide, leaving only the canvas. */
   const [uiHidden, setUiHidden] = useState(false);
+  /** Figma's collapsed panels (⇧⌘\): the side panels fold away and the top bar's ends float over the canvas. */
+  const [panelsCollapsed, setPanelsCollapsed] = useState(false);
+  const collapsePanels = useCallback(() => setPanelsCollapsed(true), []);
   /** Screen to canvas pixels, from the viewport (for Paste here). */
   const toCanvasRef = useRef<((clientX: number, clientY: number) => Point) | null>(null);
   const closeContext = useCallback(() => setContextAt(null), []);
@@ -593,7 +616,10 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     return last && last.cmd !== 'Z' ? last.end : null;
   }, [doc, penPath, tool]);
   const viewBox = viewBoxOf(doc);
-  const svgOut = useMemo(() => exportSvg(doc), [doc]);
+  // The file as exported (Copy, Download, Code) follows a step behind while you drag: exported on every frame, a file
+  // with a big photo lagged.
+  const outDoc = useDeferredValue(doc);
+  const svgOut = useMemo(() => exportSvg(outDoc), [outDoc]);
 
   const shapeIds = useMemo(() => new Set(doc.shapes.map((n) => n.id)), [doc]);
   // Drop selected ids that no longer point at an element (after typing in the source).
@@ -615,7 +641,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     setToast(message);
     window.setTimeout(() => setToast((t) => (t === message ? null : t)), 1800);
   }, []);
-
   /* ---------------------------------------------------------- history */
 
   /** The file as it is now, for the undo history. */
@@ -822,16 +847,21 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   const liveFrame = useRef(0);
   const live = useCallback(
     (next: string) => {
+      // Big pictures are short keys while the steps below read the file (each reads it whole), then put back: with
+      // a photo in the file, every frame of a drag lagged.
       // Boolean results follow the drag too, like Figma.
       let out = nameLayers(
         refreshVariables(
-          refreshSymbols(refreshBool(refreshLive(refreshVariables(unlinkChanged(sourceRef.current, next), varsRef.current))), externalMasters()),
+          refreshSymbols(
+            refreshBool(refreshLive(refreshVariables(unlinkChanged(hidePictures(sourceRef.current), hidePictures(next)), varsRef.current))),
+            externalMasters(),
+          ),
           varsRef.current,
         ),
         otherFreeNames(),
       );
       // Drawing on an empty canvas: the shape shows (as a free layer) from the first move, not on release.
-      out = keepPictures(leaveEmpty(out));
+      out = showPictures(keepPictures(leaveEmpty(out)));
       sourceRef.current = out;
       if (liveFrame.current) return;
       liveFrame.current = requestAnimationFrame(() => {
@@ -875,6 +905,10 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     // The step's own selection comes back too, also when undo goes back to another artboard.
     if (snap.selection) setSelection(snap.selection);
     else if (switched) setSelection(FRAME_SELECTION);
+    // Undo back past the double-click that made the shapes paths: the rectangle (circle, line…) is back, and point
+    // editing ends with it, like Figma's.
+    const back = parseSvg(sourceRef.current);
+    if ((snap.selection?.ids ?? []).some((id) => SHAPE_ONLY_TAGS.has(back.nodes[id]?.tag ?? ''))) setVector(null);
     if (snap.variables && snap.variables !== varsRef.current) {
       varsRef.current = snap.variables;
       setVariablesState(snap.variables);
@@ -1008,23 +1042,29 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       alive = false;
     };
   }, [file]);
-  const newFolder = async (folderName: string) => {
-    if (!file) return;
-    const made = await createProject(file.owner, folderName);
-    setFolders((list) => [...(list ?? []), made].sort((a, b) => a.name.localeCompare(b.name)));
-    moveToFolder(made.id);
-    flash(`Moved to ${made.name}`);
-  };
+  const moveToFolder = useCallback(
+    (id: string | null) => {
+      if (!file) return;
+      setProjectId(id);
+      void updateFile(file.owner, file.id, { projectId: id }, { touch: false });
+    },
+    [file],
+  );
+  const newFolder = useCallback(
+    async (folderName: string) => {
+      if (!file) return;
+      const made = await createProject(file.owner, folderName);
+      setFolders((list) => [...(list ?? []), made].sort((a, b) => a.name.localeCompare(b.name)));
+      moveToFolder(made.id);
+      flash(`Moved to ${made.name}`);
+    },
+    [file, moveToFolder, flash],
+  );
   const changeKind = (k: StudioTool) => {
     if (!file || k === kind) return;
     setKind(k);
     void updateFile(file.owner, file.id, { tool: k }, { touch: false });
     flash(k === 'logo' ? 'Logo: free canvas, no pixel snapping' : 'Icon: snaps to the pixel grid');
-  };
-  const moveToFolder = (id: string | null) => {
-    if (!file) return;
-    setProjectId(id);
-    void updateFile(file.owner, file.id, { projectId: id }, { touch: false });
   };
 
   /* ----------------------------------------------------------- frames */
@@ -1775,6 +1815,9 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   );
   // Figma's gradient handles: on the picked shape while its Fill (or Stroke) card is open and it has a gradient.
   const paintEdit = useSyncExternalStore(subscribePaintOpen, paintOpen, paintOpenServer);
+  // The phone card's picture is made only on a phone: made on every change (hidden on a computer), a file with a big
+  // photo lagged on every drag.
+  const onPhone = useSyncExternalStore(subscribePhone, phoneNow, () => false);
   const gradStart = useRef<string | null>(null);
   const gradHandles = (() => {
     const id = sel.ids[0];
@@ -1929,8 +1972,53 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       },
+      tracing,
+      onTrace: (id: number, opts: TraceOptions) => {
+        if (tracing) return;
+        const d = parseSvg(sourceRef.current);
+        const n = d.nodes[id];
+        if (!n) return;
+        // The picture as it shows in its shape: an image fill (in its mode, crop and turn) or an <image> element.
+        const f = n.tag === 'image' ? null : imageFillOf(d, n);
+        let src: { href: string; box: [number, number, number, number]; place: [number, number, number, number]; turn: number } | null = null;
+        if (f) {
+          const b = fillBox(n);
+          if (b) src = { href: f.href, box: b, place: picturePlacement(f, b), turn: f.turn };
+        } else if (n.tag === 'image') {
+          const [x, y, w, h] = ['x', 'y', 'width', 'height'].map((k) => parseFloat(attr(n, k) ?? '0') || 0);
+          if (w > 0 && h > 0) src = { href: attr(n, 'href') ?? attr(n, 'xlink:href') ?? '', box: [x, y, x + w, y + h], place: [x, y, w, h], turn: 0 };
+        }
+        if (!src?.href) return flash('This picture can’t be traced');
+        setTracing(true);
+        void layerPixels(src.href, src.box, src.place, src.turn, traceSize(opts.detail))
+          .then((px) => traceImage(px, opts, { x: src.box[0], y: src.box[1], width: src.box[2] - src.box[0], height: src.box[3] - src.box[1] }))
+          .then((markup) => {
+            if (!markup) return flash('Nothing to trace: try more colours');
+            const now = sourceRef.current;
+            const d2 = parseSvg(now);
+            const node = d2.nodes[id];
+            if (!node) return;
+            // Right above the picture, turned and moved with it (its own transform); the artboard's picture: on top.
+            const t = node.parent !== null ? attr(node, 'transform') : undefined;
+            const shapes = roundTraced(t ? markup.replace('<g data-name="Trace">', `<g data-name="Trace" transform="${t}">`) : markup);
+            const edit = node.parent === null ? appendToRootEdit(d2, shapes) : insertAfterEdit(now, node, shapes);
+            if (!edit) return;
+            const added = applyEdits(now, [edit]);
+            const after = parseSvg(added);
+            // The new group: the element that starts where the inserted markup does.
+            const at = edit.start + edit.text.indexOf('<');
+            const traced = after.nodes.find((x) => x.start === at)?.id;
+            // The picture is hidden, so the shapes read on their own (its eye in Layers brings it back).
+            const next = node.parent === null ? added : setAttrsOn(added, [id], { visibility: 'hidden' });
+            commit(next);
+            // Its shapes picked (a selection holds shapes, not groups).
+            setSelection({ ids: traced !== undefined ? (after.nodes[traced]?.children ?? []) : [], point: null });
+          })
+          .catch(() => flash('Could not trace that picture'))
+          .finally(() => setTracing(false));
+      },
     }),
-    [commit, cropImage, cropOn],
+    [commit, cropImage, cropOn, tracing, flash],
   );
   // A picture has no outline to edit: path tools leave image layers alone (they'd only find a rectangle there).
   const pickedImage = sel.ids.some((id) => doc.nodes[id] && shapesWithin(doc, doc.nodes[id]).some((s) => doc.nodes[s]?.tag === 'image'));
@@ -2142,7 +2230,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           const after = parseSvg(next);
           const root = after.root;
           const id = root?.children[root.children.length - 1];
-          applyResult({ source: next, select: id !== undefined ? [id] : [] });
+          // The traced shapes picked (a selection holds shapes, not their group).
+          applyResult({ source: next, select: id !== undefined ? (after.nodes[id]?.children ?? []) : [] });
           // The picture dims so the traced shapes read on top of it.
           saveReference({ ...reference, opacity: Math.min(reference.opacity, 0.25) });
         })
@@ -2178,7 +2267,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   }, [sel, commit, flash]);
 
   // The layer list's handlers and icons stay the same object between edits, so it only redraws when it changes.
-  const addLayerFrame = useCallback(() => addFrame(false), [addFrame]);
   const toggleVisible = useCallback(
     (id: number, visible: boolean) => {
       // A shape in a boolean group: its eye leaves it out of the result (it is never drawn itself).
@@ -2720,6 +2808,18 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     }
   }, [noImages, sel, applyResult, flash]);
   /** Logo files: Illustrator-like repeat, mirror and offset for the picked shapes, around the logo's centre. */
+  /** Construction circles: the smallest circle round the picked shapes, or the biggest inside them (logo building). */
+  const addCircle = useCallback(
+    async (mode: 'around' | 'inside') => {
+      const ids = selectionRef.current.ids;
+      if (!ids.length) return;
+      const out = await constructionCircle(sourceRef.current, ids, mode);
+      if (out.source === sourceRef.current) return flash(mode === 'inside' ? 'Pick a closed shape' : 'Nothing to circle');
+      applyResult(out);
+    },
+    [applyResult, flash],
+  );
+
   /** Type on a path (the picked path, which the words then replace) or round a circle fitted to the words. */
   const textOnPath = useCallback(async (src: string, ids: number[], circle: boolean) => {
     const d0 = parseSvg(src);
@@ -3339,6 +3439,11 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         const node = parseSvg(src).nodes[penPath];
         const segs0 = parsePath(attr(node, 'd') ?? '');
         const start = segs0[0]?.end;
+        const last = segs0[segs0.length - 1]?.end;
+        const same = (q?: Point) => !!q && q[0] === at[0] && q[1] === at[1];
+        // A click on the point just placed, or on the first point before there are enough to close, adds nothing
+        // (it would only stack a second point on the first, as a click snapped onto it did).
+        if (same(last) || (same(start) && segs0.length < 3)) return;
         // Clicking the first point again closes the path (needs at least two more points), like Figma.
         if (start && segs0.length >= 3 && start[0] === at[0] && start[1] === at[1]) {
           // A curve dragged out of the last point bends the closing piece too.
@@ -3387,11 +3492,36 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       const result = addPath(src, at);
       commit(result.source);
       const id = result.select?.[0] ?? null;
+      loneStep.current = id === null ? null : { id, steps: history.current.past.length };
       setPenPath(id);
       if (id !== null) setSelection({ ids: [id], point: { id, key: '0:end' } });
     },
     [penPath, commit],
   );
+  // When the pen moves on from a path (Esc, Enter, another tool, closing), a path that is still just its first point
+  // goes, like Figma: one click (or a click after a path closed early) left a point that drew nothing.
+  // Only in the icon it was drawn in: opening another icon also ends the pen, and its ids are another file's.
+  const penWas = useRef<{ id: number; frame: string } | null>(null);
+  useEffect(() => {
+    const was = penWas.current;
+    penWas.current = penPath === null ? null : { id: penPath, frame: activeRef.current };
+    if (!was || was.id === penPath || was.frame !== activeRef.current) return;
+    const next = dropLonePath(sourceRef.current, was.id);
+    if (next === null) return;
+    const h = history.current;
+    const steps = h.past.length;
+    commit(next);
+    setSelection(EMPTY_SELECTION);
+    // The click that placed the point and its going add up to nothing: neither stays an undo step (when nothing came
+    // between them), so Undo goes straight to what was drawn before.
+    const lone = loneStep.current;
+    loneStep.current = null;
+    if (lone?.id === was.id && steps === lone.steps && h.past.length === steps + 1) {
+      h.past.splice(-2);
+      h.lastKey = null;
+      setCounts({ past: h.past.length, future: h.future.length });
+    }
+  }, [penPath, commit]);
   // The free-layer tools call the latest of these (they run just after the new free layer opens).
   useEffect(() => {
     freeTools.current = { pen: penClick, curve: curveClick, text: textClick, hand: freehand };
@@ -3766,6 +3896,12 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         return;
       }
       if (typing) return;
+      if (mod && e.shiftKey && (e.code === 'Backslash' || e.key === '|')) {
+        // Figma's ⇧⌘\: fold the side panels away, or bring them back.
+        e.preventDefault();
+        setPanelsCollapsed((v) => !v);
+        return;
+      }
       if (mod && (e.key === '\\' || e.key === '.')) {
         // Figma's ⌘\ (and ⌘.): show or hide the panels and toolbars.
         e.preventDefault();
@@ -4326,6 +4462,9 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         { kind: 'separator' },
         { label: 'Flip horizontal', shortcut: '⇧H', onSelect: () => flip('h'), disabled: !hasSel },
         { label: 'Flip vertical', shortcut: '⇧V', onSelect: () => flip('v'), disabled: !hasSel },
+        { kind: 'separator' },
+        { label: 'Circle around selection', onSelect: () => void addCircle('around'), disabled: !hasSel },
+        { label: 'Circle inside shape', onSelect: () => void addCircle('inside'), disabled: !hasSel },
       ],
     },
     // Logos: the panel's effects as menu commands too, so ⌘K finds them by name.
@@ -4392,6 +4531,12 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         { label: 'Outline', shortcut: `${mod}Y`, onSelect: () => setOutlineView((v) => !v), checked: outlineView },
         { label: 'Pixel preview 1x', shortcut: '⌃P', onSelect: () => setPixelPreview((v) => (v === 1 ? 0 : 1)), checked: pixelPreview === 1 },
         { label: 'Pixel preview 2x', onSelect: () => setPixelPreview((v) => (v === 2 ? 0 : 2)), checked: pixelPreview === 2 },
+        {
+          label: 'Curvature comb',
+          // paper.js measures the curves: load it first, then show.
+          onSelect: () => (showComb ? setShowComb(false) : void loadPaper().then(() => setShowComb(true))),
+          checked: showComb,
+        },
         { label: 'Layout grids', shortcut: mod === '⌘' ? '⌃G' : 'Ctrl+Shift+4', onSelect: () => setShowLayout((v) => !v), checked: showLayout },
         { label: 'Collapse layers', shortcut: '⌥L', onSelect: () => setCollapseSignal((v) => v + 1) },
         { label: 'Keyboard shortcuts', shortcut: '⌃⇧?', onSelect: () => setKeysOpen(true) },
@@ -4544,6 +4689,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           { kind: 'separator' },
           { label: 'Zoom to fit', shortcut: `${mod}0`, onSelect: () => setFitSignal((n) => n + 1) },
           { label: uiHidden ? 'Show UI' : 'Hide UI', shortcut: `${mod}\\`, onSelect: () => setUiHidden((v) => !v) },
+          { label: panelsCollapsed ? 'Expand panels' : 'Collapse panels', shortcut: `⇧${mod}\\`, onSelect: () => setPanelsCollapsed((v) => !v) },
         ];
 
   /** The top bar's Insert and Shapes menus (built when opened). */
@@ -4762,7 +4908,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
 
   return (
     <div
-      className={`mvs-app${uiHidden ? ' is-ui-hidden' : ''}`}
+      className={`mvs-app${uiHidden ? ' is-ui-hidden' : ''}${panelsCollapsed ? ' is-panels-collapsed' : ''}`}
       onContextMenu={(e) => {
         // Like Figma and Framer: the browser's own menu never shows in the editor (top bar, panels,
         // empty spots), only in text boxes, where copy and paste are useful.
@@ -4793,7 +4939,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         <div className="mvs-phone-card">
           <div className="mvs-phone-preview">
             {/* eslint-disable-next-line @next/next/no-img-element -- the icon itself, as an SVG data URI */}
-            <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgOut.replace(/currentColor/g, iconInk(shade)))}`} alt="" />
+            {onPhone && <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgOut.replace(/currentColor/g, iconInk(shade)))}`} alt="" />}
           </div>
           <strong>{file ? fileName || name : name}</strong>
           <p>Editing works on a computer or tablet. Open this link on a bigger screen to keep designing.</p>
@@ -4819,6 +4965,21 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
             quick={quickItems}
             menus={menus}
           />
+          {/* Folded panels: the pill names the file, like Figma's. */}
+          <span className="mvs-collapsed-name">{file ? fileName : name}</span>
+          <button
+            type="button"
+            className="mvs-icon-btn mvs-panels-btn"
+            onClick={() => setPanelsCollapsed((v) => !v)}
+            aria-label={panelsCollapsed ? 'Expand panels' : 'Collapse panels'}
+            aria-pressed={panelsCollapsed}
+            data-tip={`${panelsCollapsed ? 'Expand' : 'Collapse'} panels ⇧${mod}\\`}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3.5" y="5" width="17" height="14" rx="2.5" />
+              <path d="M9.5 5v14" />
+            </svg>
+          </button>
           {/* Logo tools, like Spline's top bar: each opens its own panel, so the side panel stays short. */}
           {kind === 'logo' && (
             <div className="mvs-top-tabs" role="toolbar" aria-label="Logo tools" ref={logoTabsRef}>
@@ -5002,7 +5163,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           frames={emptyBoard ? [] : layerFrames}
           activeId={activeId}
           onActivate={activateFrame}
-          onAddFrame={addLayerFrame}
           onRename={renameIcon}
           selection={sel}
           onSelect={select}
@@ -5022,6 +5182,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           pageId={pageId}
           onOpenPage={openPage}
           onAddPage={addPage}
+          onCollapse={collapsePanels}
           onRenamePage={renamePage}
           onPageMenu={openPageMenu}
           onMovePage={movePage}
@@ -5074,6 +5235,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           gradHandles={gradHandles}
           scaleTool={scaleOn}
           showLayout={showLayout}
+          showComb={showComb}
           onDropLayers={dropLayers}
           onActivate={activateFrame}
           onMoveFrame={moveFrame}
@@ -5196,6 +5358,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           artboards={
             tool === 'artboard' ? (
               <ArtboardPresets kind={kind} onPick={(p) => addArtboard(null, { w: p.w, h: p.h, name: p.name })} />
+            ) : pictureOn && reference && kind === 'logo' ? (
+              <PictureSection tools={pictureTools!} />
             ) : emptyBoard || canvasOnly || (tool === 'select' && !sel.ids.length && !sel.point && !sel.frame) ? (
               <CanvasPanel bg={pageBg} onBg={setPageBg} styles={styleTools} variables={varTools} />
             ) : undefined

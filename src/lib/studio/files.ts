@@ -29,6 +29,8 @@ export type StudioFile = {
   updatedAt: number;
   /** Set when moved to Trash; null while the file is live. */
   trashedAt: number | null;
+  /** Starred, like Figma's favourites: listed under Favourites in the sidebar. */
+  favourite?: boolean;
   /** A logo's saved colours (its brand palette), like Illustrator's document swatches. */
   swatches?: string[];
   /** Named colour and text styles, like Figma's (shapes that use one are linked to it). */
@@ -67,8 +69,8 @@ export type FileSort = 'updated' | 'created' | 'name';
 
 export type FileQuery = {
   owner: string;
-  /** 'all' = every live file; a project id = that project; 'trash' = trashed files. */
-  scope: 'all' | 'trash' | string;
+  /** 'all' = every live file; 'favourites' = starred live files; a project id = that project; 'trash' = trashed files. */
+  scope: 'all' | 'favourites' | 'trash' | string;
   /** Only files made with this tool; 'all' (default) = every tool. */
   tool?: StudioTool | 'all';
   search?: string;
@@ -155,7 +157,9 @@ export async function listFiles(query: FileQuery): Promise<FilePage> {
   const needle = search.trim().toLowerCase();
   const rows = (await allOf<StudioFile>(FILES, owner)).filter((f) => {
     if (scope === 'trash' ? f.trashedAt === null : f.trashedAt !== null) return false;
-    if (scope !== 'all' && scope !== 'trash' && f.projectId !== scope) return false;
+    if (scope === 'favourites') {
+      if (!f.favourite) return false;
+    } else if (scope !== 'all' && scope !== 'trash' && f.projectId !== scope) return false;
     if (tool !== 'all' && f.tool !== tool) return false;
     return !needle || f.name.toLowerCase().includes(needle);
   });
@@ -172,19 +176,24 @@ export async function listFiles(query: FileQuery): Promise<FilePage> {
 }
 
 /** Live files per project, plus all live files and trash, for the sidebar. With `tool`, live files of that kind only (Trash stays every file). */
-export async function countFiles(owner: string, tool?: StudioTool): Promise<{ all: number; trash: number; byProject: Record<string, number> }> {
+export async function countFiles(
+  owner: string,
+  tool?: StudioTool,
+): Promise<{ all: number; trash: number; favourites: number; byProject: Record<string, number> }> {
   const rows = await allOf<StudioFile>(FILES, owner);
   const byProject: Record<string, number> = {};
   let all = 0;
   let trash = 0;
+  let favourites = 0;
   for (const f of rows) {
     if (f.trashedAt !== null) trash++;
     else if (!tool || f.tool === tool) {
       all++;
+      if (f.favourite) favourites++;
       if (f.projectId) byProject[f.projectId] = (byProject[f.projectId] ?? 0) + 1;
     }
   }
-  return { all, trash, byProject };
+  return { all, trash, favourites, byProject };
 }
 
 export async function getFile(owner: string, id: string): Promise<StudioFile | null> {
@@ -232,6 +241,7 @@ export async function updateFile(
       | 'frames'
       | 'projectId'
       | 'trashedAt'
+      | 'favourite'
       | 'tool'
       | 'swatches'
       | 'colourStyles'
@@ -268,6 +278,7 @@ export async function duplicateFile(owner: string, id: string): Promise<StudioFi
   });
 }
 
+export const setFavourite = (owner: string, id: string, on: boolean) => updateFile(owner, id, { favourite: on }, { touch: false });
 export const trashFile = (owner: string, id: string) => updateFile(owner, id, { trashedAt: Date.now() }, { touch: false });
 export const restoreFile = (owner: string, id: string) => updateFile(owner, id, { trashedAt: null }, { touch: false });
 
@@ -349,6 +360,43 @@ export async function exportBackup(owner: string): Promise<StudioBackup> {
   };
 }
 
+/**
+ * One backed-up file as it is stored here: everything the file keeps comes back (its kind, pages, styles, variables,
+ * reference picture, favourite star); fields that are missing or the wrong shape are left out, never guessed.
+ */
+export function fileFromBackup(f: Omit<StudioFile, 'owner'>, owner: string): StudioFile {
+  const list = <T>(v: unknown): T[] | undefined => (Array.isArray(v) && v.length ? (v as T[]) : undefined);
+  const obj = <T>(v: unknown): T | undefined => (v && typeof v === 'object' && !Array.isArray(v) ? (v as T) : undefined);
+  const frames = list<StudioFrame>(f.frames);
+  const pages = list<StudioPage>(f.pages);
+  const swatches = list<string>(f.swatches)?.filter((c) => typeof c === 'string');
+  const colourStyles = list<ColourStyle>(f.colourStyles);
+  const textStyles = list<TextStyle>(f.textStyles);
+  const effectStyles = list<EffectStyle>(f.effectStyles);
+  const variables = obj<Variables>(f.variables);
+  const reference = obj<Reference>(f.reference);
+  return {
+    id: f.id,
+    owner,
+    tool: f.tool === 'logo' ? 'logo' : 'icon',
+    name: String(f.name ?? 'Untitled'),
+    source: f.source,
+    ...(frames ? { frames } : {}),
+    ...(pages ? { pages, ...(typeof f.pageId === 'string' ? { pageId: f.pageId } : {}) } : {}),
+    ...(swatches?.length ? { swatches } : {}),
+    ...(colourStyles ? { colourStyles } : {}),
+    ...(textStyles ? { textStyles } : {}),
+    ...(effectStyles ? { effectStyles } : {}),
+    ...(variables ? { variables } : {}),
+    ...(reference ? { reference } : {}),
+    ...(f.favourite === true ? { favourite: true } : {}),
+    projectId: typeof f.projectId === 'string' ? f.projectId : null,
+    createdAt: Number(f.createdAt) || Date.now(),
+    updatedAt: Number(f.updatedAt) || Date.now(),
+    trashedAt: null,
+  };
+}
+
 /** Adds a backup's files and projects; ones already here (same id) are kept unless the backup's copy is newer. */
 export async function importBackup(owner: string, data: unknown): Promise<{ files: number; projects: number }> {
   const backup = data as Partial<StudioBackup> | null;
@@ -368,20 +416,7 @@ export async function importBackup(owner: string, data: unknown): Promise<{ file
     if (typeof f?.id !== 'string' || typeof f.source !== 'string') continue;
     const existing = (await done((await store(FILES)).get(f.id))) as StudioFile | undefined;
     if (existing && (existing.owner !== owner || existing.updatedAt >= Number(f.updatedAt))) continue;
-    await done(
-      (await store(FILES, 'readwrite')).put({
-        id: f.id,
-        owner,
-        tool: 'icon',
-        name: String(f.name ?? 'Untitled'),
-        source: f.source,
-        ...(Array.isArray(f.frames) && f.frames.length ? { frames: f.frames as StudioFrame[] } : {}),
-        projectId: typeof f.projectId === 'string' ? f.projectId : null,
-        createdAt: Number(f.createdAt) || Date.now(),
-        updatedAt: Number(f.updatedAt) || Date.now(),
-        trashedAt: null,
-      } satisfies StudioFile),
-    );
+    await done((await store(FILES, 'readwrite')).put(fileFromBackup(f, owner)));
     files++;
   }
   if (files || projects) changed();
@@ -451,10 +486,14 @@ export function writeSettings(patch: Partial<StudioSettings>): StudioSettings {
 /** Size new logos start at: a free canvas, big enough to draw without the pixel grid. */
 export const LOGO_SIZE = 512;
 
-/** A blank logo document: like an icon's, on a big canvas (the stroke scaled to match). */
+/** A blank logo document: like an icon's, on a big canvas, with thin starting lines. */
 export function blankLogo(size = LOGO_SIZE): string {
-  return blankIcon(size, Math.round((size / 24) * 1.5));
+  // A logo's lines start thin, like the Line tool's (4 px on 512), not scaled up from a 24 px icon's 1.5 px stroke.
+  return blankIcon(size, logoStroke(size));
 }
+
+/** The starting line width on a free (logo) canvas of this size. */
+export const logoStroke = (size: number) => Math.max(2, Math.round(size / 128));
 
 /** A blank icon document at the given size and stroke. */
 export function blankIcon(size: number, stroke: number): string {

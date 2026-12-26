@@ -170,6 +170,28 @@ function cornersOf(loop: Pt[], minRun: number): number[] {
 
 type PaperLib = Awaited<ReturnType<typeof loadPaper>>;
 
+/**
+ * Evens out the pixel staircase: each point moved to the average of its neighbours, `passes` times. The ends of an
+ * open run stay put (they are corners). Fewer wiggles to follow means far fewer curves for the same outline.
+ */
+function relax(pts: Pt[], closed: boolean, passes: number): Pt[] {
+  let cur = pts;
+  const n = pts.length;
+  if (n < 5) return pts;
+  for (let pass = 0; pass < passes; pass++) {
+    cur = cur.map((p, i) => {
+      if (!closed && (i === 0 || i === n - 1)) return p;
+      const a = cur[(i - 1 + n) % n];
+      const b = cur[(i + 1) % n];
+      return [(a[0] + 2 * p[0] + b[0]) / 4, (a[1] + 2 * p[1] + b[1]) / 4];
+    });
+  }
+  return cur;
+}
+
+/** How many times the staircase is evened out before curves are fitted. */
+const SMOOTH = 2;
+
 /** One loop as smooth curves: the pixel steps rounded off, sharp corners kept, fitted within `fit` pixels. */
 function fitLoop(paper: PaperLib, loop: Pt[], fit: number, minRun: number): InstanceType<PaperLib['Path']> {
   const n = loop.length;
@@ -180,9 +202,54 @@ function fitLoop(paper: PaperLib, loop: Pt[], fit: number, minRun: number): Inst
   };
   const corners = cornersOf(loop, minRun);
   if (!corners.length) {
-    const path = new paper.Path({ segments: loop.map((_, i) => mid(i)), closed: true, insert: false });
-    path.simplify(fit);
-    return path;
+    // No corners (a dot, a blob). paper's simplify on a closed loop can go wrong (a small dot came out as 1 to 3
+    // points with flat sides, up to its whole radius off): then it's fitted as four open stretches joined smoothly.
+    const pts = relax(
+      loop.map((_, i) => mid(i)),
+      true,
+      SMOOTH,
+    );
+    // The whole loop fitted at once is fewest curves, and usually right; it's kept when it stays on the outline.
+    const whole = new paper.Path({ segments: pts, closed: true, insert: false });
+    whole.simplify(fit);
+    const off = Math.max(
+      ...pts.filter((_, i) => i % 2 === 0).map((p) => whole.getNearestPoint(new paper.Point(p[0], p[1])).getDistance(new paper.Point(p[0], p[1]))),
+    );
+    if (whole.segments.length >= 4 && off <= Math.max(2, fit * 2)) return whole;
+    const m = pts.length;
+    const cuts = [0, 1, 2, 3].map((q) => Math.round((q * m) / 4));
+    const out = new paper.Path({ insert: false });
+    cuts.forEach((c, k) => {
+      const end = k === 3 ? m : cuts[k + 1];
+      const part: Pt[] = [];
+      for (let i = c; i <= end; i++) part.push(pts[i % m]);
+      const run = new paper.Path({ segments: part, insert: false });
+      if (part.length > 3) run.simplify(fit);
+      run.segments.forEach((seg, j) => {
+        if (j === run.segments.length - 1) return; // the next stretch starts there
+        if (j === 0 && out.segments.length) {
+          out.lastSegment.handleOut = seg.handleOut;
+          return;
+        }
+        out.add(seg.clone());
+      });
+      const last = run.segments[run.segments.length - 1];
+      out.add(new paper.Segment(last.point, last.handleIn, new paper.Point(0, 0)));
+    });
+    // The last stretch ended where the first began: close onto it.
+    const dup = out.lastSegment;
+    out.firstSegment.handleIn = dup.handleIn;
+    dup.remove();
+    out.closed = true;
+    // Where two stretches meet the line runs straight through (no kink): both handles on one line.
+    cuts.forEach((_, k) => {
+      const seg = out.segments.find((sg) => sg.point.x === pts[cuts[k] % m][0] && sg.point.y === pts[cuts[k] % m][1]);
+      if (!seg || seg.handleIn.isZero() || seg.handleOut.isZero()) return;
+      const dir = seg.handleOut.normalize().subtract(seg.handleIn.normalize()).normalize();
+      seg.handleOut = dir.multiply(seg.handleOut.length);
+      seg.handleIn = dir.multiply(-seg.handleIn.length);
+    });
+    return out;
   }
   // Fit each stretch between two corners on its own, so the corners stay sharp.
   const out = new paper.Path({ insert: false });
@@ -192,7 +259,7 @@ function fitLoop(paper: PaperLib, loop: Pt[], fit: number, minRun: number): Inst
     const pts: Pt[] = [loop[c]];
     for (let i = c; i < end; i++) pts.push(mid(i));
     pts.push(loop[next]);
-    const run = new paper.Path({ segments: pts, insert: false });
+    const run = new paper.Path({ segments: relax(pts, false, SMOOTH), insert: false });
     if (pts.length > 3) run.simplify(fit);
     run.segments.forEach((seg, j) => {
       if (j === run.segments.length - 1) return; // the next stretch starts there
@@ -218,14 +285,81 @@ const hex = (c: Rgb) => `#${c.map((v) => v.toString(16).padStart(2, '0')).join('
 const isWhite = (c: Rgb) => c[0] > 235 && c[1] > 235 && c[2] > 235;
 
 /**
+ * A colour that's only the soft blend along edges (asking for more colours than the picture has): almost none of its
+ * pixels sit inside an area of their own, and it's a mix of two other colours. Its pixels go to the nearest colour next to them, so a dot isn't edged with
+ * grey slivers.
+ */
+export function blendsAway(px: Pixels, palette: Rgb[], labels: Int16Array) {
+  const { width: w, height: h } = px;
+  const total = palette.map(() => 0);
+  const inner = palette.map(() => 0);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const l = labels[y * w + x];
+      if (l < 0) continue;
+      total[l]++;
+      if (x > 0 && y > 0 && x < w - 1 && y < h - 1) {
+        const i = y * w + x;
+        if (labels[i - 1] === l && labels[i + 1] === l && labels[i - w] === l && labels[i + w] === l) inner[l]++;
+      }
+    }
+  // A mix of two other colours (grey between black and white), not a colour of its own (a thin red line stays).
+  const between = (m: number) =>
+    palette.some((a, i) =>
+      palette.some((b, j) => {
+        if (i === m || j === m || j <= i) return false;
+        const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        const am = [palette[m][0] - a[0], palette[m][1] - a[1], palette[m][2] - a[2]];
+        const len = ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2;
+        if (!len) return false;
+        const t = (am[0] * ab[0] + am[1] * ab[1] + am[2] * ab[2]) / len;
+        if (t <= 0 || t >= 1) return false;
+        return (am[0] - t * ab[0]) ** 2 + (am[1] - t * ab[1]) ** 2 + (am[2] - t * ab[2]) ** 2 < 40 ** 2;
+      }),
+    );
+  const blend = palette.map((_, m) => total[m] > 0 && inner[m] < total[m] * 0.15 && between(m));
+  // Never every colour: a picture of only thin lines keeps them.
+  if (blend.every((b, m) => b || total[m] === 0)) return;
+  const d2 = (i: number, c: Rgb) => (px.data[i * 4] - c[0]) ** 2 + (px.data[i * 4 + 1] - c[1]) ** 2 + (px.data[i * 4 + 2] - c[2]) ** 2;
+  // Spread inwards a ring at a time, so a pixel takes a colour from beside it (not one from across the picture).
+  for (let round = 0; round < 8; round++) {
+    let left = 0;
+    const next = labels.slice();
+    for (let i = 0; i < w * h; i++) {
+      const l = labels[i];
+      if (l < 0 || !blend[l]) continue;
+      const x = i % w;
+      let best = -1;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
+        if (j < 0 || j >= w * h) continue;
+        const m = labels[j];
+        if (m >= 0 && !blend[m] && (best < 0 || d2(i, palette[m]) < d2(i, palette[best]))) best = m;
+      }
+      if (best >= 0) next[i] = best;
+      else left++;
+    }
+    labels.set(next);
+    if (!left) break;
+  }
+}
+
+/**
  * Traces a picture into a group of filled shapes, placed in the box `place` (logo units). The picture should already
  * be drawn at `traceSize(detail)` or smaller.
  */
 export async function traceImage(px: Pixels, opts: TraceOptions, place: { x: number; y: number; width: number; height: number }): Promise<string> {
   const paper = await loadPaper();
   const set = DETAIL[opts.detail];
-  const { palette, labels } = quantize(px, Math.max(1, Math.min(16, Math.round(opts.colors))));
+  const k = Math.max(1, Math.min(16, Math.round(opts.colors)));
+  let { palette, labels } = quantize(px, k);
+  // No white, but too few colours for white to get one of its own (one colour of a black logo on white is one grey
+  // square): white is given its own colour, then left out.
+  if (opts.ignoreWhite && !palette.some(isWhite)) {
+    const more = quantize(px, k + 1);
+    if (more.palette.some(isWhite)) ({ palette, labels } = more);
+  }
   const { width: w, height: h } = px;
+  blendsAway(px, palette, labels);
   const sx = place.width / w;
   const sy = place.height / h;
   const counts = palette.map((_, m) => labels.reduce((n, l) => n + (l === m ? 1 : 0), 0));

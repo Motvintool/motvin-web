@@ -15,7 +15,6 @@ import {
   selectedLayer,
   selectionBounds,
   setAttrsOn,
-  shapesWithin,
   setSize,
   resizeArtboardPx,
   fitArtboard,
@@ -53,7 +52,7 @@ import {
   type SvgNode,
 } from '@/lib/studio/svgDoc';
 import { Eye, layerNames } from './LayersPanel';
-import { canRound, roundedCorner, roundPoints } from '@/lib/studio/points';
+import { alignPoints, canRound, roundedCorner, roundPoints } from '@/lib/studio/points';
 import {
   ADJUST_KEYS,
   IMAGE_MODES,
@@ -88,7 +87,7 @@ import {
 import type { Reference } from '@/lib/studio/reference';
 import type { TraceDetail, TraceOptions } from '@/lib/studio/trace';
 import type { Distort, Pathfinder } from '@/lib/studio/pathfx';
-import { BOOL_OFF_ATTR, boolGroupOf, boolLookOf } from '@/lib/studio/boolLive';
+import { BOOL_OFF_ATTR, boolGroupOf, paintTargetsOf } from '@/lib/studio/boolLive';
 import { LIVE_ATTR, liveGroupOf, parseLive, WARP_STYLES, type LiveEffect, type WarpStyle } from '@/lib/studio/warp';
 import { exportFromSource } from '@/lib/studio/share';
 import { symbolOf } from '@/lib/studio/symbols';
@@ -146,6 +145,9 @@ export type ImageTools = {
   croppingLayer: number | null;
   /** Saves the picture itself as a PNG. */
   onExport: (id: number) => void;
+  /** Image Trace: the picture layer becomes vector shapes on top of it (the picture is hidden). */
+  onTrace: (id: number, opts: TraceOptions) => void;
+  tracing: boolean;
 };
 
 type Props = {
@@ -452,10 +454,11 @@ function EditTab({
   const allImages = hasSel && selection.ids.every((id) => doc.nodes[id]?.tag === 'image');
   // A boolean group picked whole paints as one, like Figma's: its Fill, Stroke and effects are the shape its result
   // takes its look from.
+  // Picked with other shapes, the group and the others all take the change.
   const boolG = hasSel ? boolGroupOf(doc, selection.ids) : null;
-  const boolWhole = !!boolG && shapesWithin(doc, boolG).every((i) => selection.ids.includes(i));
-  const boolLook = boolWhole ? boolLookOf(doc, boolG!) : null;
-  const paintIds = boolLook ? [boolLook.id] : selection.ids;
+  const paint = hasSel ? paintTargetsOf(doc, selection.ids) : { ids: [], groups: [], loose: [] };
+  const boolWhole = paint.groups.length > 0;
+  const paintIds = boolWhole ? paint.ids : selection.ids;
   const targets = hasSel ? paintIds : root ? [root.id] : [];
   const [vx, vy, vw, vh] = viewBoxOf(doc);
   const unit = vw <= 64 ? 1 : vw / 24;
@@ -545,6 +548,11 @@ function EditTab({
   const strokeLayers = one !== null ? fillLayers(doc, doc.nodes[one], 'stroke') : null;
   // A picture filling the shape (Figma's image fill).
   const imgFill = one !== null ? imageFillOf(doc, doc.nodes[one]) : null;
+  // One picture layer picked (a shape filled with a picture, or an <image>): it can be traced.
+  const traceable =
+    selection.ids.length === 1 && doc.nodes[selection.ids[0]] && (doc.nodes[selection.ids[0]].tag === 'image' || imageFillOf(doc, doc.nodes[selection.ids[0]]))
+      ? selection.ids[0]
+      : null;
   // Several shapes, each filled with a picture: one card edits them all, like Figma's.
   const manyPics = (() => {
     if (paintIds.length < 2) return null;
@@ -558,13 +566,14 @@ function EditTab({
   // so for them Visible means "used in the result" (the layer eye does the same).
   const boolParts = !!boolG && !boolWhole;
   const visible = boolWhole
-    ? attr(boolG!, 'visibility') !== 'hidden'
+    ? paint.groups.every((g) => attr(doc.nodes[g], 'visibility') !== 'hidden') &&
+      paint.loose.every((i) => inherited(doc, doc.nodes[i], 'visibility') !== 'hidden')
     : boolParts
       ? selection.ids.every((i) => attr(doc.nodes[i], BOOL_OFF_ATTR) !== 'true')
       : shared('visibility', 'visible') !== 'hidden';
   const setVisible = (on: boolean) =>
     boolWhole
-      ? apply((src) => setAttrsOn(src, [boolG!.id], { visibility: on ? null : 'hidden' }))
+      ? apply((src) => setAttrsOn(src, [...paint.groups, ...paint.loose], { visibility: on ? null : 'hidden' }))
       : boolParts
         ? apply((src) => setAttrsOn(src, selection.ids, { [BOOL_OFF_ATTR]: on ? null : 'true' }))
         : set({ visibility: on ? null : 'hidden' });
@@ -576,7 +585,11 @@ function EditTab({
   const setRatioLock = (on: boolean) => root && apply((src) => setAttrsOn(src, [root.id], { [RATIO_LOCK]: on ? '1' : null }));
   const sizeW = root ? parseFloat(attr(root, 'width') ?? String(vw)) || vw : vw;
   const sizeH = root ? parseFloat(attr(root, 'height') ?? String(vh)) || vh : vh;
-  const align = (how: Align) => apply((src) => alignNodes(src, selection.ids, how, [vx, vy, vx + vw, vy + vh]));
+  // Two or more points picked (vector edit mode): the points line up, like Figma's; else the layers do.
+  const align = (how: Align) =>
+    (selection.points?.length ?? 0) > 1
+      ? apply((src) => alignPoints(src, selection.points ?? [], how))
+      : apply((src) => alignNodes(src, selection.ids, how, [vx, vy, vx + vw, vy + vh]));
   // Layers picked, a group counting once (its own shapes are picked along with it).
   const layerCount = selection.ids.filter((id) => !selection.ids.includes(doc.nodes[id]?.parent ?? -1)).length;
   const setBox = (field: 'x' | 'y' | 'w' | 'h', value: number) => {
@@ -1601,6 +1614,8 @@ function EditTab({
           );
         })()}
 
+      {images && traceable !== null && <ImageTraceSection tools={images} id={traceable} />}
+
       {logo && <AppliedEffects tools={logo} applied={applied} title="Effects" px={unit} all={!hasSel} vars={variables} />}
 
       {styles && styles.textPicked && <TextStylesSection tools={styles} />}
@@ -2173,7 +2188,7 @@ function ComponentSection({ tools }: { tools: ComponentTools }) {
   return (
     <Section title={main ? 'Component' : 'Instance'}>
       {main ? (
-        <div className="mvs-comp-head">
+        <div className="mvs-field mvs-field--wide mvs-comp-head">
           <ComponentMark main />
           <span>{tools.name}</span>
         </div>
@@ -2993,22 +3008,11 @@ function TextSection({
  * The placed picture, like Illustrator's template layer and Image Trace in one: fade it to draw over it, or trace it
  * into shapes. With no picture, one button places one (or paste or drop a picture on the canvas).
  */
-function PictureSection({ tools }: { tools: PictureTools }) {
-  const [colors, setColors] = useState(4);
-  const [detail, setDetail] = useState<TraceDetail>('medium');
-  const [ignoreWhite, setIgnoreWhite] = useState(true);
+/** The placed picture: where it sits, and Trace. In the artboard's panel, and on its own when its layer row is picked. */
+export function PictureSection({ tools }: { tools: PictureTools }) {
   const p = tools.picture;
-  if (!p)
-    return (
-      <Section title="Picture" action={<AddRemove kind="add" label="Choose picture" onClick={tools.onPlace} />}>
-        {/* A sketch or photo to trace over: placed here, or pasted or dropped on the canvas. Never exported. */}
-        <div className="mvs-side-actions">
-          <button type="button" className="mvs-side-btn mvs-side-btn--dark" onClick={tools.onPlace}>
-            Choose picture
-          </button>
-        </div>
-      </Section>
-    );
+  // No picture placed: nothing to show (pasted or dropped pictures are image layers, traced from their own panel).
+  if (!p) return null;
   // Size: scaled around its centre, as a share of how big it is now.
   const scaleTo = (pct: number) => {
     const k = Math.max(0.05, pct / 100);
@@ -3040,12 +3044,26 @@ function PictureSection({ tools }: { tools: PictureTools }) {
         <NumberField value={round2(p.x)} suffix="X" step={1} onChange={(v) => tools.onChange({ ...p, x: v })} />
         <NumberField value={round2(p.y)} suffix="Y" step={1} onChange={(v) => tools.onChange({ ...p, y: v })} />
       </Row>
+      <TraceControls tracing={tools.tracing} label="Trace picture" onTrace={tools.onTrace} />
+    </Section>
+  );
+}
+
+/** Image Trace's options and button: for the placed picture and for picture layers. */
+function TraceControls({ tracing, label, onTrace }: { tracing: boolean; label: string; onTrace: (opts: TraceOptions) => void }) {
+  const [colors, setColors] = useState(4);
+  const [detail, setDetail] = useState<TraceDetail>('medium');
+  const [ignoreWhite, setIgnoreWhite] = useState(true);
+  return (
+    <>
       <Row label="Colours">
         <NumberField value={colors} min={1} max={16} step={1} onChange={(v) => setColors(clamp(Math.round(v), 1, 16))} />
+      </Row>
+      <Row label="White">
         <Segmented
           value={ignoreWhite ? 'skip' : 'keep'}
           options={['skip', 'keep']}
-          labels={['No white', 'Keep white']}
+          labels={['Remove', 'Keep']}
           onChange={(v) => setIgnoreWhite(v === 'skip')}
         />
       </Row>
@@ -3053,15 +3071,19 @@ function PictureSection({ tools }: { tools: PictureTools }) {
         <Segmented value={detail} options={['low', 'medium', 'high']} labels={['Low', 'Medium', 'High']} onChange={(v) => setDetail(v as TraceDetail)} />
       </Row>
       <div className="mvs-side-actions">
-        <button
-          type="button"
-          className="mvs-side-btn mvs-side-btn--dark"
-          disabled={tools.tracing}
-          onClick={() => tools.onTrace({ colors, detail, ignoreWhite })}
-        >
-          {tools.tracing ? 'Tracing…' : 'Trace picture'}
+        <button type="button" className="mvs-side-btn mvs-side-btn--dark" disabled={tracing} onClick={() => onTrace({ colors, detail, ignoreWhite })}>
+          {tracing ? 'Tracing…' : label}
         </button>
       </div>
+    </>
+  );
+}
+
+/** A picture layer picked: trace it into vector shapes, like Illustrator's Image Trace. */
+function ImageTraceSection({ tools, id }: { tools: ImageTools; id: number }) {
+  return (
+    <Section title="Trace">
+      <TraceControls tracing={tools.tracing} label="Trace image" onTrace={(opts) => tools.onTrace(id, opts)} />
     </Section>
   );
 }

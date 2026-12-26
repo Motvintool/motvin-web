@@ -10,7 +10,7 @@ import { StudioSettings } from './StudioSettings';
 
 /* The client side of each /studio page: sign-in gate, then the page. */
 
-export function StudioHomeRoute({ view, projectId }: { view: 'files' | 'templates' | 'trash'; projectId: string | null }) {
+export function StudioHomeRoute({ view, projectId }: { view: 'files' | 'favourites' | 'templates' | 'trash'; projectId: string | null }) {
   const { owner } = useOwner();
   return <StudioGate>{owner && <StudioHome owner={owner} view={view} projectId={projectId} />}</StudioGate>;
 }

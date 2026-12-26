@@ -33,6 +33,8 @@ import {
   straightLines,
   type LayoutGrid,
 } from '@/lib/studio/layoutGrid';
+import { paperNow } from '@/lib/studio/boolean';
+import { curvatureComb } from '@/lib/studio/construct';
 import { CORNERS_ATTR, shapeHandles, shapeToPathData } from '@/lib/studio/shapes';
 import { componentKind, duplicateOrInstance, instanceOf, symbolOf } from '@/lib/studio/symbols';
 import {
@@ -146,6 +148,8 @@ type Drag =
       corner: Point;
       dir: Point;
       per: number;
+      /** How far inside the curve's middle the dot sits (it's drawn at off + radius × per from the corner). */
+      off: number;
       max: number;
       started: boolean;
       from: Point;
@@ -284,6 +288,8 @@ type Props = {
   showKeylines?: boolean;
   /** Figma's layout grids (⌃G shows or hides them). */
   showLayout?: boolean;
+  /** Curvature comb over the picked shapes (paper.js must have loaded). */
+  showComb?: boolean;
   /** Split's preview: each piece outlined in its own colour and numbered, and a mark where it cuts. */
   splitGuide?: SplitPreview;
   /** Ruler guides to snap to, in icon units. */
@@ -334,6 +340,7 @@ export function StudioCanvas({
   onMakeComponent,
   showKeylines = false,
   showLayout = true,
+  showComb = false,
   splitGuide = null,
   rulerGuides,
 }: Props) {
@@ -555,6 +562,9 @@ export function StudioCanvas({
   const startDrag = (event: ReactPointerEvent, drag: Drag) => {
     dragRef.current = drag;
     setHover(null);
+    // While dragging, pictures draw with quick scaling (like Figma's lower quality while you move): smoothing a big
+    // photo again on every frame made the drag lag. Full quality comes back on release.
+    svgRef.current?.classList.add('is-dragging');
     try {
       svgRef.current?.setPointerCapture(event.pointerId);
     } catch {
@@ -758,7 +768,7 @@ export function StudioCanvas({
     if (drag.mode === 'corner') {
       // One picked corner, like Illustrator's live corner: how far its dot is pulled in sets its radius.
       const along = (at[0] - drag.corner[0]) * drag.dir[0] + (at[1] - drag.corner[1]) * drag.dir[1];
-      let rr = Math.min(drag.max, Math.max(0, along / drag.per));
+      let rr = Math.min(drag.max, Math.max(0, (along - drag.off) / drag.per));
       if (!free(event)) rr = Math.min(drag.max, Math.round(rr / step) * step);
       const base = drag.sharp === null ? drag.base : setAttrsOn(drag.base, [drag.ref.id], { d: drag.sharp });
       // Back at the corner: sharp again, like Figma's radius 0.
@@ -920,6 +930,7 @@ export function StudioCanvas({
       onSelect({ ids: [d.ref.id], point: key ? { id: d.ref.id, key } : null });
     }
     dragRef.current = null;
+    svgRef.current?.classList.remove('is-dragging');
     setGuides([]);
     setGaps([]);
     setOnLine(null);
@@ -1415,6 +1426,10 @@ export function StudioCanvas({
       const w = roundedCorner(pd, index) ? null : cornerWidget(pd, index);
       if (w) corners.push({ id: pt.id, index, rounded: null, w });
     }
+    // The dot sits a little inside the middle of the curve (corner → curve middle is r × (per − 1)), so a full round's
+    // dot never lands on the round's centre, where another point often is. Near-straight corners keep a usable pull.
+    const dotOff = unit * 18;
+    const dotPer = (per: number) => Math.max(per - 1, 0.25);
     const onCornerDown = (e: ReactPointerEvent<SVGCircleElement>) => {
       const c = corners[Number(e.currentTarget.dataset.corner)];
       if (!c || e.button !== 0) return;
@@ -1426,14 +1441,15 @@ export function StudioCanvas({
         ref: { id: c.id, key: `${c.rounded ? c.rounded.corner : c.index}:end` },
         corner: c.w.at,
         dir: c.w.dir,
-        per: c.w.perRadius,
+        per: dotPer(c.w.perRadius),
+        off: dotOff,
         max: c.w.max,
         started: false,
         from: toSvg(e),
       });
     };
     cornerDot = corners.map(({ id, index, rounded, w }, i) => {
-      const gap = Math.max(unit * 18, (rounded?.r ?? 0) * w.perRadius);
+      const gap = dotOff + (rounded?.r ?? 0) * dotPer(w.perRadius);
       return (
         <circle
           key={`corner${id}:${index}`}
@@ -1729,12 +1745,34 @@ export function StudioCanvas({
           ))}
       </g>
 
+      {/* Inside the selection's box, like Figma: a press in a gap between its shapes (a traced logo) keeps the selection
+          and drags it, instead of dropping it. Shapes on top still take their own clicks. */}
+      {tool === 'select' && picking && bb && !pointsBox && (
+        <rect
+          x={bb[0]}
+          y={bb[1]}
+          width={bb[2] - bb[0]}
+          height={bb[3] - bb[1]}
+          fill="transparent"
+          className="mvs-sel-area"
+          onPointerDown={(e) => {
+            if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey) return;
+            e.stopPropagation();
+            startDrag(e, { mode: 'move', base: doc.source, ids: boxIds, started: false, from: toSvg(e) });
+          }}
+        />
+      )}
       {/* Hit areas: a wide invisible stroke per element. Locked layers can't be picked on the canvas. */}
       {tool === 'select' &&
         picking &&
         doc.shapes
           // A boolean group's own shapes aren't drawn, so they can't be clicked (the result can), unless one is picked alone.
           .filter((n) => !locked.has(n.id) && !(isBoolSource(doc, n) && !insideBool(doc, n, selected)))
+          // A hidden layer (a traced picture, say) can't be hovered or clicked on the canvas, like Figma: it's picked in
+          // Layers. Before, its invisible box lit up and took clicks in the gaps between the shapes over it.
+          .filter(
+            (n) => selected.has(n.id) || (inherited(doc, n, 'display') !== 'none' && (isBoolSource(doc, n) || inherited(doc, n, 'visibility') !== 'hidden')),
+          )
           .map((n) => (
             <HitArea
               key={`hit${n.id}`}
@@ -1945,6 +1983,7 @@ export function StudioCanvas({
       {measure}
 
       {cornerDot}
+      {showComb && selection.ids.length > 0 && <CurvatureComb doc={doc} ids={selection.ids} unit={unit} reach={Math.max(vw, vh) / 8} />}
       {showPoints &&
         // A selected rectangle, circle or ellipse is changed with the box, like Figma, so its points step aside.
         doc.shapes
@@ -2105,7 +2144,24 @@ type HandlesProps = {
 
 const NodeHandles = memo(
   function NodeHandles({ node, isSel, activeKey, r, passive, onDown }: HandlesProps) {
-    const handles = shapeHandles(node).filter((h) => isSel || h.kind === 'point');
+    const all = shapeHandles(node);
+    const points = all.filter((h) => h.kind === 'point');
+    // How far apart the points sit (the middle gap between neighbours). Where that's less than a few dots across (a
+    // traced logo, or zoomed far out), the dots get smaller and a point's curve handles show only once it's picked,
+    // like Figma: drawn full size with every handle, the dots covered the shape.
+    const gaps = points
+      .slice(1)
+      .map((p, i) => Math.hypot(p.at[0] - points[i].at[0], p.at[1] - points[i].at[1]))
+      .sort((a, b) => a - b);
+    const gap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : Infinity;
+    const dense = gap < r * 4;
+    const dot = dense ? Math.max(r * 0.4, gap / 3) : r;
+    const picked = points.filter((p) => activeKey?.includes(`|${p.key}|`)).map((p) => p.at);
+    const handles = all.filter(
+      (h) =>
+        h.kind === 'point' ||
+        (isSel && (!dense || activeKey?.includes(`|${h.key}|`) || (!!h.anchor && picked.some((a) => a[0] === h.anchor![0] && a[1] === h.anchor![1])))),
+    );
     return (
       <g className={isSel ? 'mvs-handles is-selected' : 'mvs-handles'}>
         {isSel &&
@@ -2126,9 +2182,9 @@ const NodeHandles = memo(
         {isSel &&
           handles
             .filter((h) => activeKey?.includes(`|${h.key}|`))
-            .map((h) => <circle key={`ring${h.key}`} cx={h.at[0]} cy={h.at[1]} r={r * 2} className="mvs-handle-ring" pointerEvents="none" />)}
+            .map((h) => <circle key={`ring${h.key}`} cx={h.at[0]} cy={h.at[1]} r={dot * 2} className="mvs-handle-ring" pointerEvents="none" />)}
         {handles.map((h) => {
-          const size = isSel ? (h.kind === 'control' ? r * 0.8 : r) : r * 0.6;
+          const size = isSel ? (h.kind === 'control' ? dot * 0.8 : dot) : dot * 0.6;
           return (
             <circle
               key={h.key}
@@ -2508,6 +2564,29 @@ function GradientHandles({ g, unit, toSvg }: { g: GradHandles; unit: number; toS
  * Construction grids drawn over the artboard: square modules (every Nth line stronger), divisions, golden-ratio lines
  * and circles, radial rings and spokes, or an angled lattice; each inside its inset, solid or dashed.
  */
+/** The curvature comb over the picked shapes (and the shapes in picked groups). */
+function CurvatureComb({ doc, ids, unit, reach }: { doc: SvgDoc; ids: number[]; unit: number; reach: number }) {
+  const paper = paperNow();
+  const comb = useMemo(() => {
+    if (!paper) return null;
+    const set = new Set(ids);
+    const picked = doc.shapes.filter((n) => {
+      for (let p: SvgNode | undefined = n; p; p = p.parent === null || p.parent === undefined || p.parent < 0 ? undefined : doc.nodes[p.parent])
+        if (set.has(p.id)) return true;
+      return false;
+    });
+    const data = picked.map((n) => shapeToPathData(n)).filter((d): d is string => !!d);
+    return data.length ? curvatureComb(paper, data, reach) : null;
+  }, [paper, doc, ids, reach]);
+  if (!comb) return null;
+  return (
+    <g className="mvs-comb" pointerEvents="none" fill="none">
+      <path d={comb.teeth} stroke="#ff4d4d" strokeOpacity={0.45} strokeWidth={unit} />
+      <path d={comb.tips} stroke="#ff4d4d" strokeWidth={unit * 1.5} />
+    </g>
+  );
+}
+
 /** Layout grids drawn over an artboard (also over the artboards that aren't open, in the viewport). */
 export function LayoutGrids({ list, x, y, w, h, unit }: { list: LayoutGrid[]; x: number; y: number; w: number; h: number; unit: number }) {
   return (

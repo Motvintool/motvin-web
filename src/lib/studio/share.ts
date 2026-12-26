@@ -78,7 +78,11 @@ export function componentName(name: string): string {
 /* ------------------------------------------------------------------- code */
 
 /** Shapes, groups and a logo's gradients (an empty <defs> is left out). */
-const keptChild = (c: SvgNode) =>
+/** Construction guides (the Path menu's circles): drawn while you design, left out of every export. */
+export const GUIDE_ATTR = 'data-mvs-guide';
+export const isGuide = (c: SvgNode) => c.attrs.some((a) => a.name === GUIDE_ATTR);
+
+const keptTag = (c: SvgNode) =>
   SHAPE_TAGS.has(c.tag) || (GRADIENT_TAGS.has(c.tag) && !(c.tag === 'defs' && !c.children.length)) || (CONTAINER_TAGS.has(c.tag) && c.tag !== 'svg');
 
 /**
@@ -88,7 +92,7 @@ const keptChild = (c: SvgNode) =>
 const boolSource = (parent: SvgNode, c: SvgNode) =>
   parent.tag === 'g' && parent.attrs.some((a) => a.name === 'data-mvs-bool') && !c.attrs.some((a) => a.name === 'data-mvs-made');
 
-function writeNode(doc: SvgDoc, node: SvgNode, depth: number): string {
+function writeNode(doc: SvgDoc, node: SvgNode, depth: number, keptChild: (c: SvgNode) => boolean): string {
   const pad = '  '.repeat(depth);
   // A smoothed rectangle or a rounded star goes out as its path (no SVG rect or polygon can draw those corners).
   const smooth = drawsAsPath(node);
@@ -103,12 +107,14 @@ function writeNode(doc: SvgDoc, node: SvgNode, depth: number): string {
     .filter(keptChild)
     .filter((c) => !boolSource(node, c));
   if (!kids.length) return `${pad}<${tag}${attrs} />`;
-  return `${pad}<${tag}${attrs}>\n${kids.map((c) => writeNode(doc, c, depth + 1)).join('\n')}\n${pad}</${node.tag}>`;
+  return `${pad}<${tag}${attrs}>\n${kids.map((c) => writeNode(doc, c, depth + 1, keptChild)).join('\n')}\n${pad}</${node.tag}>`;
 }
 
 /** The icon as clean, safe SVG: allowed elements and attributes only. */
-export function exportSvg(doc: SvgDoc): string {
+export function exportSvg(doc: SvgDoc, opts: { guides?: boolean } = {}): string {
   if (!doc.root) return '';
+  // Guides stay out unless asked for (the canvas drawing other artboards wants them).
+  const keptChild = (c: SvgNode) => keptTag(c) && (opts.guides || !isGuide(c));
   const root = doc.root;
   const pairs = cleanAttrs(root).filter(([k]) => k !== 'xmlns');
   const attrs = [['xmlns', 'http://www.w3.org/2000/svg'], ...pairs].map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('');
@@ -124,7 +130,7 @@ export function exportSvg(doc: SvgDoc): string {
       ? [`  <rect x="${vb[0]}" y="${vb[1]}" width="${vb[2]}" height="${vb[3]}" fill="${escapeAttr(ff)}" stroke="none" />`]
       : [];
   // Gradients and patterns nothing uses aren't exported.
-  return pruneDefs(`<svg${attrs}>\n${[...back, ...kids.map((c) => writeNode(doc, c, 1))].join('\n')}\n</svg>`);
+  return pruneDefs(`<svg${attrs}>\n${[...back, ...kids.map((c) => writeNode(doc, c, 1, keptChild))].join('\n')}\n</svg>`);
 }
 
 export const CODE_FORMATS = [

@@ -246,8 +246,15 @@ export function strokeOutlineData(paper: Paper, lineD: string, look: StrokeLook,
   }
   shape.remove();
   if (!pieces.length) return null;
-  let outline = pieces[0];
-  for (const piece of pieces.slice(1)) outline = outline.unite(piece, { insert: false });
+  // Joined in pairs, round after round (neighbours first): each join stays small. Joining one by one onto the growing
+  // outline took seconds on a long detailed line.
+  let level = pieces;
+  while (level.length > 1) {
+    const next: paper.PathItem[] = [];
+    for (let i = 0; i < level.length; i += 2) next.push(i + 1 < level.length ? level[i].unite(level[i + 1], { insert: false }) : level[i]);
+    level = next;
+  }
+  const outline = level[0];
   const loops = (outline instanceof paper.CompoundPath ? (outline.children as paper.Path[]) : [outline as paper.Path]).filter((c) => c.segments.length > 2);
   const minLong = flat * 20;
   const tolerance = (vw / 1500) ** 2;

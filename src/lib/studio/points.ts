@@ -345,35 +345,53 @@ export function roundedCorner(d: string, index: number): { sharp: string; corner
     const probe = copy(work);
     const inA = sides(probe, aIdx).inn;
     const outB = sides(probe, k).out;
-    if (inA === null || outB === null || probe[inA].cmd !== 'L' || probe[outB].cmd !== 'L') return null;
+    if (inA === null || outB === null) return null;
     const st2 = starts(probe);
-    const from = st2[inA];
-    const to = probe[outB].end!;
-    const u1: Point = [a[0] - from[0], a[1] - from[1]];
-    const u2: Point = [to[0] - b[0], to[1] - b[1]];
-    const l1 = Math.hypot(u1[0], u1[1]);
-    const l2 = Math.hypot(u2[0], u2[1]);
-    if (l1 < 1e-9 || l2 < 1e-9) return null;
-    // Its handles run along the lines (a round, not any curve).
-    const along = (q: Point, o: Point, u: Point, l: number) => {
+    // The round's own tangents: its handles (a round's handles run along the corner's two lines).
+    const t1: Point = [seg.c1![0] - a[0], seg.c1![1] - a[1]];
+    const t2: Point = [b[0] - seg.c2![0], b[1] - seg.c2![1]];
+    const h1 = Math.hypot(t1[0], t1[1]);
+    const h2 = Math.hypot(t2[0], t2[1]);
+    if (h1 < 1e-9 || h2 < 1e-9) return null;
+    const along = (q: Point, o: Point, u: Point) => {
+      const l = Math.hypot(u[0], u[1]);
+      if (l < 1e-9) return false;
       const v: Point = [q[0] - o[0], q[1] - o[1]];
-      return Math.abs(v[0] * u[1] - v[1] * u[0]) / l <= 1e-3 * Math.max(1, Math.hypot(v[0], v[1]));
+      // Same line and same way on: the line runs into the round (or on out of it).
+      return Math.abs(v[0] * u[1] - v[1] * u[0]) / l <= 1e-3 * Math.max(1, Math.hypot(v[0], v[1])) && v[0] * u[0] + v[1] * u[1] > 0;
     };
-    if (!along(seg.c1!, a, u1, l1) || !along(seg.c2!, b, u2, l2)) return null;
-    // The corner: where the two lines meet.
-    const den = u1[0] * u2[1] - u1[1] * u2[0];
+    // Each side's line goes on into the round; at the most round, a line is used up and the next one meets the round
+    // at an angle, so that side gets a new line instead.
+    const lineA = probe[inA].cmd === 'L' && along(seg.c1!, a, [a[0] - st2[inA][0], a[1] - st2[inA][1]]);
+    const lineB = probe[outB].cmd === 'L' && along(probe[outB].end!, b, t2);
+    // The corner: where the two tangents meet.
+    const den = t1[0] * t2[1] - t1[1] * t2[0];
     if (Math.abs(den) < 1e-9) return null;
-    const t = ((b[0] - a[0]) * u2[1] - (b[1] - a[1]) * u2[0]) / den;
-    const p: Point = [a[0] + u1[0] * t, a[1] + u1[1] * t];
-    const turn = Math.acos(Math.max(-1, Math.min(1, (u1[0] * u2[0] + u1[1] * u2[1]) / (l1 * l2))));
-    const r = Math.hypot(p[0] - a[0], p[1] - a[1]) / Math.tan(turn / 2);
-    // Sharp again: the line into the round goes on to the corner, and the round goes.
+    const t = ((b[0] - a[0]) * t2[1] - (b[1] - a[1]) * t2[0]) / den;
+    if (t <= 0) return null;
+    const p: Point = [a[0] + t1[0] * t, a[1] + t1[1] * t];
+    const ta = Math.hypot(p[0] - a[0], p[1] - a[1]);
+    const tb = Math.hypot(p[0] - b[0], p[1] - b[1]);
+    const turn = Math.acos(Math.max(-1, Math.min(1, (t1[0] * t2[0] + t1[1] * t2[1]) / (h1 * h2))));
+    if (turn < 1e-6) return null;
+    const r = ta / Math.tan(turn / 2);
+    if (!lineA || !lineB) {
+      // Without both lines, only a true round counts (as roundPoint draws it): even on both sides, round handles.
+      const h = (4 / 3) * Math.tan(turn / 4) * r;
+      const near = (x: number, y: number) => Math.abs(x - y) <= 1e-3 * Math.max(1, y);
+      if (!near(ta, tb) || !near(h1, h) || !near(h2, h)) return null;
+    }
+    // Sharp again: the lines go on to the corner (or new ones are drawn there), and the round goes.
     const fx = (n: number) => Number(n.toFixed(4));
     const corner: Point = [fx(p[0]), fx(p[1])];
     const out = copy(probe);
-    out[inA].end = corner;
-    if (same(out[m].end!, b)) out[m].end = [...corner] as Point; // a loop that started at the round's end
-    out.splice(k, 1);
+    const put: Segment[] = [];
+    if (lineA) out[inA].end = corner;
+    else put.push({ cmd: 'L', rel: false, end: corner });
+    if (lineB) {
+      if (same(out[m].end!, b)) out[m].end = [...corner] as Point; // a loop that started at the round's end
+    } else put.push({ cmd: 'L', rel: false, end: [...b] as Point });
+    out.splice(k, 1, ...put);
     const sharp = serializePath(out.filter((s, i) => !(s.cmd === 'L' && i > 0 && out[i - 1].end && same(out[i - 1].end!, s.end!))));
     const at = parsePath(sharp).findIndex((s) => s.cmd !== 'Z' && s.end && same(s.end, corner));
     return at < 0 ? null : { sharp, corner: at, r };
@@ -454,4 +472,32 @@ export function continueFrom(source: string, end: EndRef): string | null {
     base += sub.length;
   }
   return null;
+}
+
+/**
+ * Lines picked points up, like Figma's align in vector edit mode: left, centre or right edges (or top, middle,
+ * bottom) of the points' box. Each point moves straight across, its handles with it, so curves keep their shape.
+ */
+export function alignPoints(source: string, refs: EndRef[], how: 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom'): string {
+  const doc = parseSvg(source);
+  const at = refs
+    .map((r) => {
+      const node = doc.nodes[r.id];
+      const h = node ? shapeHandles(node).find((x) => x.key === r.key) : undefined;
+      return h ? { ref: r, p: h.at } : null;
+    })
+    .filter((x): x is { ref: EndRef; p: Point } => !!x);
+  if (at.length < 2) return source;
+  const xs = at.map((a) => a.p[0]);
+  const ys = at.map((a) => a.p[1]);
+  const [x1, x2, y1, y2] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const target = { left: x1, hcenter: (x1 + x2) / 2, right: x2, top: y1, vcenter: (y1 + y2) / 2, bottom: y2 }[how];
+  const across = how === 'left' || how === 'hcenter' || how === 'right';
+  let out = source;
+  for (const a of at) {
+    const d = across ? target - a.p[0] : target - a.p[1];
+    if (Math.abs(d) < 1e-9) continue;
+    out = transformPointsIn(out, [a.ref], ([px, py]) => (across ? [px + d, py] : [px, py + d]));
+  }
+  return out;
 }

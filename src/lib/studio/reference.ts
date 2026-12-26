@@ -106,3 +106,36 @@ export async function imageLayerData(blob: Blob): Promise<{ href: string; width:
   if (!href.startsWith('data:image/webp')) href = canvas.toDataURL('image/png');
   return { href, width: img.naturalWidth, height: img.naturalHeight };
 }
+
+/**
+ * A picture layer's pixels as it shows in its box (`box`: the shape's box; `place`: where the whole picture sits, as
+ * x, y, width, height; `turn`: quarter turns), drawn at most `maxSide` across. Outside the picture is see-through.
+ */
+export async function layerPixels(
+  href: string,
+  box: [number, number, number, number],
+  place: [number, number, number, number],
+  turn: number,
+  maxSide: number,
+): Promise<Pixels> {
+  const img = await decode(await (await fetch(href)).blob());
+  const [x0, y0, x1, y1] = box;
+  const bw = Math.max(1e-6, x1 - x0);
+  const bh = Math.max(1e-6, y1 - y0);
+  const k = maxSide / Math.max(bw, bh);
+  const w = Math.max(1, Math.round(bw * k));
+  const h = Math.max(1, Math.round(bh * k));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('This browser can’t trace pictures.');
+  const [px, py, pw, ph] = place;
+  ctx.translate((px - x0 + pw / 2) * k, (py - y0 + ph / 2) * k);
+  ctx.rotate((turn * Math.PI) / 2);
+  // `place` is the picture as turned: drawn unturned, then turned about its middle.
+  const [dw, dh] = turn % 2 ? [ph * k, pw * k] : [pw * k, ph * k];
+  ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+  const data = ctx.getImageData(0, 0, w, h);
+  return { data: data.data, width: w, height: h };
+}
