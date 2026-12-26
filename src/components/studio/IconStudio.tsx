@@ -678,19 +678,35 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     [externalMasters],
   );
 
-  /** Layout grids: the same on every artboard of the page (an icon set shares one grid), as one undo step. */
+  /**
+   * Layout grids: the same on every artboard of every page (an icon set shares one grid), as one undo step. Free
+   * layers have no grid, and a page never opened has no artboards yet.
+   */
   const layoutToAll = useCallback(
     (grids: LayoutGrid[], width: number) => {
-      const others = framesRef.current.filter((f) => f.id !== activeRef.current && !f.free);
-      if (!others.length) return;
+      const isBoard = (f: StudioFrame) => !f.free;
+      const here = framesRef.current.filter((f) => f.id !== activeRef.current && isBoard(f));
+      const away = pagesRef.current.filter((p) => p.id !== pageRef.current).flatMap((p) => p.frames.filter(isBoard));
+      if (!here.length && !away.length) return;
       pushPast(snapshot(), null);
       // Scaled to each artboard's width, so a 24 grid on a 24 icon is a 48 grid's double on a 48 one.
       const widthOf = (src: string) => Number(/viewBox="[^"]*?([\d.]+)\s+[\d.]+"/.exec(src)?.[1]) || width;
-      const put = (src: string) => withLayout(src, grids.length ? layoutValue(scaleLayout(grids, widthOf(src) / width)) : null);
-      const list = framesRef.current.map((f) => (others.includes(f) ? { ...f, source: put(f.source) } : f));
-      framesRef.current = list;
-      setFrames(list);
-      flash(`Layout grid on ${others.length + 1} artboards`);
+      const put = (f: StudioFrame) => ({
+        ...f,
+        source: withLayout(f.source, grids.length ? layoutValue(scaleLayout(grids, widthOf(f.source) / width)) : null),
+      });
+      if (here.length) {
+        const list = framesRef.current.map((f) => (here.includes(f) ? put(f) : f));
+        framesRef.current = list;
+        setFrames(list);
+      }
+      if (away.length) {
+        const next = pagesRef.current.map((p) => (p.id === pageRef.current ? p : { ...p, frames: p.frames.map((f) => (isBoard(f) ? put(f) : f)) }));
+        pagesRef.current = next;
+        setPagesState(next);
+      }
+      const pageCount = 1 + pagesRef.current.filter((p) => p.id !== pageRef.current && p.frames.some(isBoard)).length;
+      flash(`Layout grid on ${here.length + away.length + 1} artboards${pageCount > 1 ? ` on ${pageCount} pages` : ''}`);
     },
     [pushPast, snapshot, flash],
   );
@@ -5129,7 +5145,9 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         />
 
         <EditPanel
-          onLayoutToAll={frames.filter((f) => !f.free).length > 1 ? layoutToAll : undefined}
+          onLayoutToAll={
+            frames.filter((f) => !f.free).length > 1 || pages.some((p) => p.id !== pageId && p.frames.some((f) => !f.free)) ? layoutToAll : undefined
+          }
           doc={doc}
           selection={sel}
           apply={(fn, key) => commit(fn(sourceRef.current), key ?? null)}
