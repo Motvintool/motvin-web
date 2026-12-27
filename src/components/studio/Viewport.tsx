@@ -455,35 +455,58 @@ export function Viewport({
     fit();
   }, [fitKey, size.w, fit]);
 
+  /**
+   * The zoom and pan as of the last wheel event, ahead of what's drawn. A trackpad pinch sends many events between two
+   * frames: each worked from the zoom last drawn but the newest pan, so the point under the pointer slid away (the
+   * view drifted off the drawing while zooming). Each event now starts where the one before it left off, like Figma.
+   */
+  const liveView = useRef({ scale, pan });
+  useLayoutEffect(() => {
+    liveView.current = { scale, pan };
+  }, [scale, pan]);
+
   /** Zooms to `next` keeping the point under (cx, cy) still. */
   const zoomTo = useCallback(
     (next: number, cx = size.w / 2, cy = size.h / 2) => {
+      const { scale: s0, pan: p0 } = liveView.current;
       const clamped = Math.min(Math.max(next, 0.05), 400);
-      setPan((p) => ({
-        x: cx - (cx - p.x) * (clamped / scale),
-        y: cy - (cy - p.y) * (clamped / scale),
-      }));
+      const moved = { x: cx - (cx - p0.x) * (clamped / s0), y: cy - (cy - p0.y) * (clamped / s0) };
+      liveView.current = { scale: clamped, pan: moved };
+      setPan(moved);
       setScale(clamped);
     },
-    [scale, size.w, size.h],
+    [size.w, size.h],
   );
 
   // Wheel: scroll pans, ⌘/Ctrl + scroll (and trackpad pinch) zooms. Needs a non-passive listener.
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
+    // The box's place on the page, read once: reading it on every wheel event made the browser finish restyling a
+    // huge file first, each event.
+    let rect: DOMRect | null = null;
+    const forget = () => (rect = null);
+    window.addEventListener('resize', forget);
+    window.addEventListener('scroll', forget, true);
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (e.ctrlKey || e.metaKey) {
-        const rect = el.getBoundingClientRect();
-        zoomTo(scale * Math.exp(-e.deltaY * 0.01), e.clientX - rect.left, e.clientY - rect.top);
+        rect ??= el.getBoundingClientRect();
+        zoomTo(liveView.current.scale * Math.exp(-e.deltaY * 0.01), e.clientX - rect.left, e.clientY - rect.top);
       } else {
-        setPan((p) => ({ x: p.x - e.deltaX, y: p.y - e.deltaY }));
+        const p0 = liveView.current.pan;
+        const moved = { x: p0.x - e.deltaX, y: p0.y - e.deltaY };
+        liveView.current = { ...liveView.current, pan: moved };
+        setPan(moved);
       }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [scale, zoomTo]);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      window.removeEventListener('resize', forget);
+      window.removeEventListener('scroll', forget, true);
+    };
+  }, [zoomTo, size.w, size.h]);
 
   /** ⇧2, like Figma: zoom to what's selected (picked icons, shapes, or the icon), else fit everything. */
   const zoomToSelection = useCallback(() => {
@@ -1468,13 +1491,16 @@ export function Viewport({
       <div
         ref={boxRef}
         className={`mvs-viewport${panning ? ' is-panning' : ''}${tool === 'artboard' ? ' is-artboard' : ''}${emptyBoard ? ' is-board-empty' : ''}${showGrid ? ' has-grid' : ''}`}
-        style={canvasBg ? ({ ...canvasGrid, color: ink, '--mvs-ink': ink } as CSSProperties) : canvasGrid}
+        style={canvasBg ? ({ color: ink, '--mvs-ink': ink } as CSSProperties) : undefined}
         onPointerDownCapture={onDownCapture}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
         onPointerCancel={onUp}
       >
+        {/* The pixel grid's own layer: its zoom and pan values used to sit on the whole canvas, and since every element
+            inside inherits them, each zoom or pan step restyled all of them (thousands, in a big file). */}
+        {showGrid && <div className="mvs-grid" style={canvasGrid} aria-hidden="true" />}
         {boardDraft && (
           // The artboard being drawn, like Figma's Frame tool: its name above, corner handles, a diagonal and the size below.
           <div
@@ -1589,12 +1615,17 @@ export function Viewport({
             <div
               key={f.id}
               className={`mvs-frame-other${f.free ? ' is-free' : ''}${picked.includes(f.id) ? ' is-picked' : ''}`}
-              style={{
-                left: pad * scale + (f.x - frameAt.x) * pxOnScreen,
-                top: pad * scale + (f.y - frameAt.y) * pxOnScreen,
-                width: f.w * pxOnScreen,
-                height: f.h * pxOnScreen,
-              }}
+              style={
+                {
+                  left: pad * scale + (f.x - frameAt.x) * pxOnScreen,
+                  top: pad * scale + (f.y - frameAt.y) * pxOnScreen,
+                  width: f.w * pxOnScreen,
+                  height: f.h * pxOnScreen,
+                  // Its pixel grid (see .mvs-grid): set here, not on the whole canvas.
+                  '--g-unit': canvasGrid['--g-unit' as keyof CSSProperties],
+                  '--g-minor': canvasGrid['--g-minor' as keyof CSSProperties],
+                } as CSSProperties
+              }
               onPointerDown={(e) => {
                 if (panning || e.button !== 0) return;
                 if (f.free) {

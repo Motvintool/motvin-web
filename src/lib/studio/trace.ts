@@ -366,25 +366,68 @@ export async function traceImage(px: Pixels, opts: TraceOptions, place: { x: num
   // Biggest areas first (usually the background), each later colour drawn over the ones before it.
   const order = palette.map((_, m) => m).sort((a, b) => counts[b] - counts[a]);
   const shapes: string[] = [];
+  // No white: white is left out, so it shows as holes (before, the colour under it still covered its pixels, and a
+  // white drawing on a coloured disc came out as a plain disc).
+  const dropped = (m: number) => opts.ignoreWhite && isWhite(palette[m]);
+  const fitted = (loop: Pt[]) => {
+    const path = fitLoop(paper, loop, set.fit, set.corner);
+    path.scale(sx, sy, new paper.Point(0, 0));
+    path.translate(new paper.Point(place.x, place.y));
+    const d = path.pathData;
+    path.remove();
+    return d;
+  };
   order.forEach((m, rank) => {
-    if (opts.ignoreWhite && isWhite(palette[m])) return;
-    const later = new Set(order.slice(rank));
+    if (dropped(m)) return;
+    const later = new Set(order.slice(rank).filter((l) => !dropped(l)));
     const mask = new Uint8Array(w * h);
     for (let i = 0; i < w * h; i++) if (labels[i] >= 0 && later.has(labels[i])) mask[i] = 1;
-    const parts: string[] = [];
-    for (const loop of maskLoops(mask, w, h)) {
-      if (Math.abs(area(loop)) < set.speck) continue;
-      const path = fitLoop(paper, loop, set.fit, set.corner);
-      path.scale(sx, sy, new paper.Point(0, 0));
-      path.translate(new paper.Point(place.x, place.y));
-      const d = path.pathData;
-      path.remove();
-      if (d) parts.push(d);
+    // One shape per separate area (its outline and its own holes), like Figma's Vectorize: one shape with every
+    // area's points was slow to show and to edit.
+    for (const region of regions(maskLoops(mask, w, h).filter((loop) => Math.abs(area(loop)) >= set.speck))) {
+      const parts = region.map(fitted).filter(Boolean);
+      if (parts.length) shapes.push(`<path d="${parts.join(' ')}" fill="${hex(palette[m])}" stroke="none" fill-rule="evenodd" />`);
     }
-    if (parts.length) shapes.push(`<path d="${parts.join(' ')}" fill="${hex(palette[m])}" stroke="none" fill-rule="evenodd" />`);
   });
   if (!shapes.length) return '';
   return `<g data-name="Trace">${shapes.join('')}</g>`;
+}
+
+/**
+ * Loops sorted into areas: each outline with the holes inside it (outlines and holes run opposite ways round, see
+ * maskLoops). A hole goes with the smallest outline round it; an island inside a hole is an area of its own.
+ */
+export function regions(loops: Pt[][]): Pt[][][] {
+  if (!loops.length) return [];
+  const areas = loops.map(area);
+  // The biggest loop is always an outline: its turn tells outlines from holes.
+  let big = 0;
+  for (let i = 1; i < loops.length; i++) if (Math.abs(areas[i]) > Math.abs(areas[big])) big = i;
+  const outer = (i: number) => Math.sign(areas[i]) === Math.sign(areas[big]);
+  const outlines = loops.map((_, i) => i).filter(outer);
+  const groups = new Map<number, Pt[][]>(outlines.map((i) => [i, [loops[i]]]));
+  for (let i = 0; i < loops.length; i++) {
+    if (outer(i)) continue;
+    // A point just inside the hole: the middle of its first edge, nudged a hair across it.
+    const [a, b] = [loops[i][0], loops[i][1 % loops[i].length]];
+    const probe: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    let best = -1;
+    for (const o of outlines)
+      if (Math.abs(areas[o]) > Math.abs(areas[i]) && inside(probe, loops[o]) && (best < 0 || Math.abs(areas[o]) < Math.abs(areas[best]))) best = o;
+    if (best >= 0) groups.get(best)!.push(loops[i]);
+  }
+  return [...groups.values()];
+}
+
+/** Whether a point is inside a loop (even-odd). */
+function inside(p: Pt, loop: Pt[]): boolean {
+  let hit = false;
+  for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+    const [xi, yi] = loop[i];
+    const [xj, yj] = loop[j];
+    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) hit = !hit;
+  }
+  return hit;
 }
 
 /** Rounds path data numbers for the file (paper writes many decimals). */

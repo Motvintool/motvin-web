@@ -399,6 +399,62 @@ export function roundedCorner(d: string, index: number): { sharp: string; corner
   return tryCurve(index) ?? tryCurve(sides(copy(work), index).out ?? -1);
 }
 
+/**
+ * Every rounded corner of a path at once: what `roundedCorner` gives for each curve, but the path is read once and a
+ * quick look rules out the curves that can't be a round (a traced logo's hundreds of curves each read the whole path
+ * again, many times over, on every frame of an edit).
+ */
+export function roundedCorners(d: string): { index: number; rounded: NonNullable<ReturnType<typeof roundedCorner>> }[] {
+  const segs = parsePath(d);
+  if (!simple(segs)) return [];
+  const st = starts(segs);
+  const out: { index: number; rounded: NonNullable<ReturnType<typeof roundedCorner>> }[] = [];
+  for (let m = 0; m < segs.length;) {
+    let e = m + 1;
+    while (e < segs.length && segs[e].cmd !== 'M') e++;
+    const closed = segs[e - 1]?.cmd === 'Z';
+    const start = segs[m].end;
+    const lastDraw = closed ? e - 2 : e - 1;
+    // A closing Z that draws a line is written out as a line (see sides).
+    const zLine = closed && !!start && lastDraw > m && !!segs[lastDraw].end && !same(segs[lastDraw].end!, start);
+    const next = (j: number) => (j < lastDraw ? j + 1 : closed && !zLine ? m + 1 : -1);
+    const prevKind = (j: number) => (j - 1 > m ? segs[j - 1].cmd : !closed ? null : zLine ? 'L' : segs[lastDraw].cmd);
+    const nextKind = (j: number) => (j === lastDraw && zLine ? 'L' : next(j) >= 0 ? segs[next(j)].cmd : null);
+    // A round has equal handles, or lines running into it on both sides (see roundedCorner).
+    const may = (j: number) => {
+      const s = segs[j];
+      if (s?.cmd !== 'C' || j <= m || j > lastDraw) return false;
+      if (prevKind(j) === 'L' && nextKind(j) === 'L') return true;
+      // Otherwise only a true round counts: its sides and handles as roundPoint draws them (a looser test of the same).
+      const a = st[j];
+      const b = s.end!;
+      const t1: Point = [s.c1![0] - a[0], s.c1![1] - a[1]];
+      const t2: Point = [b[0] - s.c2![0], b[1] - s.c2![1]];
+      const h1 = Math.hypot(t1[0], t1[1]);
+      const h2 = Math.hypot(t2[0], t2[1]);
+      const den = t1[0] * t2[1] - t1[1] * t2[0];
+      if (h1 < 1e-9 || h2 < 1e-9 || Math.abs(den) < 1e-9) return false;
+      const t = ((b[0] - a[0]) * t2[1] - (b[1] - a[1]) * t2[0]) / den;
+      if (t <= 0) return false;
+      const p: Point = [a[0] + t1[0] * t, a[1] + t1[1] * t];
+      const ta = Math.hypot(p[0] - a[0], p[1] - a[1]);
+      const tb = Math.hypot(p[0] - b[0], p[1] - b[1]);
+      const turn = Math.acos(Math.max(-1, Math.min(1, (t1[0] * t2[0] + t1[1] * t2[1]) / (h1 * h2))));
+      if (turn < 1e-6) return false;
+      const h = (4 / 3) * Math.tan(turn / 4) * (ta / Math.tan(turn / 2));
+      const near = (x: number, y: number) => Math.abs(x - y) <= 3e-3 * Math.max(1, y);
+      return near(ta, tb) && near(h1, h) && near(h2, h);
+    };
+    for (let k = m + 1; k <= lastDraw; k++) {
+      if (segs[k].cmd !== 'C' || !(may(k) || may(next(k)))) continue;
+      const rounded = roundedCorner(d, k);
+      if (rounded) out.push({ index: k, rounded });
+    }
+    m = e;
+  }
+  return out;
+}
+
 /** Rounds every picked sharp corner by `r` (later points of a path first, so earlier keys stay right). */
 export function roundPoints(source: string, refs: EndRef[], r: number): string {
   let out = source;

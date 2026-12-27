@@ -232,6 +232,7 @@ import { CopyButton } from './CopyButton';
 import { LayersPanel, layerIconTag, layerNames } from './LayersPanel';
 import { BatchRename } from './BatchRename';
 import { ShortcutsPanel } from './ShortcutsPanel';
+import { PerformancePanel } from './PerformancePanel';
 import { VersionHistory } from './VersionHistory';
 import { saveVersion, type FileVersion } from '@/lib/studio/versions';
 import { PanelResizer, useSavedPanelWidths } from './PanelResizer';
@@ -2290,6 +2291,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   const doneRenaming = useCallback(() => setRenaming(null), []);
   /** The Keyboard shortcuts panel (⌃⇧?). */
   const [keysOpen, setKeysOpen] = useState(false);
+  /** The Performance panel (like Spline's), dropping down under its button: the button's box, or null when closed. */
+  const [perfAt, setPerfAt] = useState<DOMRect | null>(null);
   /** Rename layers (⌘R with several picked): their ids in layer order (top first). */
   const [batchRename, setBatchRename] = useState<number[] | null>(null);
   const applyBatchRename = useCallback(
@@ -3241,7 +3244,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       // Drawn in canvas pixels: a free layer's own units are the canvas's, so X and Y read where it sits, like Figma.
       const drawn = addShape(blankBoard(dflt, dflt), shape, a, end, kind === 'logo');
       let src = setRootAttr(drawn.source, 'overflow', 'visible');
-      if (arrowNext.current && shape === 'line' && drawn.select?.length) src = addArrowheads(src, drawn.select, 'end', 'triangle').source;
+      if (arrowNext.current && shape === 'line' && drawn.select?.length)
+        src = setAttrsOn(addArrowheads(src, drawn.select, 'end', 'triangle').source, drawn.select, { 'data-mvs-shape': 'arrow', 'data-name': null });
       // Numbered on from the other free layers' names (Rect 1, then Rect 2), like Figma's canvas.
       const taken = base.filter((f) => f.free).flatMap((f) => [...f.source.matchAll(/ data-name="([^"]*)"/g)].map((m) => m[1]));
       const fit = hugFree(nameLayers(src, taken));
@@ -4918,6 +4922,27 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       {versionsOpen && file && (
         <VersionHistory fileId={file.id} onSave={saveNamedVersion} onRestore={(v) => void restoreVersion(v)} onClose={() => setVersionsOpen(false)} />
       )}
+      {perfAt && (
+        <PerformancePanel
+          source={source}
+          exported={svgOut}
+          anchor={perfAt}
+          onClose={() => setPerfAt(null)}
+          onSelect={(ids) => setSelection({ ids, point: null })}
+          onCommit={(next) => {
+            // Ids shift once layers go: nothing stays picked.
+            commit(next);
+            setSelection({ ids: [], point: null });
+          }}
+          onSimplify={async (ids) => {
+            const paper = await loadPaper();
+            const next = simplifyPaths(paper, sourceRef.current, ids);
+            if (next === sourceRef.current) return flash('Nothing to simplify');
+            commit(next);
+            setSelection({ ids: [], point: null });
+          }}
+        />
+      )}
       {keysOpen && <ShortcutsPanel mod={mod} logo={kind === 'logo'} onClose={() => setKeysOpen(false)} />}
       {batchRename && (
         <BatchRename
@@ -5046,6 +5071,18 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
 
         <div className="mvs-top-right">
           <span ref={setZoomSlot} className="mvs-zoom-slot" />
+          <button
+            type="button"
+            className={`mvs-soft-btn mvs-perf-btn${perfAt ? ' is-on' : ''}`}
+            aria-label="Performance"
+            aria-expanded={!!perfAt}
+            title="Performance"
+            onClick={(e) => setPerfAt(perfAt ? null : e.currentTarget.getBoundingClientRect())}
+          >
+            <svg style={{ width: 16, height: 16, flex: "none" }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 12h3.5l2.5-6.5 4.5 13 3-8.5 1.5 2H21" />
+            </svg>
+          </button>
           <button type="button" className="mvs-soft-btn" onClick={() => copy(shareUrl(), 'Link copied — it opens this exact icon')}>
             Share
           </button>
@@ -5298,7 +5335,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
             if (arrowNext.current && ids.length) {
               // Part of the same step as the line (one undo removes the arrow).
               const out = addArrowheads(sourceRef.current, ids, 'end', 'triangle');
-              if (out.source !== sourceRef.current) live(out.source);
+              // Named an arrow in Layers (Arrow 1), like Figma, not the line it started as.
+              if (out.source !== sourceRef.current) live(setAttrsOn(out.source, ids, { 'data-mvs-shape': 'arrow', 'data-name': null }));
             }
             select({ ids, point: null });
             chooseTool('select');

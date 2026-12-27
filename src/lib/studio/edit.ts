@@ -557,10 +557,11 @@ export function addShape(source: string, kind: DrawKind, a: Point, b: Point, fil
   else if (kind === 'roundrect') {
     const r = fmt(roundRadius(w, h));
     markup = `<rect x="${fmt(x1)}" y="${fmt(y1)}" width="${fmt(w)}" height="${fmt(h)}" rx="${r}"${extra} />`;
-  } else if (kind === 'arc') markup = `<path d="${arcD(a, b)}"${extra} />`;
-  else if (kind === 'spiral') markup = `<path d="${spiralD({ x: x1, y: y1, w, h })}"${extra} />`;
-  else if (kind === 'grid') markup = `<path d="${gridD({ x: x1, y: y1, w, h })}"${extra} />`;
-  else if (kind === 'polar') markup = `<path d="${polarD({ x: x1, y: y1, w, h })}"${extra} />`;
+    // Arcs, spirals and grids are paths, marked with what they are so Layers names them so (Arc 1, Spiral 1).
+  } else if (kind === 'arc') markup = `<path d="${arcD(a, b)}" data-mvs-shape="arc"${extra} />`;
+  else if (kind === 'spiral') markup = `<path d="${spiralD({ x: x1, y: y1, w, h })}" data-mvs-shape="spiral"${extra} />`;
+  else if (kind === 'grid') markup = `<path d="${gridD({ x: x1, y: y1, w, h })}" data-mvs-shape="grid"${extra} />`;
+  else if (kind === 'polar') markup = `<path d="${polarD({ x: x1, y: y1, w, h })}" data-mvs-shape="polar"${extra} />`;
   else if (kind === 'line') markup = `<line x1="${fmt(a[0])}" y1="${fmt(a[1])}" x2="${fmt(b[0])}" y2="${fmt(b[1])}"${extra} />`;
   else if (kind === 'rect') markup = `<rect x="${fmt(x1)}" y="${fmt(y1)}" width="${fmt(w)}" height="${fmt(h)}"${extra} />`;
   else if (Math.abs(w - h) < 1e-6) markup = `<circle cx="${fmt(x1 + w / 2)}" cy="${fmt(y1 + h / 2)}" r="${fmt(w / 2)}"${extra} />`;
@@ -1058,7 +1059,14 @@ export function rotateNodes(source: string, ids: number[], degrees: number, cent
     }
     const awkward = [...boxes.keys()].filter((id) => doc.nodes[id].tag === 'rect' || doc.nodes[id].tag === 'ellipse');
     if (awkward.length) out = convertToPath(out, awkward);
-    for (const [id, box] of boxes) out = setAttrsOn(out, [id], { [BOX_ATTR]: box });
+    // (All in one pass: one write per shape parsed the whole file again each time.)
+    if (boxes.size) {
+      const d2 = parseSvg(out);
+      out = applyEdits(
+        out,
+        [...boxes].filter(([id]) => d2.nodes[id]).map(([id, box]) => setAttrEdit(d2.nodes[id], BOX_ATTR, box)),
+      );
+    }
   }
   const doc = parseSvg(out);
   const box = selectionBounds(doc, ids);
@@ -1068,17 +1076,24 @@ export function rotateNodes(source: string, ids: number[], degrees: number, cent
   const { rest, edits } = rotateInstances(doc, ids, degrees, c);
   out = applyEdits(out, [...edits, ...shapesById(doc, rest).flatMap((n) => attrEdits(n, rotateShape(n, degrees, c)))]);
   // Each shape keeps its angle; one back at 0° that was a rectangle or ellipse becomes one again.
+  // (Every angle written in one pass: one write per shape parsed the whole file again each time, about half a
+  // second a frame when turning 1,500 shapes.)
   const after = parseSvg(out);
+  const angleEdits: TextEdit[] = [];
+  const unturned: { id: number; kept: string }[] = [];
   for (const n of shapesById(after, rest)) {
     const deg = normDeg(rotOf(n) + degrees);
     if (Math.abs(deg) > 1e-6) {
-      out = setAttrsOn(out, [n.id], { [ROT_ATTR]: fmt(deg, 4) });
+      angleEdits.push(setAttrEdit(n, ROT_ATTR, fmt(deg, 4)));
       continue;
     }
-    out = setAttrsOn(out, [n.id], { [ROT_ATTR]: null });
+    const drop = removeAttrEdit(out, n, ROT_ATTR);
+    if (drop) angleEdits.push(drop);
     const kept = attr(n, BOX_ATTR);
-    if (kept && n.tag === 'path') out = unturnedShape(out, n.id, kept);
+    if (kept && n.tag === 'path') unturned.push({ id: n.id, kept });
   }
+  out = applyEdits(out, angleEdits);
+  for (const u of unturned) out = unturnedShape(out, u.id, u.kept);
   return out;
 }
 

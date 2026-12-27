@@ -5,6 +5,7 @@ import {
   continueFrom,
   cornerWidget,
   roundedCorner,
+  roundedCorners,
   isSmoothPoint,
   joinEnds,
   maxCornerRadius,
@@ -156,5 +157,30 @@ describe('roundedCorner on a small icon', () => {
     const c = roundedCorner(round, 2);
     expect(c).not.toBeNull();
     expect(c!.r).toBeCloseTo(4.9, 1);
+  });
+});
+
+describe('roundedCorners', () => {
+  // The same as asking roundedCorner about every curve, one by one.
+  const oneByOne = (d: string) =>
+    parsePath(d)
+      .map((s, k) => (s.cmd === 'C' ? { index: k, rounded: roundedCorner(d, k) } : null))
+      .filter((c): c is { index: number; rounded: NonNullable<ReturnType<typeof roundedCorner>> } => !!c?.rounded);
+  const square = 'M0 0L10 0L10 10L0 10Z';
+  const cases = [
+    square,
+    roundPoint(square, 1, 4)!,
+    roundPoint(roundPoint(square, 0, 3)!, 3, 2)!,
+    roundPoint(roundPoint(roundPoint(roundPoint(square, 3, 2)!, 2, 2)!, 1, 2)!, 0, 2)!,
+    // Two loops, one rounded, and an open line rounded in the middle.
+    `${roundPoint(square, 2, 3)!} M20 0L30 0L30 10Z`,
+    roundPoint('M0 0L10 0L10 10', 1, 3)!,
+    // Free curves (a traced shape): none are rounds.
+    'M0 0C3 -2 7 -2 10 0C12 4 12 6 10 10C7 12 3 12 0 10C-2 6 -2 4 0 0Z',
+  ];
+  it('finds what roundedCorner finds, curve by curve', () => {
+    for (const d of cases) expect(roundedCorners(d)).toEqual(oneByOne(d));
+    expect(roundedCorners(cases[3])).toHaveLength(4);
+    expect(roundedCorners(cases[6])).toHaveLength(0);
   });
 });

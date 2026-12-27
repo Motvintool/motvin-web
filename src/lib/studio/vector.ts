@@ -133,7 +133,23 @@ export function normalizePath(d: string, notes?: ArcNotes): VSeg[] {
  * A path's true outline box, like Figma's: the drawing itself, not its curve handles. Arcs count exactly (a ring
  * drawn with arcs is as wide as the ring), and curves by where they turn.
  */
+/**
+ * Bounds already worked out, by path data (the same outline always has the same bounds). Zooming, picking or moving
+ * a few shapes in a file of thousands worked every shape's bounds out again on each frame.
+ */
+const boundsCache = new Map<string, [number, number, number, number] | null>();
+const BOUNDS_CACHE_MAX = 20000;
+
 export function tightPathBounds(d: string): [number, number, number, number] | null {
+  const hit = boundsCache.get(d);
+  if (hit !== undefined) return hit && [hit[0], hit[1], hit[2], hit[3]];
+  const box = pathBoundsOf(d);
+  if (boundsCache.size >= BOUNDS_CACHE_MAX) boundsCache.clear();
+  boundsCache.set(d, box);
+  return box && [box[0], box[1], box[2], box[3]];
+}
+
+function pathBoundsOf(d: string): [number, number, number, number] | null {
   const notes: ArcNotes = { fromArc: new Set(), extremes: [] };
   const segs = normalizePath(d, notes);
   const pts: Point[] = [...notes.extremes];

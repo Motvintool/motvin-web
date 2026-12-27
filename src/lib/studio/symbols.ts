@@ -414,7 +414,7 @@ export function refreshSymbols(raw: string, external?: Masters): string {
     const root = doc.root;
     const last = root.children.length ? doc.nodes[root.children[root.children.length - 1]] : null;
     edits.push(
-      last?.tag === 'defs' && !last.selfClosing
+      last?.tag === 'defs' && !last.selfClosing && attr(last, 'data-mvs-made') === undefined
         ? { start: last.closeStart, end: last.closeStart, text: markup }
         : { start: root.closeStart, end: root.closeStart, text: `<defs>${markup}</defs>` },
     );

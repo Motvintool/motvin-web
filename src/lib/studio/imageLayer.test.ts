@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { refreshLive } from './warp';
 import { addImageLayer, convertToPath, rotateNodes, selectionBounds, setAttrsOn, translateNodes } from './edit';
 import { exportSvg } from './share';
 import { tidySvg } from './tidy';
@@ -272,5 +273,42 @@ describe('image fill extras', () => {
     const back = removeFillLayer(two, d.root!.id, layers![1].id);
     expect(back).toContain('data-mvs-fill="#ff0000"');
     expect(back).not.toContain('mvs-fills-');
+  });
+});
+
+describe('a picture added after an effect', () => {
+  // The effects' <defs> is rebuilt on every change: a picture put in it was wiped (a pasted picture showed nothing).
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const src = '<svg viewBox="0 0 24 24"><rect width="4" height="4"/><defs data-mvs-made="shape-fx"><filter id="f"/></defs></svg>';
+  it('keeps a pasted picture', () => {
+    const out = refreshLive(addImageRect(src, PNG, { w: 1, h: 1 }, [2, 2, 8, 8]).source);
+    expect(out).toContain('<pattern');
+    expect(out).toContain(PNG);
+  });
+  it('keeps a picture fill', () => {
+    const out = refreshLive(fillWithImage(src, [1], PNG, { w: 1, h: 1 }));
+    expect(out).toContain('<pattern');
+  });
+});
+
+describe('hidden layers in the export', () => {
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  it('leaves out a hidden picture (a traced photo) and its data', () => {
+    const src = addImageRect('<svg viewBox="0 0 24 24"><path d="M0 0h4v4z"/></svg>', PNG, { w: 1, h: 1 }, [2, 2, 8, 8]).source;
+    const hidden = setAttrsOn(src, [parseSvg(src).shapes.find((n) => n.tag === 'rect')!.id], { visibility: 'hidden' });
+    const out = exportSvg(parseSvg(hidden));
+    expect(out).toContain('<path');
+    expect(out).not.toContain('<rect');
+    expect(out).not.toContain(PNG);
+  });
+  it('leaves out an eye-closed layer, keeps one used by id or shown again inside', () => {
+    const out = exportSvg(
+      parseSvg(
+        '<svg viewBox="0 0 24 24"><circle r="2" display="none"/><path id="p" d="M0 0h1" visibility="hidden"/><use href="#p"/><g visibility="hidden"><rect width="1" height="1" visibility="visible"/></g></svg>',
+      ),
+    );
+    expect(out).not.toContain('<circle');
+    expect(out).toContain('M0 0h1');
+    expect(out).toContain('<rect');
   });
 });

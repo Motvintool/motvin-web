@@ -62,27 +62,32 @@ export function placedTransform(doc: SvgDoc, node: SvgNode): string {
   return list.join(' ');
 }
 
-export function renderChildren(doc: SvgDoc, node: SvgNode, prefix = 'n', only?: (id: number) => boolean): ReactNode[] {
+/**
+ * `mark` tags each drawn element with its node id (data-mvs-node), so the editor can slide picked shapes while they're
+ * dragged without redrawing them (see StudioCanvas's glide).
+ */
+export function renderChildren(doc: SvgDoc, node: SvgNode, prefix = 'n', only?: (id: number) => boolean, mark = false): ReactNode[] {
   return (only ? node.children.filter(only) : node.children).map((id) => {
     const child = doc.nodes[id];
     const key = `${prefix}${id}`;
+    const tag = mark ? { 'data-mvs-node': id } : undefined;
     if (SHAPE_TAGS.has(child.tag)) {
       const Tag = (smoothRect(child) ? 'path' : child.tag) as 'path';
-      return <Tag key={key} {...toProps(drawnPairs(child))} />;
+      return <Tag key={key} {...toProps(drawnPairs(child))} {...tag} />;
     }
     if (GRADIENT_TAGS.has(child.tag)) {
       // A logo's gradients: drawn as they are (the attributes are already limited to safe gradient ones).
       const Tag = child.tag as 'linearGradient';
       return (
         <Tag key={key} {...toProps(cleanAttrs(child))}>
-          {renderChildren(doc, child, prefix)}
+          {renderChildren(doc, child, prefix, undefined, mark)}
         </Tag>
       );
     }
     if (CONTAINER_TAGS.has(child.tag) && child.tag !== 'svg') {
       return (
-        <g key={key} {...toProps(cleanAttrs(child))}>
-          {renderChildren(doc, child, prefix)}
+        <g key={key} {...toProps(cleanAttrs(child))} {...tag}>
+          {renderChildren(doc, child, prefix, undefined, mark)}
         </g>
       );
     }

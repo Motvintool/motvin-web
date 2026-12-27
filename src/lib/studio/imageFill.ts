@@ -227,7 +227,8 @@ function defsAtEnd(doc: SvgDoc, markup: string): TextEdit | null {
   const root = doc.root;
   if (!root) return null;
   const last = root.children.length ? doc.nodes[root.children[root.children.length - 1]] : null;
-  if (last?.tag === 'defs' && !last.selfClosing) return { start: last.closeStart, end: last.closeStart, text: markup };
+  if (last?.tag === 'defs' && !last.selfClosing && attr(last, 'data-mvs-made') === undefined)
+    return { start: last.closeStart, end: last.closeStart, text: markup };
   return appendToRootEdit(doc, `<defs>${markup}</defs>`);
 }
 
@@ -258,7 +259,7 @@ export function addImageRect(source: string, href: string, natural: { w: number;
   const pattern = fillMarkup(id, newSpec(href, natural.w, natural.h), null);
   const last = root.children.length ? doc.nodes[root.children[root.children.length - 1]] : null;
   const edits: TextEdit[] =
-    last?.tag === 'defs' && !last.selfClosing
+    last?.tag === 'defs' && !last.selfClosing && attr(last, 'data-mvs-made') === undefined
       ? [
           { start: last.start, end: last.start, text: `${rect}\n  ` },
           { start: last.closeStart, end: last.closeStart, text: pattern },

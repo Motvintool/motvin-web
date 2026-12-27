@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 /**
  * A name you can rename in place, like a Figma frame: double-click to type, Enter or click away
@@ -24,12 +24,14 @@ export function RenameLabel({
   const [draft, setDraft] = useState(value);
   const ref = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
+  // Focused before it paints, so its box (widened while focused) never shows cut off.
+  useLayoutEffect(() => {
     if (editing) ref.current?.select();
   }, [editing]);
 
-  // Asked to start editing (adjusted during render, React's pattern for reacting to a prop).
-  const [lastAuto, setLastAuto] = useState(autoEdit);
+  // Asked to start editing (adjusted during render, React's pattern for reacting to a prop). Starts from false so a
+  // label that first appears already asked (a long layer list builds a row only once it scrolls into view) opens too.
+  const [lastAuto, setLastAuto] = useState<boolean | undefined>(false);
   if (autoEdit !== lastAuto) {
     setLastAuto(autoEdit);
     if (autoEdit) {

@@ -78,8 +78,10 @@ describe('image trace', () => {
       return [v, v, v];
     });
     const out = await traceImage(px, { colors: 4, detail: 'medium', ignoreWhite: true }, { x: 0, y: 0, width: 360, height: 120 });
-    expect(out.match(/<path/g)).toHaveLength(1);
+    // Five dots, a shape each (separate areas), and nothing else: no grey rings round them.
+    expect(out.match(/<path/g)).toHaveLength(5);
     expect(out.match(/M/g)).toHaveLength(5);
+    expect(new Set([...out.matchAll(/fill="(#[0-9a-f]{6})"/g)].map((m) => m[1])).size).toBe(1);
   });
 
   it('keeps a thin line of its own colour', async () => {
@@ -104,5 +106,33 @@ describe('image trace', () => {
           expect(Math.abs(Math.hypot(q.x - 60, q.y - 60) - r)).toBeLessThan(2.5);
         }
       }
+  });
+
+  // A white drawing on a coloured disc (a logo on a white page), traced with No white.
+  const green: [number, number, number] = [30, 100, 70];
+  const white: [number, number, number] = [255, 255, 255];
+  // Bigger than the white round it and in it, so green comes first in the stack (as in a real logo).
+  const disc = (x: number, y: number) => Math.hypot(x - 40, y - 40) < 39;
+
+  it('No white leaves the white drawing inside a colour as holes (it was covered: a plain disc)', async () => {
+    // Three white stripes across the disc.
+    const px = picture(80, 80, (x, y) => (!disc(x, y) ? white : [24, 40, 56].some((sy) => Math.abs(y - sy) < 3) && Math.abs(x - 40) < 22 ? white : green));
+    const out = await traceImage(px, { colors: 2, detail: 'high', ignoreWhite: true }, { x: 0, y: 0, width: 80, height: 80 });
+    const paths = [...out.matchAll(/<path d="([^"]+)" fill="(#[0-9a-f]{6})"/g)];
+    expect(paths.every((m) => m[2] !== '#ffffff')).toBe(true);
+    expect(paths).toHaveLength(1); // one disc
+    expect(paths[0][1].match(/M/g)).toHaveLength(4); // its outline and the three stripes cut out of it
+  });
+
+  it('gives each separate area a shape of its own, with an island inside a hole as another', async () => {
+    // A ring with a dot in its middle, and a dot on its own: three areas of one colour.
+    const px = picture(90, 60, (x, y) => {
+      const r = Math.hypot(x - 30, y - 30);
+      return (r < 22 && r > 14) || r < 6 || Math.hypot(x - 75, y - 30) < 8 ? green : white;
+    });
+    const out = await traceImage(px, { colors: 2, detail: 'high', ignoreWhite: true }, { x: 0, y: 0, width: 90, height: 60 });
+    const ds = [...out.matchAll(/<path d="([^"]+)"/g)].map((m) => m[1]);
+    expect(ds).toHaveLength(3);
+    expect(ds.map((d) => d.match(/M/g)!.length).sort()).toEqual([1, 1, 2]); // the ring keeps its hole
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { separateCut, siblingPick } from './edit';
+import { addShape, separateCut, siblingPick } from './edit';
 import { exportSvg } from './share';
 import { attr, nameLayers, NAME_ATTR, parseSvg } from './svgDoc';
 
@@ -9,6 +9,12 @@ const names = (source: string) =>
     .map((n) => attr(n, NAME_ATTR));
 
 describe('nameLayers', () => {
+  it('names arcs, spirals, grids and arrows for what they are, like Figma', () => {
+    let src = '<svg viewBox="0 0 100 100"></svg>';
+    for (const kind of ['arc', 'spiral', 'grid', 'polar'] as const) src = addShape(src, kind, [10, 10], [40, 40]).source;
+    src = src.replace('</svg>', '<path d="M0 0L9 9" data-mvs-shape="arrow"/></svg>');
+    expect(names(nameLayers(src))).toEqual(['Arc 1', 'Spiral 1', 'Grid 1', 'Polar grid 1', 'Arrow 1']);
+  });
   const icon = '<svg viewBox="0 0 24 24"><g><path d="M5 3V9"/><path d="M5 13V21"/></g><path d="M19 3V13"/></svg>';
 
   it('numbers unnamed layers per kind, in drawing order', () => {

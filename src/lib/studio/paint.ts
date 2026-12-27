@@ -190,7 +190,8 @@ export function addArrowheads(source: string, ids: number[], ends: 'start' | 'en
 
 /** Puts gradient markup in the file's <defs> (made if it has none). */
 function defsEdit(source: string, doc: SvgDoc, markup: string): TextEdit | null {
-  const defs = doc.nodes.find((n) => n.tag === 'defs');
+  // Never a made <defs> (shape effects' filters): that one is rebuilt and would drop the gradient.
+  const defs = doc.nodes.find((n) => n.tag === 'defs' && attr(n, 'data-mvs-made') === undefined);
   if (defs) {
     const close = source.lastIndexOf('</defs>', defs.end - 1);
     if (close > defs.start) return { start: close, end: close, text: markup };

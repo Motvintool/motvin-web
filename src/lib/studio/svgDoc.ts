@@ -216,6 +216,8 @@ export const kindLabel = (tag: string) => TAG_KIND[tag] ?? tag.charAt(0).toUpper
  * next free number for their kind ("Path 8"), and a copy of a numbered name already in use gets a new one. Layers that
  * already have a name keep it. Returns the source unchanged when nothing needs a name.
  */
+const SHAPE_KIND: Record<string, string> = { star: 'Star', arrow: 'Arrow', arc: 'Arc', spiral: 'Spiral', grid: 'Grid', polar: 'Polar grid' };
+
 export function nameLayers(source: string, taken: string[] = []): string {
   // Quick check first (this runs on every edit): one distinct name per layer means nothing to do.
   const layers = source.match(LAYER_TAGS)?.length ?? 0;
@@ -223,13 +225,13 @@ export function nameLayers(source: string, taken: string[] = []): string {
   const numbered = auto.filter((n) => AUTO_NAME.test(n));
   if (!taken.length && auto.length === layers && new Set(numbered).size === numbered.length) return source;
   const doc = parseSvg(source);
-  // A star drawn with the Star tool is named so (it's a polygon underneath).
+  // A star drawn with the Star tool is named so (it's a polygon underneath); arrows, arcs, spirals and grids too.
   const BOOL_KIND: Record<string, string> = { union: 'Union', subtract: 'Subtract', intersect: 'Intersect', exclude: 'Exclude' };
   const kindOf = (n: SvgNode) =>
     n.tag === 'g'
       ? (BOOL_KIND[attr(n, 'data-mvs-bool') ?? ''] ?? 'Group')
-      : attr(n, 'data-mvs-shape') === 'star'
-        ? 'Star'
+      : SHAPE_KIND[attr(n, 'data-mvs-shape') ?? '']
+        ? SHAPE_KIND[attr(n, 'data-mvs-shape')!]
         : // Live text is a path underneath (data-mvs-text, see text.ts), named Text like Figma's.
           attr(n, 'data-mvs-text') !== undefined
           ? 'Text'
@@ -458,16 +460,37 @@ export function gradientIds(doc: SvgDoc): Set<string> {
   );
 }
 
+/**
+ * The ids a file's paint and clip references can point at, worked out once per parsed file: `cleanAttrs` runs for
+ * every element on export, and looking them up again for each one made exporting a big file slow (1,500 × 1,500).
+ */
+const refIdsCache = new WeakMap<SvgDoc, { paints: Set<string>; clips: Set<string> }>();
+function refIds(doc: SvgDoc): { paints: Set<string>; clips: Set<string> } {
+  let hit = refIdsCache.get(doc);
+  if (!hit) {
+    const clips = new Set<string>();
+    for (const n of doc.nodes) {
+      if (n.tag !== 'clipPath' && n.tag !== 'mask' && n.tag !== 'filter') continue;
+      const id = attr(n, 'id');
+      if (id !== undefined) clips.add(id);
+    }
+    hit = { paints: gradientIds(doc), clips };
+    refIdsCache.set(doc, hit);
+  }
+  return hit;
+}
+
 /** Allowed attributes of a node, as plain name/value pairs. With `doc`, a fill or stroke naming a gradient the file doesn't hold is dropped. */
 export function cleanAttrs(node: SvgNode, doc?: SvgDoc): [string, string][] {
-  const ids = doc ? gradientIds(doc) : null;
+  const known = doc ? refIds(doc) : null;
+  const ids = known?.paints ?? null;
   return node.attrs
     .filter((a) => keepAttr(node.tag, a.name, a.value))
     .filter((a) => {
       if (!doc) return true;
       if (a.name === 'clip-path' || a.name === 'mask' || a.name === 'filter') {
         const ref = gradientRef(a.value);
-        return !!ref && doc.nodes.some((n) => (n.tag === 'clipPath' || n.tag === 'mask' || n.tag === 'filter') && attr(n, 'id') === ref);
+        return !!ref && known!.clips.has(ref);
       }
       const ref = ids && (a.name === 'fill' || a.name === 'stroke') ? gradientRef(a.value) : null;
       return !ref || ids!.has(ref);
@@ -490,12 +513,24 @@ export function inherited(doc: SvgDoc, node: SvgNode, name: string): string | un
 
 export type TextEdit = { start: number; end: number; text: string };
 
-/** Applies non-overlapping edits to a string. */
+/**
+ * Applies non-overlapping edits to a string, in one pass: the file is copied once, not once per edit (duplicating or
+ * moving thousands of shapes made thousands of whole-file copies). Same result as applying them from the end: at one
+ * spot, an insertion comes before a replacement starting there, and insertions given later come first.
+ */
 export function applyEdits(source: string, edits: TextEdit[]): string {
-  const sorted = [...edits].sort((a, b) => b.start - a.start || b.end - a.end);
-  let out = source;
-  for (const e of sorted) out = out.slice(0, e.start) + e.text + out.slice(e.end);
-  return out;
+  if (!edits.length) return source;
+  const order = edits.map((e, i) => ({ e, i }));
+  order.sort((a, b) => a.e.start - b.e.start || a.e.end - b.e.end || b.i - a.i);
+  const parts: string[] = [];
+  let at = 0;
+  for (const { e } of order) {
+    if (e.start > at) parts.push(source.slice(at, e.start));
+    parts.push(e.text);
+    if (e.end > at) at = e.end;
+  }
+  parts.push(source.slice(at));
+  return parts.join('');
 }
 
 export function escapeAttr(value: string): string {

@@ -11,7 +11,7 @@ describe('drawing tools', () => {
     expect(spiralD({ x: 0, y: 0, w: 100, h: 100 })).toMatch(/^M50 50C/);
     for (const kind of ['roundrect', 'arc', 'spiral', 'grid', 'polar'] as const) {
       const out = addShape(SRC, kind, [10, 10], [110, 90], true).source;
-      expect(out).toMatch(kind === 'roundrect' ? /<rect [^>]*rx="16"[^>]*fill="currentColor"/ : /<path d="M[^"]+" fill="none" stroke="currentColor"/);
+      expect(out).toMatch(kind === 'roundrect' ? /<rect [^>]*rx="16"[^>]*fill="currentColor"/ : /<path d="M[^"]+" data-mvs-shape="\w+" fill="none" stroke="currentColor"/);
     }
   });
 

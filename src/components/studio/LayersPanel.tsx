@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useRef, useState, type ReactNode } from 'react';
+import { cloneElement, isValidElement, memo, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import type { DropPlace } from '@/lib/studio/edit';
 import { attr, CONTAINER_TAGS, kindLabel, LOCK_ATTR, NAME_ATTR, SHAPE_TAGS, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
 import { FRAME_SELECTION, type Selection } from './StudioCanvas';
@@ -445,7 +445,7 @@ function LayersPanelView({
             // A free layer (outside every artboard, like Figma's): its layers sit at the top level, no frame row.
             f.id === activeId ? (
               <div key={f.id} className="mvs-layer-free">
-                {root && rows(root, 0)}
+                {root && <WindowedRows items={blockEdges(rows(root, 0))} focusKey={renaming} />}
               </div>
             ) : (
               <div
@@ -481,15 +481,14 @@ function LayersPanelView({
               </div>
               {open &&
                 root &&
-                (q ? (
-                  rows(root, 1).length ? (
-                    rows(root, 1)
-                  ) : (
+                (() => {
+                  const list = blockEdges(rows(root, 1));
+                  return q && !list.length ? (
                     <p className="mvs-side-hint mvs-layers-empty">No layers match “{query.trim()}”.</p>
-                  )
-                ) : (
-                  rows(root, 1)
-                ))}
+                  ) : (
+                    <WindowedRows items={list} focusKey={renaming} />
+                  );
+                })()}
               {open && !q && pictureVisible !== null && (
                 <div
                   role="treeitem"
@@ -684,14 +683,23 @@ function Lock({ on }: { on: boolean }) {
   );
 }
 
-/** What the layer list shows from the drawing: each layer's kind, place, and hidden or locked state (not its shape). */
-function layerKey(doc: SvgDoc): string {
-  return doc.nodes
-    .map(
-      (n) =>
-        `${n.id}:${n.tag}:${n.parent}:${attr(n, 'visibility') ?? ''}:${attr(n, BOOL_OFF_ATTR) ?? ''}:${attr(n, 'data-mvs-bool') ?? ''}:${attr(n, LOCK_ATTR) ?? ''}:${attr(n, NAME_ATTR) ?? ''}`,
-    )
-    .join('|');
+/** The attributes the layer list shows (hidden, made-from, locked, name); the rest of a node is its shape. */
+const LIST_ATTRS = ['visibility', BOOL_OFF_ATTR, 'data-mvs-bool', LOCK_ATTR, NAME_ATTR];
+
+/**
+ * Whether two drawings show the same layer list: each layer's kind, place, and hidden or locked state (not its
+ * shape). Compared node by node and stops at the first change; joining every layer into one long text to compare
+ * took about 50 ms a change with 1,500 layers.
+ */
+function sameLayers(a: SvgDoc, b: SvgDoc): boolean {
+  if (a.nodes.length !== b.nodes.length) return false;
+  for (let i = 0; i < a.nodes.length; i++) {
+    const x = a.nodes[i];
+    const y = b.nodes[i];
+    if (x.id !== y.id || x.tag !== y.tag || x.parent !== y.parent) return false;
+    for (const k of LIST_ATTRS) if (attr(x, k) !== attr(y, k)) return false;
+  }
+  return true;
 }
 
 /**
@@ -701,8 +709,96 @@ function layerKey(doc: SvgDoc): string {
 export const LayersPanel = memo(LayersPanelView, (a, b) => {
   for (const k of Object.keys(b) as (keyof Props)[]) {
     if (k === 'doc') {
-      if (a.doc !== b.doc && layerKey(a.doc) !== layerKey(b.doc)) return false;
+      if (a.doc !== b.doc && !sameLayers(a.doc, b.doc)) return false;
     } else if (a[k] !== b[k]) return false;
   }
   return true;
 });
+
+/** One layer row's height: 30px and a 1px gap (see .mvs-layer). */
+const ROW_H = 31;
+/** Lists longer than this draw only the rows in view (and a screenful either side). */
+const WINDOW_FROM = 150;
+
+/**
+ * Long layer lists, like Figma's: only the rows in view are built. A traced or imported file can have thousands of
+ * layers, and with every row on the page each pick or deselect restyled all of them (about 150 ms with 1,500).
+ * Short lists draw whole. `focusKey` (a row's key, e.g. the layer being renamed) scrolls that row into view.
+ */
+function WindowedRows({ items, focusKey }: { items: ReactNode[]; focusKey?: number | null }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [range, setRange] = useState<[number, number]>([0, 60]);
+  const long = items.length > WINDOW_FROM;
+  const count = items.length;
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!long || !el) return;
+    let box: HTMLElement | null = el.parentElement;
+    while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+    const scroller = box ?? document.documentElement;
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      const view = scroller.clientHeight || window.innerHeight;
+      const from = Math.max(0, Math.floor(-top / ROW_H) - Math.ceil(view / ROW_H));
+      const to = Math.min(count, Math.ceil((view - top) / ROW_H) + Math.ceil(view / ROW_H));
+      setRange((r) => (r[0] === from && r[1] === to ? r : [from, to]));
+    };
+    const later = () => {
+      if (!raf) raf = requestAnimationFrame(update);
+    };
+    update();
+    scroller.addEventListener('scroll', later, { passive: true });
+    const ro = new ResizeObserver(later);
+    ro.observe(scroller);
+    return () => {
+      scroller.removeEventListener('scroll', later);
+      ro.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [long, count]);
+
+  // The row being renamed (⌘R) may be out of view: bring it in so its name box opens.
+  useEffect(() => {
+    const el = ref.current;
+    if (!long || !el || focusKey === null || focusKey === undefined) return;
+    const at = items.findIndex((n) => (n as { key?: string | null })?.key === String(focusKey));
+    if (at < 0) return;
+    let box: HTMLElement | null = el.parentElement;
+    while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+    if (!box) return;
+    const rowTop = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop + at * ROW_H;
+    if (rowTop < box.scrollTop || rowTop + ROW_H > box.scrollTop + box.clientHeight) box.scrollTo({ top: rowTop - box.clientHeight / 2 });
+  }, [focusKey, long, items]);
+
+  if (!long) return <>{items}</>;
+  const [from, to] = range;
+  return (
+    <div ref={ref} className="mvs-layers-window">
+      <div style={{ height: from * ROW_H }} aria-hidden="true" />
+      {items.slice(from, to)}
+      <div style={{ height: Math.max(0, count - to) * ROW_H }} aria-hidden="true" />
+    </div>
+  );
+}
+
+type RowProps = { className?: string };
+const classOf = (n: ReactNode) => (isValidElement<RowProps>(n) ? (n.props.className ?? '') : '');
+const isSelChild = (n: ReactNode) => / is-sel-child\b/.test(classOf(n));
+
+/**
+ * Marks where a picked group's block of rows starts and ends (is-block-top, is-block-end), for its rounded corners.
+ * This was CSS :has(+ …) on the row classes; Chrome then re-checked the page-wide html:has() rule on every row class
+ * change and restyled the whole page (all 14,000 elements of a traced logo) as a point drag started.
+ */
+function blockEdges(items: ReactNode[]): ReactNode[] {
+  return items.map((n, i) => {
+    const cls = classOf(n);
+    if (!/ is-selected\b/.test(cls)) return n;
+    const nextIn = isSelChild(items[i + 1]);
+    const extra = isSelChild(n) ? (nextIn ? '' : ' is-block-end') : nextIn ? ' is-block-top' : '';
+    return extra ? cloneElement(n as ReactElement<RowProps>, { className: cls + extra }) : n;
+  });
+}

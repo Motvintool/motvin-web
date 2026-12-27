@@ -427,6 +427,9 @@ export function ModeSwitch({
 
 /* ================================================================= Edit */
 
+/** Selection colours listed before "See all". */
+const SEL_COLOURS_SHOWN = 8;
+
 function EditTab({
   doc,
   selection,
@@ -450,6 +453,9 @@ function EditTab({
 }: Props) {
   const root = doc.root;
   const hasSel = selection.ids.length > 0;
+  // Selection colours shows a few, like Figma's "See all": hundreds of colour rows (a traced or pasted drawing)
+  // redrew on every frame of a drag.
+  const [allColours, setAllColours] = useState(false);
   // Pictures have no paint of their own: no Fill or Stroke for them (Figma's image layers show the picture instead).
   const allImages = hasSel && selection.ids.every((id) => doc.nodes[id]?.tag === 'image');
   // A boolean group picked whole paints as one, like Figma's: its Fill, Stroke and effects are the shape its result
@@ -1578,7 +1584,7 @@ function EditTab({
           if (rows.length < 2 && !rows.some((r) => r.targets.length > 1)) return null;
           return (
             <Section title="Selection colours">
-              {rows.map((r) => {
+              {(allColours ? rows : rows.slice(0, SEL_COLOURS_SHOWN)).map((r) => {
                 const byProp = (prop: 'fill' | 'stroke') => r.targets.filter((t) => t.prop === prop).map((t) => t.id);
                 const recolour = (v: string, key: string | null) =>
                   apply(
@@ -1610,6 +1616,11 @@ function EditTab({
                   </div>
                 );
               })}
+              {rows.length > SEL_COLOURS_SHOWN && (
+                <button type="button" className="mvs-side-btn mvs-selcol-more" onClick={() => setAllColours((v) => !v)}>
+                  {allColours ? 'Show fewer' : `See all ${rows.length} colours`}
+                </button>
+              )}
             </Section>
           );
         })()}
@@ -3763,6 +3774,13 @@ function GradientStops({
   onRotate?: () => void;
 }) {
   const bar = useRef<HTMLDivElement>(null);
+  // Its popup widens for the stop list. (Not a :has() rule: with the site-wide html:has() rule in theme.css, every
+  // input added under it restyled the whole page.)
+  useLayoutEffect(() => {
+    const pop = bar.current?.closest('.mvs-paint-pop');
+    pop?.classList.add('mvs-paint-pop-wide');
+    return () => pop?.classList.remove('mvs-paint-pop-wide');
+  }, []);
   const drag = useRef<number | null>(null);
   const [picked, setPicked] = useState<number | null>(null);
   const on = picked !== null && picked < grad.stops.length ? picked : null;
@@ -5006,7 +5024,7 @@ function LayoutGridSection({
       }
     >
       {list.map((g, i) => (
-        <div key={i} className={`mvs-layout-item${g.off ? ' is-off' : ''}`}>
+        <div key={i} className={`mvs-layout-item${g.off ? ' is-off' : ''}${i === list.length - 1 ? ' is-last' : ''}`}>
           <div className="mvs-layout-head">
             <PickMenu
               label="Layout grid type"

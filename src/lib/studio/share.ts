@@ -92,6 +92,26 @@ const keptTag = (c: SvgNode) =>
 const boolSource = (parent: SvgNode, c: SvgNode) =>
   parent.tag === 'g' && parent.attrs.some((a) => a.name === 'data-mvs-bool') && !c.attrs.some((a) => a.name === 'data-mvs-made');
 
+/**
+ * Hidden layers (eye closed, or a traced picture) are left out, like Figma's export: a traced photo stayed in the
+ * file at full size. Kept when something points at it by id, or a part of it is shown again (visibility="visible").
+ */
+function hiddenOut(doc: SvgDoc): (c: SvgNode) => boolean {
+  const used = new Set<string>();
+  for (const n of doc.nodes)
+    for (const a of n.attrs) {
+      for (const m of a.value.matchAll(/url\(\s*['"]?#([^)'"\s]+)/g)) used.add(m[1]);
+      if ((a.name === 'href' || a.name === 'xlink:href') && a.value.startsWith('#')) used.add(a.value.slice(1));
+    }
+  const pointedAt = (n: SvgNode): boolean => used.has(attr(n, 'id') ?? '') || n.children.some((c) => pointedAt(doc.nodes[c]));
+  const shownAgain = (n: SvgNode): boolean => n.children.some((c) => attr(doc.nodes[c], 'visibility') === 'visible' || shownAgain(doc.nodes[c]));
+  return (c) => {
+    const off = attr(c, 'display') === 'none' ? 'display' : attr(c, 'visibility') === 'hidden' ? 'visibility' : null;
+    if (!off || (!SHAPE_TAGS.has(c.tag) && c.tag !== 'g')) return true;
+    return pointedAt(c) || (off === 'visibility' && shownAgain(c));
+  };
+}
+
 function writeNode(doc: SvgDoc, node: SvgNode, depth: number, keptChild: (c: SvgNode) => boolean): string {
   const pad = '  '.repeat(depth);
   // A smoothed rectangle or a rounded star goes out as its path (no SVG rect or polygon can draw those corners).
@@ -114,7 +134,8 @@ function writeNode(doc: SvgDoc, node: SvgNode, depth: number, keptChild: (c: Svg
 export function exportSvg(doc: SvgDoc, opts: { guides?: boolean } = {}): string {
   if (!doc.root) return '';
   // Guides stay out unless asked for (the canvas drawing other artboards wants them).
-  const keptChild = (c: SvgNode) => keptTag(c) && (opts.guides || !isGuide(c));
+  const shown = hiddenOut(doc);
+  const keptChild = (c: SvgNode) => keptTag(c) && (opts.guides || !isGuide(c)) && shown(c);
   const root = doc.root;
   const pairs = cleanAttrs(root).filter(([k]) => k !== 'xmlns');
   const attrs = [['xmlns', 'http://www.w3.org/2000/svg'], ...pairs].map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('');
