@@ -13,13 +13,14 @@ import { ProductBanner } from './ProductBanner';
 import { AllModalShells } from './ModalShells';
 import { LegacyStubs } from './LegacyStubs';
 import { SidebarCollapseToggle } from './SidebarCollapseToggle';
+import { OPEN_FILTERS_DRAWER_EVENT, setFiltersHidden } from './filtersVisibility';
 import { StackToastRuntime } from './StackToastRuntime';
 import { Toast, ToastProvider } from './Toast';
 import { TooltipRuntime } from './TooltipRuntime';
 
 /**
- * Breakpoint below which the right panel becomes an off-canvas drawer instead
- * of a docked column. Matches legacy motvin-icons.js:1737.
+ * Breakpoint below which the Filters column becomes an off-canvas drawer
+ * instead of a docked column. Matches legacy motvin-icons.js:1737.
  */
 const MOBILE_PANEL_BREAKPOINT = 1300;
 
@@ -89,6 +90,16 @@ export function LibraryView({ config, initial = null }: Props) {
     };
   }, [mobileMenuOpen, closeMobileMenu]);
 
+  // The sort bar's "Filters" button on small screens opens the drawer on its Filters tab.
+  useEffect(() => {
+    const open = () => {
+      setSidebarTab('filters');
+      setPanelOpen(true);
+    };
+    window.addEventListener(OPEN_FILTERS_DRAWER_EVENT, open);
+    return () => window.removeEventListener(OPEN_FILTERS_DRAWER_EVENT, open);
+  }, []);
+
   // body.mi-mobile-panel-open locks page scroll behind the drawer; matches
   // openMobileFilterPanel/closeMobileFilterPanel in icons.html:1748–1760.
   useEffect(() => {
@@ -138,12 +149,15 @@ export function LibraryView({ config, initial = null }: Props) {
 
       <div
         className="mi-app-shell"
+        data-library={config.slug}
         style={{ '--mi-grid-columns': config.gridColumns } as React.CSSProperties}
       >
         <LibrarySidebar
           active={sidebarTab}
           onSelect={(tab) => {
             setSidebarTab(tab);
+            // A rail tab always shows the column, even if it was hidden.
+            setFiltersHidden(false);
             // Only open the drawer on mobile — on desktop the panel is
             // permanent and the flag would just leak drawer styles when
             // resizing back down (matches motvin-icons.js:1763–1769).

@@ -19,6 +19,40 @@ import logo from './logo.svg';
  * The same panel as "Motvin — Inspiration" (../Motvin — Inspiration): header, search, filters, grid, footer, settings, tour.
  */
 
+/** Where the pointer last went down, so a theme switch can grow out of the button that was pressed. */
+let pointer = { x: 0, y: 0 };
+document.addEventListener('pointerdown', (event) => (pointer = { x: event.clientX, y: event.clientY }), true);
+/** Set when the person picks a theme (not when saved settings load), so only their own switch animates. */
+let themeChosen = false;
+
+/**
+ * A smooth theme switch: the new colours spread out in a circle from where the person clicked, over the old
+ * ones (a view transition). Without view transitions, or with reduced motion, the colours just fade (styles.css
+ * .theme-fading).
+ */
+function switchTheme(apply: () => void) {
+  const root = document.documentElement;
+  const quiet = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const start = (document as Document & { startViewTransition?: (update: () => void) => { ready: Promise<void> } }).startViewTransition;
+  if (!start || quiet) {
+    root.classList.add('theme-fading');
+    apply();
+    window.setTimeout(() => root.classList.remove('theme-fading'), 620);
+    return;
+  }
+  const { x, y } = pointer;
+  const reach = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  start
+    .call(document, apply)
+    .ready.then(() => {
+      root.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${reach}px at ${x}px ${y}px)`] },
+        { duration: 680, easing: 'cubic-bezier(0.65, 0, 0.35, 1)', pseudoElement: '::view-transition-new(root)' },
+      );
+    })
+    .catch(() => undefined);
+}
+
 export function App() {
   const [loaded, setLoaded] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
@@ -26,14 +60,21 @@ export function App() {
 
   // "auto" leaves the colours to Figma's theme class; light or dark override it (styles.css).
   useEffect(() => {
-    if (prefs.theme === 'auto') delete document.documentElement.dataset.theme;
-    else document.documentElement.dataset.theme = prefs.theme;
+    const apply = () => {
+      if (prefs.theme === 'auto') delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme = prefs.theme;
+    };
+    if (themeChosen) {
+      themeChosen = false;
+      switchTheme(apply);
+    } else apply();
   }, [prefs.theme]);
 
   // Saved a moment after the last change, so dragging the colour picker doesn't write to Figma's storage on every move.
   const saveTimer = useRef(0);
   const changePrefs = (change: Partial<Prefs>) =>
     setPrefs((current) => {
+      if (change.theme && change.theme !== current.theme) themeChosen = true;
       const next = { ...current, ...change };
       clearTimeout(saveTimer.current);
       saveTimer.current = window.setTimeout(() => toMain({ type: 'save-prefs', prefs: next }), 300);
@@ -64,10 +105,13 @@ export function App() {
  * What is selected on the canvas, as Figma last said. Kept here, from the very first message, because the first
  * one comes with the sign-in, before the library is on screen to hear it.
  */
-let canvasSelection = { count: 0, frame: false };
+let canvasSelection = { count: 0, frame: false, items: 0 };
 onMain((message) => {
-  if (message.type === 'selection') canvasSelection = { count: message.count, frame: message.frame };
+  if (message.type === 'selection') canvasSelection = { count: message.count, frame: message.frame, items: message.items };
 });
+
+/** The sibling plugin's page on Figma Community, opened by "Try Inspirations". */
+const INSPIRATION_PLUGIN = 'https://www.figma.com/community/plugin/1708505572271876152/motvin-inspiration';
 
 const RECENT_MAX = 10;
 const MAX_PICKED = 20;
@@ -298,11 +342,31 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
     if (compact) setMenu(false);
   }, [compact]);
 
+  // The account menu closes on a click anywhere outside it (or Escape), like the other menus.
+  const account = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const outside = (event: MouseEvent) => {
+      if (!account.current?.contains(event.target as Node)) setMenu(false);
+    };
+    const escape = (event: KeyboardEvent) => event.key === 'Escape' && setMenu(false);
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [menu]);
+  const openSite = (url: string) => {
+    setMenu(false);
+    toMain({ type: 'open-url', url });
+  };
+
   // What is selected on the canvas, as it changes: Swap needs layers to replace.
   useEffect(() => {
     const stop = onMain((message) => {
       if (message.type !== 'selection') return;
-      setCanvas({ count: message.count, frame: message.frame });
+      setCanvas({ count: message.count, frame: message.frame, items: message.items });
       if (!message.count) setSwapping(false);
     });
     // Anything Figma said between the first draw and now (the selection sent with the sign-in).
@@ -463,6 +527,43 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
     }
   };
 
+  /** Recolour: the Motvin items selected on the canvas, painted in the colour picked here (or the default ink). */
+  const [recoloring, setRecoloring] = useState(false);
+  useEffect(() => {
+    if (!canvas.items) setRecoloring(false);
+  }, [canvas.items]);
+  const recolor = (picked: string, keepOpen = false) => {
+    if (!keepOpen) setRecoloring(false);
+    if (!canvas.items) return flash('Select Motvin items on the canvas first', true);
+    const color = picked.toUpperCase();
+    const stop = onMain((reply) => {
+      if (reply.type === 'recolored') {
+        stop();
+        if (!reply.count) flash(reply.kept === 1 ? 'This one keeps its own colours' : 'These keep their own colours', true);
+        else flash(`Recoloured ${plural(reply.count, 'item', 'items')} to ${color}${reply.kept ? ` · ${reply.kept} kept their own colours` : ''}`);
+      } else if (reply.type === 'place-failed') {
+        stop();
+        flash(reply.message, true);
+      }
+    });
+    toMain({ type: 'recolor-items', color });
+  };
+
+  /** Set board: the Motvin items selected on the canvas, copied onto a titled board with their names. */
+  const makeBoard = async () => {
+    if (adding) return;
+    if (canvas.items < 2) return flash('Select 2 or more Motvin items on the canvas', true);
+    setAdding(true);
+    try {
+      await place({ type: 'make-board' });
+      flash(`Added a set board of ${plural(canvas.items, 'item', 'items')}`);
+    } catch (error) {
+      flash((error as Error).message, true);
+    } finally {
+      setAdding(false);
+    }
+  };
+
   /** A tile, dragged out of the panel and let go over the canvas: Figma drops it there (code.ts on 'drop'). */
   const dropItem = (item: LibraryItem, event: DragEvent) => {
     // Let go inside the panel: nothing to drop.
@@ -530,7 +631,7 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
         <header class="top">
           <Logo />
           <span class="spacer" />
-          <button class="try-icons" onClick={() => toMain({ type: 'open-url', url: `${SITE}/plugins` })} title="Motvin — Inspiration: real app screens and flows for your canvas">
+          <button class="try-icons" onClick={() => toMain({ type: 'open-url', url: INSPIRATION_PLUGIN })} title="Motvin — Inspiration, on Figma Community">
             <TryMark />
             Try Inspirations
           </button>
@@ -540,25 +641,53 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
               <Icon name="moon" size={24} />
             </span>
           </button>
-          <div class="account">
+          <div class="account" ref={account}>
             <button class="icon-button" onClick={() => setMenu(!menu)} aria-label="Menu" aria-expanded={menu}>
-              <Icon name="menu" size={20} />
+              <Icon name="menu" size={22} />
             </button>
             {menu ? (
-              <div class="menu" onMouseLeave={() => setMenu(false)}>
-                {email ? <p class="menu-email">{email}</p> : null}
-                <button class="menu-item" onClick={() => toMain({ type: 'open-url', url: `${SITE}/${library}` })}>
-                  <Icon name="external" size={16} /> Open Motvin {LIBRARY_LABEL[library]}
-                </button>
+              // As in the Inspiration plugin (and motvin.com's profile menu): who you are and one wide button, then a
+              // grey panel of site links, Log out, and the legal links. The links only open motvin.com pages.
+              <div class="menu">
                 {email ? (
-                  <button class="menu-item" onClick={() => { setMenu(false); signOut(); }}>
-                    <Icon name="logout" size={16} /> Sign out
-                  </button>
+                  <div class="menu-id">
+                    <div class="menu-idtext">
+                      <p class="menu-name">{email.split('@')[0]}</p>
+                      <p class="menu-email">{email}</p>
+                    </div>
+                    <span class="menu-avatar" aria-hidden="true">{email.charAt(0).toUpperCase()}</span>
+                  </div>
+                ) : null}
+                {email ? (
+                  <button class="menu-wide" onClick={() => openSite(`${SITE}/${library}`)}>Open Motvin {LIBRARY_LABEL[library]}</button>
                 ) : (
-                  <button class="menu-item" onClick={() => { setMenu(false); setSignIn({ direct: true }); }}>
-                    <Icon name="logout" size={16} /> Sign in
-                  </button>
+                  <button class="menu-wide" onClick={() => { setMenu(false); setSignIn({ direct: true }); }}>Sign in</button>
                 )}
+                <div class="menu-panel">
+                  <button class="menu-item" onClick={() => openSite(`${SITE}/inspirations/new`)}>
+                    <span class="menu-lead"><Icon name="party" size={18} /> Week’s new apps</span>
+                  </button>
+                  <div class="menu-rule" />
+                  <button class="menu-item" onClick={() => openSite(`${SITE}/inspirations`)}>
+                    Inspiration library <Icon name="arrow" size={16} />
+                  </button>
+                  <button class="menu-item" onClick={() => openSite(`${SITE}/updates/`)}>
+                    Release notes <Icon name="arrow" size={16} />
+                  </button>
+                  {email ? (
+                    <button class="menu-item danger" onClick={() => { setMenu(false); signOut(); }}>Log out</button>
+                  ) : null}
+                </div>
+                <div class="menu-foot">
+                  <span class="menu-legal">
+                    <button onClick={() => openSite(`${SITE}/privacy`)}>Privacy</button>
+                    <button onClick={() => openSite(`${SITE}/terms`)}>Terms</button>
+                    <button onClick={() => openSite(`${SITE}/copyrights`)}>Copyrights</button>
+                  </span>
+                  <button class="menu-insta" aria-label="Motvin on Instagram" onClick={() => openSite('https://www.instagram.com/motvintool/')}>
+                    <Icon name="instagram" size={20} />
+                  </button>
+                </div>
               </div>
             ) : null}
           </div>
@@ -762,6 +891,7 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
                 picked={isPicked(item.id)}
                 ownColors={!recolorable(item)}
                 onClick={() => onTile(item)}
+               
                 onDrop={(event) => dropItem(item, event)}
               />
             ))}
@@ -835,6 +965,22 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
               <Icon name="swap" size={20} />
               {canvas.count ? <span class="quick-count">{canvas.count}</span> : null}
             </button>
+            <div class="recolor-wrap">
+              <button
+                class={recoloring ? 'quick-button on' : 'quick-button'}
+                data-tip={recoloring ? undefined : 'Recolour'}
+                aria-label="Recolour the Motvin items selected on the canvas"
+                aria-expanded={recoloring}
+                onClick={() => (canvas.items ? setRecoloring(!recoloring) : flash('Select Motvin items on the canvas first', true))}
+              >
+                <Icon name="recolor" size={20} />
+              </button>
+              {recoloring ? <RecolorMenu count={canvas.items} current={inkOf(prefs.color)} onPick={recolor} onClose={() => setRecoloring(false)} /> : null}
+            </div>
+            <button class="quick-button" data-tip="Set board" aria-label="Put the Motvin items selected on the canvas on a set board" onClick={makeBoard}>
+              <Icon name="board" size={20} />
+              {canvas.items > 1 ? <span class="quick-count">{canvas.items}</span> : null}
+            </button>
           </div>
           <span class="spacer" />
           <div class="sizes" role="radiogroup" aria-label="Tile size">
@@ -878,7 +1024,7 @@ function LibraryPanel({ email, prefs, changePrefs }: { email: string | null; pre
         />
       ) : null}
       {touring && page && !signIn ? <Tour onDone={endTour} /> : null}
-      {toast ? <Toast text={toast.text} error={toast.error} /> : null}
+      {toast ? <Toast text={toast.text} error={toast.error} onClose={() => setToast(null)} /> : null}
       <ResizeEdges />
     </div>
   );
@@ -929,6 +1075,7 @@ function Tile({ item, svg, note, busy, selecting, picked, ownColors, onClick, on
       </span>
       {selecting ? <Tick on={picked} /> : null}
     </button>
+
   );
 }
 
@@ -1061,6 +1208,78 @@ function ColorPick({ color, onChange }: { color: string; onChange: (color: strin
   );
 }
 
+/**
+ * Recolour's menu, over the bottom bar: the same swatches and hex field as the colour pill. A click on a swatch (or
+ * a full hex typed and Enter) paints the selected items at once; the menu closes.
+ */
+function RecolorMenu({ count, current, onPick, onClose }: { count: number; current: string; onPick: (color: string, keepOpen?: boolean) => void; onClose: () => void }) {
+  const [typed, setTyped] = useState('');
+  const [picking, setPicking] = useState(false);
+  const [shown, setShown] = useState(current.toUpperCase());
+  const root = useRef<HTMLDivElement>(null);
+  const timer = useRef(0);
+  useEffect(() => {
+    const outside = (event: MouseEvent) => !root.current?.parentElement?.contains(event.target as Node) && onClose();
+    const escape = (event: KeyboardEvent) => event.key === 'Escape' && onClose();
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      clearTimeout(timer.current);
+      document.removeEventListener('mousedown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, []);
+  const bare = typed.trim().replace(/^#/, '');
+  const hex = /^[0-9a-f]{6}$/i.test(bare) ? `#${bare.toUpperCase()}` : /^[0-9a-f]{3}$/i.test(bare) ? `#${bare.split('').map((c) => c + c).join('').toUpperCase()}` : null;
+  return (
+    <div class="color-menu recolor-menu" ref={root} role="dialog" aria-label={`Recolour ${plural(count, 'item', 'items')}`}>
+      <div class="color-field">
+        <button
+          type="button"
+          class={picking ? 'color-preview on' : 'color-preview'}
+          style={{ background: hex ?? shown }}
+          aria-expanded={picking}
+          aria-label={picking ? 'Hide colour picker' : 'Pick any colour'}
+          title={picking ? 'Hide colour picker' : 'Pick any colour'}
+          onClick={() => setPicking(!picking)}
+        />
+        <input
+          value={typed}
+          placeholder={shown}
+          aria-label="Hex colour, then Enter"
+          spellcheck={false}
+          onInput={(event) => setTyped((event.target as HTMLInputElement).value)}
+          onKeyDown={(event) => event.key === 'Enter' && hex && onPick(hex)}
+        />
+      </div>
+      {picking ? (
+        <ColorArea
+          color={shown}
+          onChange={(next) => {
+            // Dragging paints the items live, a moment after the pointer rests; the menu stays open.
+            setTyped('');
+            setShown(next.toUpperCase());
+            clearTimeout(timer.current);
+            timer.current = window.setTimeout(() => onPick(next, true), 250);
+          }}
+        />
+      ) : null}
+      <div class="swatches">
+        {SWATCHES.map((swatch) => (
+          <button
+            type="button"
+            class={`swatch${swatch.value === '#0F1116' ? ' mono' : ''}${swatch.value === '#FFFFFF' ? ' white' : ''}`}
+            style={{ background: swatch.value }}
+            title={swatch.label}
+            aria-label={swatch.label}
+            onClick={() => onPick(swatch.value)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** A recent search (with × to forget it), or a filter in use. */
 function Chip({ label, on, recent, onClick, onClose }: { label: string; on?: boolean; recent?: boolean; onClick?: () => void; onClose?: () => void }) {
   const closable = on || recent;
@@ -1145,7 +1364,7 @@ function ResizeEdges() {
 }
 
 /** The note at the bottom of the panel; "Added…" gets a green tick before it. */
-function Toast({ text, error }: { text: string; error?: boolean }) {
+function Toast({ text, error, onClose }: { text: string; error?: boolean; onClose: () => void }) {
   const done = !error && text.startsWith('Added');
   return (
     <div class={error ? 'toast is-error' : 'toast'} role={error ? 'alert' : 'status'}>
@@ -1154,7 +1373,10 @@ function Toast({ text, error }: { text: string; error?: boolean }) {
           <Icon name="check" size={13} />
         </span>
       ) : null}
-      <span>{text}</span>
+      <span class="toast-text">{text}</span>
+      <button class="toast-close" aria-label="Close" title="Close" onClick={onClose}>
+        <Icon name="close" size={14} />
+      </button>
     </div>
   );
 }

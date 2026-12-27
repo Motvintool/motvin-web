@@ -109,6 +109,10 @@ export type ToMain =
   | { type: 'place-items'; items: PlacedItem[]; placement: Placement; layout: Layout }
   /** Swap: each selected layer is replaced by the item, in the same spot, parent and size. */
   | { type: 'swap-items'; item: PlacedItem }
+  /** Recolour: every Motvin item in the selection (or inside selected frames) painted in this colour. */
+  | { type: 'recolor-items'; color: string }
+  /** Set board: the selected Motvin items copied onto a titled board, in a grid with their names. */
+  | { type: 'make-board' }
   /** "Reset plugin": the panel back to its first size (the saved size is forgotten). */
   | { type: 'reset-size' }
   | { type: 'resize-start' }
@@ -124,7 +128,9 @@ export type ToUi =
   | { type: 'placed'; count: number }
   | { type: 'place-failed'; message: string }
   /** What is selected on the canvas, sent as it changes: how many layers a swap would replace. */
-  | { type: 'selection'; count: number; frame: boolean };
+  | { type: 'selection'; count: number; frame: boolean; items: number }
+  /** A recolour finished: how many items changed, and how many kept their own colours (multi-colour logos, say). */
+  | { type: 'recolored'; count: number; kept: number };
 
 /** What a drag from the panel carries to the canvas (figma.on('drop') reads it as dropMetadata). */
 export interface DropData {

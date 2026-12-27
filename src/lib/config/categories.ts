@@ -63,6 +63,8 @@ export type CategoryConfig = {
 
   /** Preset sizes on the right panel's size control, and which starts active. */
   panelSizes: readonly number[];
+  /** The Filters panel's Size slider range, when it differs from the default 12–64. */
+  sizeRange?: { min: number; max: number };
   defaultPanelSize: number;
 
   /** Initial values for the global recolor/size/stroke controls. */
@@ -122,9 +124,10 @@ export const CATEGORY_CONFIG: Readonly<Record<Category, CategoryConfig>> = {
     libraryLabel: 'Icons Library',
     librarySubtitle: '331,500+ icons, ready to explore',
     panelSizes: [16, 20, 24, 32],
+    sizeRange: { min: 16, max: 32 },
     defaultPanelSize: 20,
-    defaultGlobalSize: 36,
-    defaultGlobalStroke: 1.5,
+    defaultGlobalSize: 32,
+    defaultGlobalStroke: 2,
     clusterLogos: [
       '/ASSET/Icons/Lucide.svg',
       '/ASSET/Icons/Heroicons.svg',

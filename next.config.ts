@@ -81,6 +81,8 @@ const WWW_REDIRECTS = SITE_URL.hostname.startsWith('www.')
 /** Short URL ↔ folder path pairs — one place to add a new category. */
 const LIBRARY_REWRITES = [
   { short: '/icons', folder: '/motvin-library/icons' },
+  // Icons Studio sits beside the library; it outranks [category] because it's a fixed folder name.
+  { short: '/icons/studio', folder: '/motvin-library/studio' },
   { short: '/logos', folder: '/motvin-library/logos' },
   { short: '/illustrations', folder: '/motvin-library/illustrations' },
 ];
@@ -130,6 +132,9 @@ const nextConfig: NextConfig = {
   // NEXT_DIST_DIR lets a check build write somewhere else (NEXT_DIST_DIR=.next-build next build), so a
   // dev server running from .next keeps its files — building over them broke its fonts once.
   distDir: process.env.NEXT_DIST_DIR || '.next',
+  // paper.js (the Studio's boolean shapes) runs only in the browser; its Node build reaches for jsdom, so the
+  // server leaves it unbundled instead of trying to resolve that.
+  serverExternalPackages: ['paper'],
   // A self-contained server in .next/standalone (only the files it needs), which the Dockerfile runs.
   output: 'standalone',
   // Off by default in production already; stated so it stays off — browser

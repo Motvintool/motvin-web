@@ -36,7 +36,7 @@ export function onMain(listener: Listener): () => void {
 }
 
 /** Sends items to the canvas (added or swapped in) and resolves with how many layers were made, or rejects with the reason. */
-export function place(message: Extract<ToMain, { type: 'place-items' | 'swap-items' }>): Promise<number> {
+export function place(message: Extract<ToMain, { type: 'place-items' | 'swap-items' | 'make-board' }>): Promise<number> {
   return new Promise((resolve, reject) => {
     const stop = onMain((reply) => {
       if (reply.type === 'placed') {

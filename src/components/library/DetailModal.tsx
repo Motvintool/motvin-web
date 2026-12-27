@@ -21,6 +21,7 @@ import {
   type EditorState,
 } from '@/lib/render/editor';
 import { isColorStyle } from '@/lib/render/svg';
+import { studioHref } from '@/lib/studio/share';
 import { ModalPortal } from './ModalPortal';
 import { useRequireLogin } from './useRequireLogin';
 import { DETAIL_SHORTCUTS } from './shortcuts';
@@ -396,8 +397,8 @@ export function DetailModal({
 }: Props) {
   const requireLogin = useRequireLogin();
   const [editor, setEditor] = useState<EditorState>(DEFAULT_EDITOR);
-  // Reference defaults the grid overlay ON when the modal opens; G toggles it.
-  const [showGrid, setShowGrid] = useState(true);
+  // Grid overlay starts hidden (clean canvas); G still toggles it on.
+  const [showGrid, setShowGrid] = useState(false);
   const [copyFormat, setCopyFormat] = useState<CopyFormat>('svg');
   const [pngSize, setPngSize] = useState<number>(512);
   const [formatMenuOpen, setFormatMenuOpen] = useState(false);
@@ -406,12 +407,22 @@ export function DetailModal({
   const [promoHidden, setPromoHidden] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
 
+  // Icons always open at 16px in the modal, whatever the page's Size is; the
+  // modal's own size buttons still change it from there.
+  const startEditor = useCallback(
+    (it: LibraryItem): EditorState => {
+      const base = editorFromGlobals(it, globals);
+      return config.slug === 'icons' ? { ...base, size: 16 } : base;
+    },
+    [globals, config.slug],
+  );
+
   // Reset the editor whenever a different item opens.
   const itemId = item?.id ?? null;
   const [lastItemId, setLastItemId] = useState<string | null>(null);
   if (itemId !== lastItemId) {
     setLastItemId(itemId);
-    setEditor(item ? editorFromGlobals(item, globals) : DEFAULT_EDITOR);
+    setEditor(item ? startEditor(item) : DEFAULT_EDITOR);
   }
 
   const patch = useCallback(
@@ -470,7 +481,7 @@ export function DetailModal({
           setShowGrid((on) => !on);
           break;
         case 'r':
-          setEditor(editorFromGlobals(item, globals));
+          setEditor(startEditor(item));
           onToast('Reset');
           break;
         default:
@@ -934,11 +945,11 @@ export function DetailModal({
               aria-label="Share"
               onClick={share}
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="18" cy="5" r="3" />
-                <circle cx="6" cy="12" r="3" />
-                <circle cx="18" cy="19" r="3" />
-                <path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4" />
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="square" strokeLinejoin="miter" vectorEffect="non-scaling-stroke">
+                <circle cx="17.5" cy="5.5" r="2.5" vectorEffect="non-scaling-stroke" />
+                <circle cx="6.5" cy="12" r="2.5" vectorEffect="non-scaling-stroke" />
+                <circle cx="17.5" cy="18.5" r="2.5" vectorEffect="non-scaling-stroke" />
+                <path d="M8.8 13.3l6.4 3.9M15.2 6.8l-6.4 3.9" vectorEffect="non-scaling-stroke" />
               </svg>
             </button>
             <button
@@ -947,10 +958,8 @@ export function DetailModal({
               aria-label="Keyboard shortcuts"
               onClick={() => setHelpOpen((on) => !on)}
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="10" />
-                <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
-                <line x1="12" y1="17" x2="12.01" y2="17" />
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="square" strokeLinejoin="miter" vectorEffect="non-scaling-stroke">
+                <path d="M10 14.4444V14.4533M10 11.3333C9.98363 11.0448 10.0615 10.7587 10.2218 10.5182C10.3821 10.2778 10.6162 10.0959 10.8889 10C11.223 9.87223 11.5229 9.66865 11.765 9.40529C12.007 9.14193 12.1846 8.82598 12.2838 8.4823C12.383 8.13863 12.4011 7.77662 12.3366 7.42477C12.2722 7.07292 12.1269 6.74084 11.9123 6.45468C11.6977 6.16852 11.4195 5.93608 11.0998 5.77566C10.7801 5.61525 10.4275 5.53124 10.0698 5.53024C9.7121 5.52925 9.35904 5.61131 9.03844 5.76994C8.71784 5.92858 8.43843 6.15948 8.22222 6.44445M2 10C2 11.0506 2.20693 12.0909 2.60896 13.0615C3.011 14.0321 3.60028 14.914 4.34315 15.6569C5.08601 16.3997 5.96793 16.989 6.93853 17.391C7.90914 17.7931 8.94943 18 10 18C11.0506 18 12.0909 17.7931 13.0615 17.391C14.0321 16.989 14.914 16.3997 15.6569 15.6569C16.3997 14.914 16.989 14.0321 17.391 13.0615C17.7931 12.0909 18 11.0506 18 10C18 8.94943 17.7931 7.90914 17.391 6.93853C16.989 5.96793 16.3997 5.08601 15.6569 4.34315C14.914 3.60028 14.0321 3.011 13.0615 2.60896C12.0909 2.20693 11.0506 2 10 2C8.94943 2 7.90914 2.20693 6.93853 2.60896C5.96793 3.011 5.08601 3.60028 4.34315 4.34315C3.60028 5.08601 3.011 5.96793 2.60896 6.93853C2.20693 7.90914 2 8.94943 2 10Z" vectorEffect="non-scaling-stroke" />
               </svg>
             </button>
             <button
@@ -967,30 +976,26 @@ export function DetailModal({
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+                strokeWidth="1.6"
+                strokeLinecap="square"
+                strokeLinejoin="miter"
+                vectorEffect="non-scaling-stroke"
                 style={{ display: expanded ? 'none' : undefined }}
               >
-                <polyline points="15 3 21 3 21 9" />
-                <polyline points="9 21 3 21 3 15" />
-                <line x1="21" y1="3" x2="14" y2="10" />
-                <line x1="3" y1="21" x2="10" y2="14" />
+                <path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6" vectorEffect="non-scaling-stroke" />
               </svg>
               <svg
                 className="mi-icon-collapse"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+                strokeWidth="1.6"
+                strokeLinecap="square"
+                strokeLinejoin="miter"
+                vectorEffect="non-scaling-stroke"
                 style={{ display: expanded ? undefined : 'none' }}
               >
-                <polyline points="4 14 10 14 10 20" />
-                <polyline points="20 10 14 10 14 4" />
-                <line x1="14" y1="10" x2="21" y2="3" />
-                <line x1="3" y1="21" x2="10" y2="14" />
+                <path d="M4 14h6v6M20 10h-6V4M14 10l6-6M4 20l6-6" vectorEffect="non-scaling-stroke" />
               </svg>
             </button>
             <button
@@ -999,8 +1004,8 @@ export function DetailModal({
               aria-label="Close"
               onClick={onClose}
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M5 5L19 19M19 5L5 19" />
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="square" strokeLinejoin="miter" vectorEffect="non-scaling-stroke">
+                <path d="M5 5L19 19M19 5L5 19" vectorEffect="non-scaling-stroke" />
               </svg>
             </button>
           </div>
@@ -1400,7 +1405,7 @@ export function DetailModal({
               <button
                 className="mi-new-reset-btn"
                 id="btn-reset"
-                onClick={() => setEditor(editorFromGlobals(item, globals))}
+                onClick={() => setEditor(startEditor(item))}
               >
                 Reset
               </button>
@@ -1409,7 +1414,11 @@ export function DetailModal({
             {/* Centre: canvas */}
             <div className="mi-new-center">
               <div
-                className="mi-new-canvas-box"
+                className={
+                  /^(#fff|#ffffff|white)$/i.test(editor.bg.trim())
+                    ? 'mi-new-canvas-box is-white'
+                    : 'mi-new-canvas-box'
+                }
                 id="canvas"
                 style={{
                   // Transparent shows the checkerboard; anything else paints
@@ -1418,7 +1427,7 @@ export function DetailModal({
                   // through the render pipeline.
                   background:
                     editor.bg === 'transparent'
-                      ? 'repeating-conic-gradient(#eee 0% 25%, #fff 0% 50%) 50% / 24px 24px'
+                      ? 'repeating-conic-gradient(#f2f2f3 0% 25%, #fff 0% 50%) 50% / 24px 24px'
                       : editor.bg,
                   padding: `${editor.padding}px`,
                 }}
@@ -1539,6 +1548,19 @@ export function DetailModal({
                   <button className="mi-new-btn" id="btn-find-similar">
                     Find Similar
                   </button>
+                  {config.slug === 'icons' && (
+                    // Opens this icon in Icons Studio at 24px, as the modal currently styles it.
+                    <a
+                      className="mi-new-btn mi-edit-in-studio"
+                      href={studioHref(currentSvgString(item, { ...editor, size: 24 }, 'icons'), item.name)}
+                      target="_blank"
+                      rel="noopener"
+                      title="Edit in Studio"
+                      aria-label="Edit in Studio"
+                    >
+                      Studio
+                    </a>
+                  )}
                 </div>
               </div>
 
@@ -1635,6 +1657,7 @@ export function DetailModal({
                           onClick={() => copy(codeText, COPY_FORMAT_SHORT[copyFormat])}
                         >
                           <span id="svg-fmt-label">Copy {COPY_FORMAT_SHORT[copyFormat]}</span>
+                          <kbd className="mi-new-key" aria-hidden>C</kbd>
                         </button>
                         <button
                           id="btn-svg-format"
@@ -1679,6 +1702,7 @@ export function DetailModal({
                         onClick={() => download(toDataUrl(svgSource), `${item.name}.svg`)}
                       >
                         Download SVG
+                        <kbd className="mi-new-key" aria-hidden>D</kbd>
                       </button>
                     </div>
 

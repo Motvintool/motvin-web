@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { FilterCounts } from '@/hooks/useLibraryStats';
 import type { SidebarTab } from './LibrarySidebar';
-import { HelpGuide, PluginsGuide } from './PanelGuides';
+import { PluginsGuide } from './PanelGuides';
+import { FiltersIcon } from './FiltersIcon';
+import { restoreFiltersHidden, setFiltersHidden } from './filtersVisibility';
 
 /**
  * The right panel shell — port of `.mi-rp-filters` in the library pages.
@@ -18,7 +20,6 @@ const TAB_TITLES: Record<SidebarTab, string> = {
   categories: 'Packs',
   saved: 'Saved',
   plugins: 'Plugins',
-  help: 'Help',
 };
 
 // The rail's own icon for each tab, so the header matches what was clicked.
@@ -27,7 +28,6 @@ const TAB_ICONS: Partial<Record<SidebarTab, string>> = {
   categories: '/ASSET/Icons/sidebar-packs.svg',
   saved: '/ASSET/Icons/sidebar-saved.svg',
   plugins: '/ASSET/Icons/sidebar-plugins.svg',
-  help: '/ASSET/Icons/sidebar-helps.svg',
 };
 
 type Props = {
@@ -40,6 +40,8 @@ type Props = {
   open: boolean;
   onClose: () => void;
   activeFilterCount: number;
+  /** Clears every filter; shown as "Clear all" beside the Filters count. */
+  onClearFilters?: () => void;
   filters: ReactNode;
   categoryCounts: FilterCounts;
   /** Total library size — shown as the count on the "All" row of the packs list. */
@@ -50,13 +52,12 @@ type Props = {
 };
 
 export function RightPanel({
-  noun,
-  nounPlural,
   activeTab,
   onSelect,
   open,
   onClose,
   activeFilterCount,
+  onClearFilters,
   filters,
   categoryCounts,
   totalItems,
@@ -96,7 +97,7 @@ export function RightPanel({
         aside.style.height = `${height}px`;
         if (mainRect) {
           aside.style.left = `${Math.max(20, mainRect.right - PADDING - width)}px`;
-          aside.style.top = `${mainRect.top + PADDING}px`;
+          aside.style.top = `${Math.max(0, mainRect.top) + PADDING}px`;
         } else {
           aside.style.left = '20px';
           aside.style.top = '90px';
@@ -121,13 +122,14 @@ export function RightPanel({
     });
   }, []);
 
-  // Clean up the body class if the panel unmounts while floating.
-  useEffect(
-    () => () => {
+  // Clean up the body classes if the panel unmounts; bring back a hidden column.
+  useEffect(() => {
+    restoreFiltersHidden();
+    return () => {
       document.body.classList.remove('is-panel-floating');
-    },
-    [],
-  );
+      document.body.classList.remove('mi-filters-hidden');
+    };
+  }, []);
 
   /**
    * Drag + edge-resize for the floating panel — port of the mouse handlers in
@@ -207,8 +209,9 @@ export function RightPanel({
       const PADDING = 20;
       const boundLeft = (mainRect?.left ?? 0) + PADDING;
       const boundRight = (mainRect?.right ?? window.innerWidth) - PADDING;
-      const boundTop = (mainRect?.top ?? 0) + PADDING;
-      const boundBottom = (mainRect?.bottom ?? window.innerHeight) - PADDING;
+      // The page scrolls, so main can run past the window: bound to its visible part.
+      const boundTop = Math.max(0, mainRect?.top ?? 0) + PADDING;
+      const boundBottom = Math.min(window.innerHeight, mainRect?.bottom ?? window.innerHeight) - PADDING;
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
 
@@ -362,16 +365,16 @@ export function RightPanel({
         parseInt(
           getComputedStyle(document.documentElement).getPropertyValue('--right-panel-w'),
           10,
-        ) || 380;
+        ) || 300;
       document.body.classList.add('is-resizing-rp');
     };
 
     const onMove = (e: MouseEvent) => {
       if (!dragging) return;
-      // The panel sits on the right, so a leftward drag makes it wider.
-      let next = startWidth + (startX - e.clientX);
-      if (next < 330) next = 330;
-      if (next > 730) next = 730;
+      // The column sits on the left, so a rightward drag makes it wider.
+      let next = startWidth + (e.clientX - startX);
+      if (next < 260) next = 260;
+      if (next > 480) next = 480;
       document.documentElement.style.setProperty('--right-panel-w', `${next}px`);
     };
 
@@ -437,7 +440,7 @@ export function RightPanel({
                 onClick={()=>onSelect?.(tab)}
               >
                 {tab === 'filters' ? 'Filters' : tab === 'categories' ? 'Packs' : 'Saved'}
-                {tab === 'filters' && (
+                {tab === 'filters' && activeFilterCount > 0 && (
                   <span className="mi-rp-navigation-count" aria-hidden="true">
                     {activeFilterCount}
                   </span>
@@ -461,27 +464,9 @@ export function RightPanel({
                 style={{ opacity: 0.6 }}
               />
             ) : (
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                style={{ opacity: 0.6, color: 'var(--mi-ink)' }}
-              >
-                <line x1="4" y1="21" x2="4" y2="14" />
-                <line x1="4" y1="10" x2="4" y2="3" />
-                <line x1="12" y1="21" x2="12" y2="12" />
-                <line x1="12" y1="8" x2="12" y2="3" />
-                <line x1="20" y1="21" x2="20" y2="16" />
-                <line x1="20" y1="12" x2="20" y2="3" />
-                <line x1="1" y1="14" x2="7" y2="14" />
-                <line x1="9" y1="8" x2="15" y2="8" />
-                <line x1="17" y1="16" x2="23" y2="16" />
-              </svg>
+              <span className="mi-rp-heading-icon">
+                <FiltersIcon size={20} strokeWidth={1.6} />
+              </span>
             )}
             <span id="rp-header-title">{TAB_TITLES[activeTab]}</span>
             <span
@@ -491,8 +476,27 @@ export function RightPanel({
             >
               {activeFilterCount}
             </span>
+            {activeTab === 'filters' && activeFilterCount > 0 && onClearFilters && (
+              <button type="button" id="clear-filters" className="mi-rp-clear-all" onClick={onClearFilters}>
+                Clear all
+              </button>
+            )}
           </div>
           <div className="mi-rp-header-actions">
+            <button
+              className="mi-rp-hide-btn"
+              type="button"
+              title="Hide filters"
+              aria-label="Hide filters"
+              onClick={() => setFiltersHidden(true)}
+            >
+              {/* A bar with an arrow into it: "fold this column away". */}
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <path d="M4 5v14" />
+                <path d="M20 12H8" />
+                <path d="M13 7l-5 5 5 5" />
+              </svg>
+            </button>
             {/* Detach ⇄ dock — click toggles body.is-panel-floating and swaps
                 between the "external link" icon (detach) and the "dock window"
                 icon (dock), matching the reference at :52488 and the legacy
@@ -508,12 +512,12 @@ export function RightPanel({
             >
               {floating ? (
                 <svg
-                  width="16"
-                  height="16"
+                  width="18"
+                  height="18"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.75"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
@@ -522,12 +526,12 @@ export function RightPanel({
                 </svg>
               ) : (
                 <svg
-                  width="16"
-                  height="16"
+                  width="18"
+                  height="18"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.75"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
@@ -609,11 +613,7 @@ export function RightPanel({
           </div>
 
           <div id="rp-tab-plugins" style={show('plugins')}>
-            <PluginsGuide noun={noun} nounPlural={nounPlural} />
-          </div>
-
-          <div id="rp-tab-help" style={show('help')}>
-            <HelpGuide noun={noun} nounPlural={nounPlural} />
+            <PluginsGuide />
           </div>
         </div>
       </div>

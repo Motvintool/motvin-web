@@ -30,7 +30,7 @@
     switch (m.type) {
       case 'load-session':
         send({ type: 'session', session: qs.has('signedin') ? { access_token: 'x', refresh_token: 'x', expires_at: Date.now() + 3600e3, email: 'designer@example.com', client_id: 'x' } : null, prefs: prefs ?? { welcomed: true } });
-        send({ type: 'selection', count: Number(qs.get('selected') || 0), frame: false });
+        send({ type: 'selection', count: Number(qs.get('selected') || 0), frame: false, items: Number(qs.get('selected') || 0) });
         return;
       case 'save-prefs': prefs = m.prefs; return log(`prefs ${JSON.stringify({ library: m.prefs.library, color: m.prefs.color, sizes: m.prefs.sizes, stroke: m.prefs.stroke })}`);
       case 'place-items':
@@ -40,6 +40,12 @@
       case 'swap-items':
         log(`SWAP with ${m.item.name}`);
         return send({ type: 'placed', count: Number(qs.get('selected') || 1) });
+      case 'recolor-items':
+        log(`RECOLOR ${m.color}`);
+        return send({ type: 'recolored', count: Number(qs.get('selected') || 1), kept: 0 });
+      case 'make-board':
+        log('BOARD');
+        return send({ type: 'placed', count: 1 });
       default: log(`${m.type}`);
     }
   });

@@ -23,6 +23,7 @@ const WHOLE_ON_PURPOSE: Record<string, string> = {
   'lib/inspirations/api.ts#getScreen': 'one screen, with the flows and patterns it is in',
   'lib/inspirations/api.ts#getFlow': 'one flow and its screens',
   'lib/inspirations/api.ts#listElements': 'menu numbers: each UI element kind with its count',
+  'lib/studio/fontCatalog.ts#catalogue': 'server only: Fontsource has no paging, so the font list is read once a day and /api/fonts hands it out in pages',
 };
 
 /** Files outside the Inspirations loader, each with why (another library, admin and agent tools, sign-in). */

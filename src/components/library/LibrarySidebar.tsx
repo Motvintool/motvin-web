@@ -11,7 +11,7 @@ import { useAuth } from '@/components/shared/AuthProvider';
  * unchanged.
  */
 
-export type SidebarTab = 'filters' | 'categories' | 'saved' | 'plugins' | 'help';
+export type SidebarTab = 'filters' | 'categories' | 'saved' | 'plugins';
 
 type Props = {
   active: SidebarTab;
@@ -137,21 +137,6 @@ export function LibrarySidebar({
             />
           </span>
           <span className="mi-sidebar-label">Plugins</span>
-          <img
-            src="/ASSET/Icons/active-tab-highlight.svg"
-            alt=""
-            className="mi-sidebar-active-indicator"
-          />
-        </button>
-        <button className={itemClass('help')} onClick={() => onSelect('help')} data-sidebar="help" title="Help">
-          <span className="mi-sidebar-icon-container">
-            <img
-              src="/ASSET/Icons/sidebar-helps.svg"
-              alt=""
-              className="mi-sidebar-tab-icon"
-            />
-          </span>
-          <span className="mi-sidebar-label">Helps</span>
           <img
             src="/ASSET/Icons/active-tab-highlight.svg"
             alt=""

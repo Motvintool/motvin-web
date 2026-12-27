@@ -6,11 +6,13 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
 } from 'react';
 import { NO_RECOLOR } from '@/hooks/useDisplaySettings';
 import type { CategoryConfig } from '@/lib/config/categories';
 import { ModalPortal } from './ModalPortal';
+import { PALETTE_HUES } from '@/lib/inspirations/hues';
 
 /**
  * Search pill, category dropdown and the global recolor control — port of
@@ -23,16 +25,11 @@ import { ModalPortal } from './ModalPortal';
 
 const SEARCH_DEBOUNCE_MS = 300;
 
-const RECOLOR_SWATCHES = [
-  { color: '#0F1116', title: 'Near Black' },
-  { color: '#5C4AE4', title: 'Accent' },
-  { color: '#2563EB', title: 'Blue' },
-  { color: '#16A34A', title: 'Green' },
-  { color: '#DC2626', title: 'Red' },
-  { color: '#D97706', title: 'Amber' },
-  { color: '#6B7280', title: 'Grey' },
-  { color: '#FFFFFF', title: 'White', border: true },
-];
+// The same nine colours as the Inspirations colour filter (lib/inspirations/hues).
+const RECOLOR_SWATCHES = PALETTE_HUES.map((hue) => ({
+  color: hue.swatch.toUpperCase(),
+  title: hue.id === 'mono' ? 'Black' : hue.label,
+}));
 
 /**
  * Human-readable names for common recolor swatches — reference
@@ -55,6 +52,8 @@ const COLOR_NAMES: Record<string, string> = {
   '#D97706': 'Amber',
   '#6B7280': 'Grey',
   '#FFFFFF': 'White',
+  // The Inspirations palette (RECOLOR_SWATCHES).
+  ...Object.fromEntries(PALETTE_HUES.map((hue) => [hue.swatch.toUpperCase(), hue.id === 'mono' ? 'Black' : hue.label])),
 };
 
 /**
@@ -141,17 +140,17 @@ export function LibraryToolbar({
    * icons.html:1938-1948.
    */
   useEffect(() => {
-    const main = document.querySelector<HTMLElement>('.mi-main');
     const wrap = document.querySelector<HTMLElement>('.mi-toolbar-wrapper');
-    if (!main || !wrap) return;
+    if (!wrap) return;
+    // The page itself scrolls now (not .mi-main).
     const onScroll = () => {
-      wrap.classList.toggle('is-scrolled', main.scrollTop > 8);
+      wrap.classList.toggle('is-scrolled', window.scrollY > 8);
     };
     // Reflect the current scroll position on mount so a mid-scroll navigation
     // doesn't paint one frame at the default padding.
     onScroll();
-    main.addEventListener('scroll', onScroll, { passive: true });
-    return () => main.removeEventListener('scroll', onScroll);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
   /**
@@ -160,10 +159,11 @@ export function LibraryToolbar({
    * click and on input focus.
    */
   const revealSearchToolbar = useCallback(() => {
-    const main = document.querySelector<HTMLElement>('.mi-main');
     const wrap = wrapperRef.current;
-    if (!main || !wrap) return;
-    main.scrollTo({ top: wrap.offsetTop, behavior: 'smooth' });
+    if (!wrap) return;
+    // The page scrolls; bring the search row fully into view if it's partly above the top.
+    const top = wrap.getBoundingClientRect().top;
+    if (top < 0) window.scrollBy({ top, behavior: 'smooth' });
   }, []);
 
   /**
@@ -369,9 +369,7 @@ export function LibraryToolbar({
                 // if there's a query, staying scrolled keeps the results in
                 // view. Port of motvin-icons.js:3004-3008.
                 if (e.currentTarget.value) return;
-                document
-                  .querySelector<HTMLElement>('.mi-main')
-                  ?.scrollTo({ top: 0, behavior: 'smooth' });
+                window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
             />
             <button
@@ -416,6 +414,7 @@ export function LibraryToolbar({
             role="button"
             tabIndex={0}
             aria-haspopup="true"
+            aria-expanded={recolorOpen}
             aria-label="Recolor"
             onClick={() => setRecolorOpen((open) => !open)}
           >
@@ -485,6 +484,12 @@ export function LibraryToolbar({
             }}
           >
             <div className="mi-recolor-color-input">
+              {/* The square: the picked colour, or a see-through checker when none (as on /inspirations).
+                  The browser's colour picker sits invisibly over it. */}
+              <span
+                className={`mi-recolor-field-swatch${recolorActive ? '' : ' is-empty'}`}
+                style={recolorActive ? { background: color } : undefined}
+              >
               <input
                 type="color"
                 id="recolor-color-input"
@@ -494,12 +499,13 @@ export function LibraryToolbar({
                   onColorChange(e.target.value);
                 }}
               />
+              </span>
               <input
                 type="text"
                 id="recolor-hex-input"
                 className="mi-recolor-hex"
                 maxLength={7}
-                placeholder="#0F1116"
+                placeholder="#000000"
                 value={hexDraft}
                 onChange={(e) => applyHex(e.target.value)}
               />
@@ -508,14 +514,11 @@ export function LibraryToolbar({
               {RECOLOR_SWATCHES.map((swatch) => (
                 <button
                   key={swatch.color}
-                  className="mi-recolor-swatch-btn"
+                  className={`mi-recolor-swatch-btn${recolorActive && color.toUpperCase() === swatch.color ? ' is-picked' : ''}`}
                   data-color={swatch.color}
                   title={swatch.title}
                   aria-label={swatch.title}
-                  style={{
-                    background: swatch.color.toLowerCase(),
-                    ...(swatch.border ? { border: '1px solid #e5e5eb' } : {}),
-                  }}
+                  style={{ '--hue': swatch.color } as CSSProperties}
                   onClick={() => {
                     setHexDraft(swatch.color);
                     onColorChange(swatch.color);

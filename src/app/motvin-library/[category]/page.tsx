@@ -12,6 +12,7 @@ import '@/styles/skeleton-loader.css';
 import '@/styles/tooltip.css';
 import '@/styles/profile-menu.css';
 import '@/styles/mobile-menu.css';
+import '@/styles/library-layout.css';
 import '@/styles/buddy-guide.css';
 import '@/styles/library-buddy.css';
 

@@ -60,7 +60,7 @@
   border-radius: 9999px;
   height: 40px;
   padding: 0 20px;
-  font: 500 15px/40px var(--font-inter), sans-serif;
+  font: 500 15px/40px var(--font-manrope), sans-serif;
   cursor: var(--ins-cursor-hand, pointer);
   transition: opacity var(--ins-fast) var(--ins-ease);
 }

@@ -1,0 +1,712 @@
+'use client';
+
+import { iconInk, useStudioTheme } from '@/lib/studio/theme';
+import { useRouter } from 'next/navigation';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import {
+  blankIcon,
+  blankLogo,
+  createFile,
+  deleteFileForever,
+  duplicateFile,
+  emptyTrash,
+  listFiles,
+  listProjects,
+  onFilesChange,
+  readSettings,
+  restoreFile,
+  setFavourite,
+  trashFile,
+  TRASH_DAYS,
+  updateFile,
+  writeSettings,
+  type FileSort,
+  type StudioFile,
+  type StudioProject,
+} from '@/lib/studio/files';
+import { driveAvailable, saveFileToDrive } from '@/lib/studio/google';
+import { exportSvg, slugName, studioHref } from '@/lib/studio/share';
+import { parseSvg } from '@/lib/studio/svgDoc';
+import { prettifySvg } from '@/lib/studio/tidy';
+import { ConfirmDialog, I, Popover, PopoverPanel, relTime, thumbUrl, Toast, ToolTile, useToast, type ConfirmRequest, type MenuItem } from './common';
+import { NameInput, NEW_PROJECT_EVENT, StudioShell } from './StudioShell';
+
+/**
+ * Motvin Studio home (/studio): your files as a grid or list, with projects,
+ * templates and trash. Files live in this browser for now (see lib/studio/files).
+ */
+
+type View = 'files' | 'favourites' | 'templates' | 'trash';
+const PAGE = 48;
+const SIZES = [16, 20, 24, 32, 48];
+const SORTS: { value: FileSort; label: string }[] = [
+  { value: 'updated', label: 'Last modified' },
+  { value: 'created', label: 'Date created' },
+  { value: 'name', label: 'Name' },
+];
+
+export function StudioHome({ owner, view, projectId }: { owner: string; view: View; projectId: string | null }) {
+  const router = useRouter();
+  const [files, setFiles] = useState<StudioFile[]>([]);
+  const [total, setTotal] = useState(0);
+  const [limit, setLimit] = useState(PAGE);
+  const [loaded, setLoaded] = useState(false);
+  const [projects, setProjects] = useState<StudioProject[]>([]);
+  const [search, setSearch] = useState('');
+  const [layout, setLayout] = useState<'grid' | 'list'>(() => readSettings().view);
+  const [sort, setSort] = useState<FileSort>(() => readSettings().sort);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [sortOpen, setSortOpen] = useState(false);
+  // One kind of file, Vector: icons and logos live together (the editor switches a file between them).
+  const tool = 'all' as const;
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [moveFor, setMoveFor] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [toast, showToast] = useToast();
+  const fileInput = useRef<HTMLInputElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  const scope = view === 'trash' ? 'trash' : view === 'favourites' ? 'favourites' : (projectId ?? 'all');
+  const project = projects.find((p) => p.id === projectId) ?? null;
+
+  const load = useCallback(async () => {
+    const [page, p] = await Promise.all([listFiles({ owner, scope, tool, search, sort, offset: 0, limit }), listProjects(owner)]);
+    setFiles(page.items);
+    setTotal(page.total);
+    setProjects(p);
+    setLoaded(true);
+  }, [owner, scope, tool, search, sort, limit]);
+
+  useEffect(() => {
+    if (view === 'templates') return;
+    const run = () => void load().catch(() => showToast('Could not read your files in this browser.'));
+    run();
+    return onFilesChange(run);
+  }, [load, view, showToast]);
+
+  // "/" focuses search, like most design tools.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.key === '/' && t.tagName !== 'INPUT' && t.tagName !== 'TEXTAREA') {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
+
+  /* --------------------------------------------------------- actions */
+
+  const open = (f: StudioFile, newTab = false) => {
+    const href = `/studio/icon/${f.id}`;
+    if (newTab) window.open(href, '_blank', 'noopener');
+    else router.push(href);
+  };
+
+  /** A new Vector file: a free canvas with a first artboard; the editor can turn it into a pixel-grid icon. */
+  const newVector = async () => {
+    const file = await createFile(owner, { name: 'Untitled', source: blankLogo(), tool: 'logo', projectId });
+    router.push(`/studio/icon/${file.id}`);
+  };
+
+  const newIcon = async (size = readSettings().defaultSize) => {
+    const s = readSettings();
+    const file = await createFile(owner, { name: 'Untitled', source: blankIcon(size, s.defaultStroke), projectId });
+    router.push(`/studio/icon/${file.id}`);
+  };
+
+  // N makes a new icon and ⌘O imports SVG files, as the empty page's quick-start list shows.
+  const onShortcut = useEffectEvent((e: KeyboardEvent) => {
+    const t = e.target as HTMLElement;
+    if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable || view === 'trash') return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (!mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      void newVector();
+    } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'o') {
+      e.preventDefault();
+      fileInput.current?.click();
+    }
+  });
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => onShortcut(e);
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
+
+  const importFiles = async (list: FileList | File[]) => {
+    const svgs = Array.from(list).filter((f) => f.type === 'image/svg+xml' || f.name.toLowerCase().endsWith('.svg'));
+    if (!svgs.length) {
+      showToast('Drop SVG files to add them');
+      return;
+    }
+    let added = 0;
+    for (const f of svgs) {
+      const text = await f.text();
+      if (!parseSvg(text).root) continue;
+      await createFile(owner, { name: slugName(f.name.replace(/\.svg$/i, '')), source: prettifySvg(text), tool: 'logo', projectId });
+      added++;
+    }
+    showToast(added ? `Added ${added} file${added === 1 ? '' : 's'}` : 'Those files are not SVGs Studio can read');
+  };
+
+  const svgOf = (f: StudioFile) => exportSvg(parseSvg(f.source));
+
+  const download = (f: StudioFile) => {
+    const url = URL.createObjectURL(new Blob([svgOf(f)], { type: 'image/svg+xml' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: `${slugName(f.name)}.svg` });
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const shareLink = (f: StudioFile) => `${window.location.origin}${studioHref(svgOf(f), f.name)}`;
+
+  const copyLink = async (f: StudioFile) => {
+    try {
+      await navigator.clipboard.writeText(shareLink(f));
+      showToast('Link copied — it opens a copy of this icon');
+    } catch {
+      showToast('Could not copy the link');
+    }
+  };
+
+  const toDrive = async (f: StudioFile) => {
+    try {
+      showToast('Saving to Google Drive…');
+      await saveFileToDrive(f, svgOf(f));
+      showToast(`Saved “${f.name}.svg” to Motvin Studio in Google Drive`);
+    } catch (e) {
+      showToast((e as Error).message);
+    }
+  };
+
+  const menuItems = (f: StudioFile): MenuItem[] =>
+    view === 'trash'
+      ? [
+          { label: 'Restore', onSelect: () => void restoreFile(owner, f.id).then(() => showToast(`Restored “${f.name}”`)) },
+          null,
+          {
+            label: 'Delete forever',
+            danger: true,
+            onSelect: () =>
+              setConfirm({
+                title: `Delete “${f.name}” forever?`,
+                body: 'It is removed from this browser and cannot be brought back.',
+                action: 'Delete forever',
+                danger: true,
+                onConfirm: () => void deleteFileForever(owner, f.id),
+              }),
+          },
+        ]
+      : [
+          { label: 'Open', onSelect: () => open(f) },
+          { label: 'Open in new tab', onSelect: () => open(f, true) },
+          null,
+          {
+            label: f.favourite ? 'Remove from favourites' : 'Add to favourites',
+            onSelect: () => void setFavourite(owner, f.id, !f.favourite),
+          },
+          { label: 'Rename', onSelect: () => setRenaming(f.id) },
+          { label: 'Duplicate', onSelect: () => void duplicateFile(owner, f.id).then(() => showToast('Duplicated')) },
+          { label: 'Move to project…', onSelect: () => setMoveFor(f.id) },
+          null,
+          { label: 'Download SVG', onSelect: () => download(f) },
+          { label: 'Copy share link', onSelect: () => void copyLink(f) },
+          ...(driveAvailable ? [{ label: 'Save to Google Drive', onSelect: () => void toDrive(f) }] : []),
+          null,
+          { label: 'Move to Trash', danger: true, onSelect: () => void trashFile(owner, f.id).then(() => showToast(`Moved “${f.name}” to Trash`)) },
+        ];
+
+  const setLayoutSaved = (v: 'grid' | 'list') => {
+    setLayout(v);
+    writeSettings({ view: v });
+  };
+  const setSortSaved = (v: FileSort) => {
+    setSort(v);
+    writeSettings({ sort: v });
+  };
+
+  const title = view === 'trash' ? 'Trash' : view === 'favourites' ? 'Favourites' : view === 'templates' ? 'Templates' : project ? project.name : 'My files';
+  const active = view === 'files' ? (projectId ?? 'files') : view;
+  const { resolved: shade } = useStudioTheme();
+  const thumbs = useMemo(() => new Map(files.map((f) => [f.id, thumbUrl(f.source, iconInk(shade))])), [files, shade]);
+
+  /* ---------------------------------------------------------- render */
+
+  return (
+    <StudioShell
+      owner={owner}
+      active={active}
+      search={
+        <label className="sth-side-search-box">
+          <I.search />
+          <input
+            ref={searchRef}
+            type="search"
+            value={search}
+            placeholder="Search…"
+            aria-label="Search files"
+            spellCheck={false}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              // Templates has no files to filter: searching takes you to your files.
+              if (view === 'templates') router.push('/studio');
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setSearch('');
+                e.currentTarget.blur();
+              }
+            }}
+          />
+        </label>
+      }
+    >
+      <header className="sth-head">
+        <div className="sth-head-left">
+          <h1 className="sth-title">{title}</h1>
+        </div>
+        <div className="sth-head-right">
+          {view !== 'templates' && (
+            <>
+              <div className="sth-seg" role="radiogroup" aria-label="Layout">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={layout === 'grid'}
+                  aria-label="Grid"
+                  className={layout === 'grid' ? 'is-on' : ''}
+                  onClick={() => setLayoutSaved('grid')}
+                >
+                  <I.grid />
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={layout === 'list'}
+                  aria-label="List"
+                  className={layout === 'list' ? 'is-on' : ''}
+                  onClick={() => setLayoutSaved('list')}
+                >
+                  <I.list />
+                </button>
+              </div>
+              <div className="sth-rel">
+                <button type="button" className="sth-btn sth-btn--soft" onClick={() => setSortOpen((v) => !v)} aria-haspopup="menu" aria-expanded={sortOpen}>
+                  {SORTS.find((s) => s.value === sort)?.label}
+                  <I.chevron />
+                </button>
+                <Popover
+                  open={sortOpen}
+                  onClose={() => setSortOpen(false)}
+                  items={SORTS.map((s) => ({ label: `${s.label}`, checked: sort === s.value, onSelect: () => setSortSaved(s.value) }))}
+                />
+              </div>
+            </>
+          )}
+          {view === 'trash' ? (
+            <button
+              type="button"
+              className="sth-btn sth-btn--soft"
+              disabled={!total}
+              onClick={() =>
+                setConfirm({
+                  title: 'Empty Trash?',
+                  body:
+                    total === 1
+                      ? 'The file in Trash is removed from this browser for good.'
+                      : `All ${total} files in Trash are removed from this browser for good.`,
+                  action: 'Empty Trash',
+                  danger: true,
+                  onConfirm: () => void emptyTrash(owner).then((n) => showToast(`Deleted ${n} file${n === 1 ? '' : 's'}`)),
+                })
+              }
+            >
+              Empty Trash
+            </button>
+          ) : (
+            <div className="sth-rel">
+              <button
+                type="button"
+                className="sth-btn sth-btn--primary sth-create"
+                aria-haspopup="menu"
+                aria-expanded={createOpen}
+                onClick={() => setCreateOpen((v) => !v)}
+              >
+                <I.plus />
+                Create
+                <I.chevron />
+              </button>
+              <PopoverPanel open={createOpen} onClose={() => setCreateOpen(false)} className="sth-create-pop">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sth-create-item"
+                  onClick={() => {
+                    setCreateOpen(false);
+                    void newVector();
+                  }}
+                >
+                  <ToolTile tool="logo" />
+                  <span className="sth-create-text">
+                    <strong>Vector</strong>
+                    <small>Icons and logos on a free canvas</small>
+                  </span>
+                </button>
+                <div className="sth-pop-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sth-create-item"
+                  onClick={() => {
+                    setCreateOpen(false);
+                    fileInput.current?.click();
+                  }}
+                >
+                  <ToolTile tool="import" />
+                  <span className="sth-create-text">
+                    <strong>Import</strong>
+                    <small>Bring in SVG files</small>
+                  </span>
+                </button>
+              </PopoverPanel>
+            </div>
+          )}
+        </div>
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".svg,image/svg+xml"
+          multiple
+          hidden
+          onChange={(e) => {
+            if (e.target.files) void importFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
+      </header>
+
+      <section
+        className={`sth-body${dragging ? ' is-dragging' : ''}`}
+        onDragOver={(e) => {
+          if (view === 'trash' || view === 'templates') return;
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          if (view !== 'trash' && view !== 'templates') void importFiles(e.dataTransfer.files);
+        }}
+      >
+        {view === 'templates' ? (
+          <Templates onNew={(s) => void newIcon(s)} onLibrary={() => router.push('/icons')} onImport={() => fileInput.current?.click()} />
+        ) : !loaded ? null : files.length === 0 ? (
+          <Empty
+            view={view}
+            searching={Boolean(search)}
+            onCreate={() => void newVector()}
+            onImport={() => fileInput.current?.click()}
+            onProject={() => window.dispatchEvent(new Event(NEW_PROJECT_EVENT))}
+            onLibrary={() => router.push('/icons')}
+          />
+        ) : layout === 'grid' ? (
+          <div className="sth-grid">
+            {files.map((f) => (
+              <article
+                key={f.id}
+                className={`sth-card${menuFor === f.id ? ' is-menu' : ''}`}
+                onDoubleClick={() => view !== 'trash' && open(f)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenuFor(f.id);
+                }}
+              >
+                <button type="button" className="sth-thumb" onClick={() => (view === 'trash' ? setMenuFor(f.id) : open(f))} aria-label={`Open ${f.name}`}>
+                  {thumbs.get(f.id) ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- local SVG preview (data URL)
+                    <img src={thumbs.get(f.id)!} alt="" />
+                  ) : (
+                    <span className="sth-thumb-empty">Empty</span>
+                  )}
+                </button>
+                {view !== 'trash' && (
+                  <button
+                    type="button"
+                    className={`sth-star sth-star--card${f.favourite ? ' is-on' : ''}`}
+                    aria-label={f.favourite ? `Remove ${f.name} from favourites` : `Add ${f.name} to favourites`}
+                    aria-pressed={Boolean(f.favourite)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void setFavourite(owner, f.id, !f.favourite);
+                    }}
+                  >
+                    <I.star />
+                  </button>
+                )}
+                <div className="sth-card-meta">
+                  <ToolTile tool="logo" size={24} />
+                  <div className="sth-card-text">
+                    {renaming === f.id ? (
+                      <NameInput
+                        initial={f.name}
+                        onDone={(v) => {
+                          setRenaming(null);
+                          if (v) void updateFile(owner, f.id, { name: v }, { touch: false });
+                        }}
+                      />
+                    ) : (
+                      <h3
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          if (view !== 'trash') setRenaming(f.id);
+                        }}
+                        title={f.name}
+                      >
+                        {f.name}
+                      </h3>
+                    )}
+                    <p>
+                      {view === 'trash' ? `Deleted ${relTime(f.trashedAt ?? f.updatedAt)}` : `Edited ${relTime(f.updatedAt)}`}
+                      {!projectId && view !== 'trash' && f.projectId && projects.find((p) => p.id === f.projectId)
+                        ? ` · ${projects.find((p) => p.id === f.projectId)!.name}`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="sth-card-more">
+                  <button type="button" className="sth-icon-btn" aria-label={`${f.name} options`} onClick={() => setMenuFor(menuFor === f.id ? null : f.id)}>
+                    <I.more />
+                  </button>
+                  <Popover open={menuFor === f.id} onClose={() => setMenuFor(null)} items={menuItems(f)} />
+                  <Popover
+                    open={moveFor === f.id}
+                    onClose={() => setMoveFor(null)}
+                    items={[
+                      {
+                        label: `My files (no project)`,
+                        checked: f.projectId === null,
+                        onSelect: () => void updateFile(owner, f.id, { projectId: null }, { touch: false }),
+                      },
+                      ...projects.map((p) => ({
+                        label: `${p.name}`,
+                        checked: f.projectId === p.id,
+                        onSelect: () => void updateFile(owner, f.id, { projectId: p.id }, { touch: false }).then(() => showToast(`Moved to ${p.name}`)),
+                      })),
+                    ]}
+                  />
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="sth-table" role="table">
+            <div className="sth-row sth-row--head" role="row">
+              <span role="columnheader">Name</span>
+              <span role="columnheader">Project</span>
+              <span role="columnheader">{view === 'trash' ? 'Deleted' : 'Edited'}</span>
+              <span role="columnheader">Created</span>
+              <span />
+            </div>
+            {files.map((f) => (
+              <div
+                key={f.id}
+                className="sth-row"
+                role="row"
+                onDoubleClick={() => view !== 'trash' && open(f)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenuFor(f.id);
+                }}
+              >
+                <span role="cell" className="sth-row-name">
+                  <span className="sth-row-thumb">
+                    {/* eslint-disable-next-line @next/next/no-img-element -- local SVG preview (data URL) */}
+                    {thumbs.get(f.id) && <img src={thumbs.get(f.id)!} alt="" />}
+                  </span>
+                  <ToolTile tool="logo" size={20} />
+                  {renaming === f.id ? (
+                    <NameInput
+                      initial={f.name}
+                      onDone={(v) => {
+                        setRenaming(null);
+                        if (v) void updateFile(owner, f.id, { name: v }, { touch: false });
+                      }}
+                    />
+                  ) : (
+                    <button type="button" className="sth-link" onClick={() => view !== 'trash' && open(f)}>
+                      {f.name}
+                    </button>
+                  )}
+                  {view !== 'trash' && (
+                    <button
+                      type="button"
+                      className={`sth-star sth-star--row${f.favourite ? ' is-on' : ''}`}
+                      aria-label={f.favourite ? `Remove ${f.name} from favourites` : `Add ${f.name} to favourites`}
+                      aria-pressed={Boolean(f.favourite)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void setFavourite(owner, f.id, !f.favourite);
+                      }}
+                    >
+                      <I.star />
+                    </button>
+                  )}
+                </span>
+                <span role="cell" className="sth-muted">
+                  {projects.find((p) => p.id === f.projectId)?.name ?? '—'}
+                </span>
+                <span role="cell" className="sth-muted">
+                  {relTime(view === 'trash' ? (f.trashedAt ?? f.updatedAt) : f.updatedAt)}
+                </span>
+                <span role="cell" className="sth-muted">
+                  {new Date(f.createdAt).toLocaleDateString()}
+                </span>
+                <span role="cell" className="sth-row-more">
+                  <button type="button" className="sth-icon-btn" aria-label={`${f.name} options`} onClick={() => setMenuFor(menuFor === f.id ? null : f.id)}>
+                    <I.more />
+                  </button>
+                  <Popover open={menuFor === f.id} onClose={() => setMenuFor(null)} items={menuItems(f)} />
+                  <Popover
+                    open={moveFor === f.id}
+                    onClose={() => setMoveFor(null)}
+                    items={[
+                      { label: 'My files (no project)', onSelect: () => void updateFile(owner, f.id, { projectId: null }, { touch: false }) },
+                      ...projects.map((p) => ({ label: p.name, onSelect: () => void updateFile(owner, f.id, { projectId: p.id }, { touch: false }) })),
+                    ]}
+                  />
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        {loaded && files.length < total && view !== 'templates' && (
+          <div className="sth-more">
+            <button type="button" className="sth-btn sth-btn--soft" onClick={() => setLimit((l) => l + PAGE)}>
+              Show more ({total - files.length})
+            </button>
+          </div>
+        )}
+        {dragging && <div className="sth-drop">Drop SVG files to add them{project ? ` to ${project.name}` : ''}</div>}
+      </section>
+
+      <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
+      <Toast message={toast} />
+    </StudioShell>
+  );
+}
+
+function Empty({
+  view,
+  searching,
+  onCreate,
+  onImport,
+  onProject,
+  onLibrary,
+}: {
+  view: View;
+  searching: boolean;
+  onCreate: () => void;
+  onImport: () => void;
+  onProject: () => void;
+  onLibrary: () => void;
+}) {
+  if (searching)
+    return (
+      <div className="sth-empty">
+        <h2>No files match</h2>
+        <p>Try a different name.</p>
+      </div>
+    );
+  if (view === 'favourites')
+    return (
+      <div className="sth-empty">
+        <h2>No favourites yet</h2>
+        <p>Star a file to keep it here.</p>
+      </div>
+    );
+  if (view === 'trash')
+    return (
+      <div className="sth-empty">
+        <h2>Trash is empty</h2>
+        <p>Files you delete wait here for {TRASH_DAYS} days.</p>
+      </div>
+    );
+  return (
+    <div className="sth-start">
+      <h2>Get started</h2>
+      <div className="sth-start-list">
+        <button type="button" className="sth-start-row" onClick={onCreate}>
+          <span className="sth-start-icon">
+            <I.pen />
+          </span>
+          <span className="sth-start-text">New vector</span>
+          <kbd>N</kbd>
+        </button>
+        <button type="button" className="sth-start-row" onClick={onImport}>
+          <span className="sth-start-icon">
+            <I.upload />
+          </span>
+          <span className="sth-start-text">Import SVG files</span>
+          <kbd>{typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘O' : 'Ctrl O'}</kbd>
+        </button>
+        <span className="sth-start-sep" role="separator" />
+        <button type="button" className="sth-start-row" onClick={onProject}>
+          <span className="sth-start-icon">
+            <I.folderPlus />
+          </span>
+          <span className="sth-start-text">New project</span>
+        </button>
+        <button type="button" className="sth-start-row" onClick={onLibrary}>
+          <span className="sth-start-icon">
+            <I.search />
+          </span>
+          <span className="sth-start-text">Browse Motvin icons</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Templates({ onNew, onLibrary, onImport }: { onNew: (size: number) => void; onLibrary: () => void; onImport: () => void }) {
+  return (
+    <>
+      <h2 className="sth-section-title">Blank icons</h2>
+      <div className="sth-grid sth-grid--templates">
+        {SIZES.map((s) => (
+          <button key={s} type="button" className="sth-template" onClick={() => onNew(s)}>
+            <span className="sth-template-art">
+              <span className="sth-template-frame" style={{ width: 24 + s * 1.6, height: 24 + s * 1.6 }} />
+            </span>
+            <strong>
+              {s} × {s}
+            </strong>
+            <small>{s === 24 ? 'The standard UI icon' : s < 24 ? 'Small, dense UI' : 'Large, detailed'}</small>
+          </button>
+        ))}
+      </div>
+      <h2 className="sth-section-title">Start from something</h2>
+      <div className="sth-grid sth-grid--templates">
+        <button type="button" className="sth-template" onClick={onLibrary}>
+          <span className="sth-template-art">
+            <I.icon />
+          </span>
+          <strong>A Motvin icon</strong>
+          <small>Pick one in the library, then Studio</small>
+        </button>
+        <button type="button" className="sth-template" onClick={onImport}>
+          <span className="sth-template-art">
+            <I.upload />
+          </span>
+          <strong>Your SVG files</strong>
+          <small>Import one or many</small>
+        </button>
+      </div>
+    </>
+  );
+}

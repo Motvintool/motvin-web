@@ -1,0 +1,2584 @@
+/* Motvin Icons Studio (/icons/studio): a canvas editor — layers left, a zoomable
+   canvas in the middle, the edit panel right. Library redesign tokens: edges
+   #ecedef, hover edge #d6d8dd, muted #8a8f9a, ink #0b0c0e, black pills,
+   160ms cubic-bezier(0.2, 0.7, 0.3, 1), 14px/500 controls. */
+
+.mvs-app {
+  --mvs-edge: var(--st-edge);
+  --mvs-edge-hover: var(--st-edge-strong);
+  --mvs-muted: var(--st-muted);
+  --mvs-ink: var(--st-ink);
+  --mvs-stage: var(--st-stage);
+  --mvs-accent: var(--st-accent);
+  --mvs-accent-soft: rgba(var(--st-accent-rgb), 0.16);
+  --mvs-ease: 160ms cubic-bezier(0.2, 0.7, 0.3, 1);
+  --mvs-field: var(--st-field);
+  --mvs-top: 52px;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--st-surface);
+  color: var(--mvs-ink);
+}
+/* The Studio fills the window: drop the browser's default 8px body margin. */
+html body:has(.mvs-app) { margin: 0; overflow: hidden; }
+.mvs-app *,
+.mvs-app *::before,
+.mvs-app *::after { box-sizing: border-box; }
+/* :where() keeps this at element weight, so each class rule's font size wins. */
+:where(.mvs-app) button { font: inherit; color: inherit; cursor: default; }
+.mvs-app button:disabled { cursor: default; }
+/* Normal system cursors: the plain arrow everywhere, even on buttons and links (no hand),
+   the text cursor in fields.
+   `body …` outranks the site-wide rules in inspirations-cursor.css. */
+body .mvs-app { cursor: default; }
+body .mvs-app :is(a[href], button:not(:disabled), [role='button'], [role='tab'], [role='menuitem'], [role='menuitemradio'], [role='option'], label, select, summary, input[type='checkbox'], input[type='radio'], input[type='range']) { cursor: default; }
+body .mvs-app :is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='button'], [type='submit'], [type='file']), textarea, [contenteditable='true']) { cursor: text; }
+body .mvs-app :is(button, input, select, textarea):disabled { cursor: default; }
+/* Code reads in a monospace face; beats the site-wide font rule by specificity. */
+html body .mvs-app .mvs-mono,
+html body .mvs-app .mvs-mono * {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace !important;
+}
+.mvs-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.mvs-muted { color: var(--mvs-muted); font-size: 12px; margin: 0; line-height: 1.5; }
+.mvs-error { color: #d23c3c; font-weight: 500; }
+
+/* ---------------------------------------------------------------- top bar */
+.mvs-top {
+  flex: none;
+  position: relative;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  height: var(--mvs-top);
+  padding: 0 12px;
+  background: var(--st-surface);
+  border-bottom: 1px solid var(--mvs-edge);
+}
+.mvs-top-left, .mvs-top-right { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.mvs-top-right { justify-content: flex-end; gap: 6px; }
+.mvs-top-sep { width: 1px; height: 20px; margin: 0 6px; background: var(--mvs-edge); }
+.mvs-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px 0 6px;
+  border-radius: 8px;
+  color: var(--mvs-ink);
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background var(--mvs-ease);
+}
+.mvs-brand:hover { background: var(--mvs-field); }
+.mvs-top-center { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mvs-title input {
+  width: auto;
+  field-sizing: content;
+  min-width: 40px;
+  max-width: 260px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--mvs-ink);
+  text-align: center;
+  outline: 0;
+  transition: background var(--mvs-ease), border-color var(--mvs-ease);
+}
+.mvs-title input:hover { background: var(--st-field-hover); }
+.mvs-title input:focus { background: var(--st-field-press); border-color: transparent; }
+.mvs-title-chip {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--mvs-field);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 22px;
+  color: var(--mvs-muted);
+  white-space: nowrap;
+}
+.mvs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--st-solid);
+  color: #fff !important;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background var(--mvs-ease), transform 80ms;
+}
+.mvs-pill:hover { background: var(--st-solid-hover); }
+.mvs-pill:active { transform: scale(0.96); }
+.mvs-soft-btn {
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--mvs-field);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background var(--mvs-ease);
+}
+.mvs-soft-btn:hover { background: var(--st-field-press); }
+.mvs-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background var(--mvs-ease);
+}
+.mvs-ghost svg { width: 14px; height: 14px; }
+.mvs-ghost:hover { background: var(--mvs-field); }
+
+/* ------------------------------------------------------------------ menus */
+.mvs-menubar { display: flex; align-items: center; gap: 0; }
+.mvs-menu { position: relative; }
+.mvs-menu-btn {
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 500;
+  transition: background var(--mvs-ease);
+}
+.mvs-menu-btn:hover, .mvs-menu-btn.is-open { background: var(--mvs-field); }
+.mvs-menu-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 220px;
+  padding: 6px;
+  background: var(--st-raised);
+  border: 0;
+  border-radius: 16px;
+  /* Same menu look as the Studio dashboard: a hairline edge plus a soft, close shadow. */
+  box-shadow: 0 0 0 1px rgba(var(--st-ink-rgb), 0.07), 0 1px 2px rgba(var(--st-ink-rgb), 0.03), 0 3px 10px rgba(var(--st-ink-rgb), 0.05);
+  animation: mvs-pop var(--mvs-ease);
+}
+@keyframes mvs-pop { from { opacity: 0; transform: translateY(-4px); } }
+.mvs-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--st-ink);
+  text-align: left;
+  white-space: nowrap;
+}
+.mvs-menu-item:hover:not(:disabled) { background: var(--st-menu-hover); }
+.mvs-menu-item:disabled { color: var(--st-placeholder); }
+.mvs-menu-check { display: inline-flex; width: 16px; justify-content: center; }
+.mvs-menu-label { flex: 1; }
+.mvs-menu-kbd { font: inherit; font-size: 12px; color: var(--mvs-muted); }
+/* Right-click menu: same box as the menu bar's, placed at the pointer. */
+.mvs-context { position: fixed; top: auto; left: auto; z-index: 60; min-width: 220px; max-height: calc(100vh - 16px); overflow-y: auto; overscroll-behavior: contain; }
+.mvs-menu-sep { height: 1px; margin: 5px 4px; background: var(--st-menu-sep); }
+/* A row that opens a side menu, and the side menu itself (fixed, so a scrolling menu doesn't clip it). */
+.mvs-app .mvs-menu-subrow .mvs-menu-item.is-open { background: var(--st-menu-hover); }
+.mvs-app .mvs-menu-side { min-width: 190px; width: max-content; z-index: 61; }
+.mvs-app .mvs-menu-side .mvs-menu-kbd { margin-left: auto; padding-left: 28px; }
+
+/* ------------------------------------------------------------------ shell */
+.mvs-shell {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--mvs-left-w, 260px) minmax(0, 1fr) var(--mvs-right-w, 300px);
+}
+/* Drag handles on the panel edges (PanelResizer). The line shows on hover and while dragging. */
+.mvs-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 20;
+  width: 9px;
+  touch-action: none;
+  outline: none;
+}
+.mvs-resizer--left { left: calc(var(--mvs-left-w, 260px) - 5px); }
+.mvs-resizer--right { right: calc(var(--mvs-right-w, 300px) - 5px); }
+.mvs-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--mvs-accent, var(--st-accent-2));
+  opacity: 0;
+  transition: opacity 0.15s ease 0.1s;
+}
+/* Mild: the accent line at low opacity, a little stronger while dragging. */
+.mvs-resizer:hover::after, .mvs-resizer:focus-visible::after { opacity: 0.3; }
+.mvs-resizer.is-dragging::after { opacity: 0.5; }
+body .mvs-app .mvs-resizer { cursor: col-resize; }
+.mvs-left, .mvs-side {
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--st-surface);
+  scrollbar-width: thin;
+}
+.mvs-left { border-right: 1px solid var(--mvs-edge); }
+.mvs-side { border-left: 1px solid var(--mvs-edge); }
+
+/* ----------------------------------------------------------------- layers */
+.mvs-layers { padding: 8px; }
+/* Framer-like layer search under the tabs; sticks below them while the list scrolls. */
+.mvs-layer-search {
+  position: sticky;
+  top: 57px;
+  z-index: 2;
+  padding: 12px 16px;
+  background: var(--st-surface);
+  border-bottom: 1px solid var(--mvs-edge);
+}
+.mvs-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--mvs-field, var(--st-field));
+  color: var(--st-muted);
+  transition: background var(--mvs-ease);
+}
+.mvs-search:hover { background: var(--st-field-hover); }
+.mvs-search:focus-within { background: var(--st-field-press); }
+.mvs-search svg { flex: none; }
+.mvs-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--mvs-ink);
+}
+.mvs-search input::placeholder { color: var(--st-placeholder); }
+.mvs-search input::-webkit-search-cancel-button { display: none; }
+.mvs-layer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 6px 0 10px;
+  margin-bottom: 1px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--st-ink);
+  cursor: default;
+  user-select: none;
+  transition: background var(--mvs-ease), color var(--mvs-ease);
+}
+/* The picked row is already highlighted; the browser's focus ring on top of it looked like an error. */
+.mvs-layer:focus-visible { outline: none; }
+.mvs-layer svg { flex: none; width: 14px; height: 14px; color: var(--mvs-muted); }
+/* Framer-like: the frame row is medium, child layers regular. */
+.mvs-layer--root { font-weight: 500; color: var(--mvs-ink); }
+.mvs-layer .mvs-layer-eye svg { width: 14px; height: 14px; }
+.mvs-layer:hover { background: var(--mvs-field); }
+.mvs-layer.is-selected { background: rgba(var(--st-accent-rgb), 0.1); color: var(--mvs-ink); }
+.mvs-layer.is-selected svg { color: var(--mvs-accent); }
+.mvs-layer--root.is-selected { background: var(--mvs-accent); color: #fff; }
+.mvs-layer--root.is-selected svg, .mvs-layer--root.is-selected .mvs-layer-tag { color: rgba(255, 255, 255, 0.85); }
+.mvs-layer.is-hidden .mvs-layer-name { opacity: 0.45; }
+.mvs-layer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-layer-tag { font-size: 11px; color: var(--mvs-muted); padding-right: 6px; }
+.mvs-layer-eye {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mvs-muted);
+  opacity: 0;
+  transition: opacity var(--mvs-ease), background var(--mvs-ease);
+}
+/* A hidden layer keeps its eye showing (not its lock: that showed as if it were locked too). */
+.mvs-layer:hover .mvs-layer-eye, .mvs-layer.is-hidden .mvs-layer-eye:not(.mvs-layer-lock) { opacity: 1; }
+.mvs-layer-eye:hover { background: rgba(var(--st-ink-rgb), 0.06); color: var(--mvs-ink); }
+.mvs-layers-empty { padding: 8px 12px; }
+
+/* ------------------------------------------------------------------ stage */
+.mvs-stage { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--mvs-stage); }
+/* Breadcrumb floats over the canvas (no band, no line), so the canvas and its grid show behind it. */
+.mvs-crumbs {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+  padding: 0 12px;
+  pointer-events: none;
+}
+.mvs-crumbs > * { pointer-events: auto; }
+.mvs-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: rgba(var(--st-surface-rgb), 0.7);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--mvs-muted);
+  text-decoration: none;
+  transition: background var(--mvs-ease), color var(--mvs-ease);
+}
+a.mvs-crumb:hover { background: var(--st-surface); color: var(--mvs-ink); }
+.mvs-crumb.is-current { background: var(--st-surface); color: var(--mvs-ink); }
+.mvs-crumb-sep { color: var(--st-placeholder); font-size: 14px; }
+.mvs-viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; }
+/* Canvas pixel grid (outside the icon too): one square per icon pixel, aligned to the frame. Its own layer holds the
+   zoom and pan values (see Viewport), so they don't restyle the whole canvas. */
+.mvs-viewport.has-grid > .mvs-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--g-minor, 0);
+  background-image:
+    linear-gradient(to right, rgba(var(--st-ink-rgb), 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(var(--st-ink-rgb), 0.06) 1px, transparent 1px);
+  background-size: var(--g-unit) var(--g-unit);
+  background-position: var(--g-x) var(--g-y);
+}
+.mvs-viewport.is-panning { cursor: grab; }
+.mvs-viewport.is-panning:active { cursor: grabbing; }
+.mvs-world { position: absolute; top: 0; left: 0; z-index: 1; will-change: transform; }
+.mvs-frame-label {
+  position: absolute;
+  height: 18px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--mvs-muted);
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+.mvs-frame-label.is-on { color: var(--mvs-accent); }
+.mvs-frame-outline { position: absolute; border: 1px solid var(--mvs-accent); pointer-events: none; }
+.mvs-frame-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  margin: -5px 0 0 -5px;
+  background: var(--st-surface);
+  border: 1px solid var(--mvs-accent);
+  pointer-events: auto;
+  touch-action: none;
+}
+/* Frame edges: an invisible strip along each side to drag, like Figma's. */
+.mvs-frame-edge { position: absolute; pointer-events: auto; touch-action: none; }
+.mvs-frame-edge.is-h { left: 0; right: 0; height: 8px; margin-top: -4px; }
+.mvs-frame-edge.is-v { top: 0; bottom: 0; width: 8px; margin-left: -4px; }
+.mvs-frame-size {
+  position: absolute;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--mvs-accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.mvs-canvas { display: block; color: var(--mvs-ink); user-select: none; touch-action: none; overflow: visible; }
+/* Canvas cursors, like Figma: solid black shapes with a white outline and a soft shadow.
+   The arrow (same drawing as the toolbar's Select) everywhere on the canvas; the pen nib while the pen is on. */
+.mvs-app {
+  --mvs-cur-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='-2.5 -2.5 20 20'%3E%3Cdefs%3E%3Cfilter id='s' x='-30%25' y='-30%25' width='160%25' height='160%25'%3E%3CfeDropShadow dx='0' dy='1' stdDeviation='0.9' flood-color='%23000' flood-opacity='0.35'/%3E%3C/filter%3E%3C/defs%3E%3Cpath d='M13.246 4.973c0-1.126-10.832-5.333-12.222-3.945C-.362 2.413 3.902 13.25 5.02 13.25c1.303 0 2.068-4.965 2.377-5.854c.886-.313 5.849-1.115 5.849-2.423z' fill='%230b0c0e' stroke='%23fff' stroke-width='1.3' stroke-linejoin='round' filter='url(%23s)'/%3E%3C/svg%3E") 4 4, default;
+  --mvs-cur-pen: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg filter='url(%23s)' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21.4382 14.3395L18.615 6.3613C18.5134 6.0734 18.339 5.8167 18.1088 5.61612C17.8786 5.41555 17.6004 5.27792 17.3013 5.21661L4.59926 2.58782C4.38341 2.54341 4.15992 2.55329 3.94883 2.61656C3.73775 2.67984 3.54567 2.79454 3.38985 2.95036C3.23403 3.10618 3.11933 3.29826 3.05605 3.50934C2.99278 3.72043 2.9829 3.94392 3.02731 4.15977L5.6561 16.8618C5.78121 17.4701 6.21646 17.9666 6.80079 18.1755L14.779 21L21.4382 14.3395Z' fill='%230b0c0e' stroke='%23fff' stroke-width='1.6'/%3E%3Cpath d='M12.14 11.7L3.9 3.46' stroke='%23fff' stroke-width='1.3'/%3E%3Ccircle cx='12.14' cy='11.7' r='2.1' fill='%23fff'/%3E%3Ccircle cx='12.14' cy='11.7' r='1' fill='%230b0c0e'/%3E%3C/g%3E%3Cdefs%3E%3Cfilter id='s' x='-30%25' y='-30%25' width='160%25' height='160%25'%3E%3CfeDropShadow dx='0' dy='1' stdDeviation='0.9' flood-color='%23000' flood-opacity='0.35'/%3E%3C/filter%3E%3C/defs%3E%3C/svg%3E") 3 3, crosshair;
+}
+body .mvs-app .mvs-viewport,
+body .mvs-app .mvs-viewport .mvs-canvas,
+body .mvs-app .mvs-viewport .mvs-canvas *,
+body .mvs-app .mvs-viewport .mvs-frame-label {
+  cursor: var(--mvs-cur-arrow);
+}
+body .mvs-app .mvs-viewport .mvs-canvas.is-pen,
+body .mvs-app .mvs-viewport .mvs-canvas.is-pen * {
+  cursor: var(--mvs-cur-pen);
+}
+body .mvs-app .mvs-viewport.is-panning,
+body .mvs-app .mvs-viewport.is-panning * {
+  cursor: grab;
+}
+body .mvs-app .mvs-viewport.is-panning:active,
+body .mvs-app .mvs-viewport.is-panning:active * {
+  cursor: grabbing;
+}
+/* The toolbar (inside the canvas area) keeps the plain arrow, even while panning. */
+body .mvs-app .mvs-viewport .mvs-toolbar,
+body .mvs-app .mvs-viewport .mvs-toolbar * {
+  cursor: default;
+}
+.mvs-canvas-board { fill: var(--st-board); }
+/* Smart guides: Figma's red alignment lines. */
+.mvs-guide { stroke: #f24822; stroke-width: 1; }
+.mvs-pen-next { stroke: var(--st-accent); stroke-width: 1; }
+.mvs-on-line { fill: none; stroke: #f24822; stroke-width: 1.5; }
+/* Drag-select box. */
+.mvs-marquee { position: absolute; z-index: 3; pointer-events: none; background: rgba(var(--st-accent-2-rgb), 0.08); border: 1px solid var(--st-accent-2); }
+.mvs-grid { stroke: var(--st-grid); stroke-width: 1; }
+.mvs-grid--strong { stroke: var(--st-grid-strong); }
+.mvs-halos { color: var(--mvs-accent-soft); }
+.mvs-hit { cursor: default; transition: stroke var(--mvs-ease); }
+.mvs-hit.is-selected { cursor: move; }
+.mvs-handle { fill: var(--st-line); stroke: none; cursor: default; transition: fill var(--mvs-ease); }
+.mvs-handle:hover { fill: var(--mvs-accent); }
+.mvs-handles.is-selected .mvs-handle { fill: #fff; stroke: var(--mvs-accent); stroke-width: 1.5; cursor: grab; }
+/* Curve handles: white dots with a purple ring; they fill purple on hover and when held (active), like Figma. */
+.mvs-handles.is-selected .mvs-handle.is-control { fill: #fff; stroke: var(--mvs-accent); stroke-width: 1.5; }
+.mvs-handles.is-selected .mvs-handle:hover { fill: var(--st-accent-tint); stroke-width: 2.5; }
+.mvs-handles .mvs-handle.is-active,
+.mvs-handles.is-selected .mvs-handle.is-active:hover { fill: var(--mvs-accent) !important; stroke: var(--st-surface) !important; stroke-width: 1.5; }
+.mvs-handle-ring { fill: rgba(var(--st-accent-rgb), 0.18); stroke: none; }
+.mvs-handle-line { stroke: var(--mvs-accent); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+.mvs-handle-line.is-active { stroke-dasharray: none; stroke-width: 1.25; }
+
+.mvs-hint {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 2;
+  max-width: calc(100% - 24px);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(var(--st-surface-rgb), 0.85);
+  font-size: 12px;
+  color: var(--st-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.mvs-oov {
+  position: absolute;
+  left: 50%;
+  bottom: 84px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 6px 6px 6px 14px;
+  background: var(--st-surface);
+  border: 1px solid var(--mvs-edge);
+  border-radius: 12px;
+  box-shadow: 0 6px 20px rgba(var(--st-shadow-rgb), calc(0.08 * var(--st-shadow-k)));
+  font-size: 13px;
+  font-weight: 500;
+  transform: translateX(-50%);
+}
+.mvs-oov button { height: 28px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--mvs-field); font-size: 13px; font-weight: 500; }
+.mvs-oov button:hover { background: var(--st-field-press); }
+
+/* ---------------------------------------------------------------- toolbar */
+.mvs-toolbar {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  background: var(--st-surface);
+  border: 1px solid var(--mvs-edge);
+  border-radius: 14px;
+  box-shadow: 0 8px 24px rgba(var(--st-shadow-rgb), calc(0.08 * var(--st-shadow-k)));
+  transform: translateX(-50%);
+  transform-origin: 50% 100%;
+}
+.mvs-tool {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  transition: background var(--mvs-ease), color var(--mvs-ease), transform 80ms;
+}
+.mvs-tool svg { width: 18px; height: 18px; }
+.mvs-tool:hover:not(:disabled) { background: var(--mvs-field); }
+.mvs-tool:active:not(:disabled) { transform: scale(0.94); }
+.mvs-tool:disabled { color: var(--st-placeholder); }
+.mvs-tool.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
+/* Grouped tool (Move / Hand): main button + a slim arrow, like Figma. */
+.mvs-tool-group { position: relative; display: flex; align-items: center; gap: 0; }
+/* The arrow sits close to its tool, like Figma's; the tool keeps its square 36×36 box. */
+.mvs-tool-group > .mvs-tool-more { margin-left: -1px; }
+.mvs-tool-group + .mvs-tool, .mvs-tool-group + .mvs-tool-group { margin-left: 4px; }
+.mvs-tool-more {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--st-muted);
+  transition: background var(--mvs-ease), color var(--mvs-ease);
+}
+.mvs-tool-more:hover, .mvs-tool-more.is-open { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-app .mvs-tool-pop { top: auto; bottom: calc(100% + 14px); left: 0; min-width: 210px; }
+.mvs-tool-pop-icon { display: inline-grid; place-items: center; flex: none; width: 20px; color: var(--mvs-ink); }
+.mvs-tool-pop-icon svg { width: 18px; height: 18px; }
+.mvs-tool-pop .mvs-menu-item { gap: 8px; }
+.mvs-tool-pop .mvs-menu-item:disabled .mvs-tool-pop-icon { color: var(--st-placeholder); }
+/* The active tool: soft grey, a touch darker on hover. */
+.mvs-tool.is-on:hover:not(:disabled) { background: var(--st-field-press); }
+.mvs-tool::after,
+.mvs-top .mvs-icon-btn[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--st-solid);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--mvs-ease);
+}
+.mvs-tool::after { bottom: calc(100% + 10px); transform: translateX(-50%); }
+.mvs-top .mvs-icon-btn[data-tip]::after { top: calc(100% + 6px); right: auto; transform: translateX(-50%); }
+.mvs-tool:hover::after { opacity: 1; }
+/* Tooltips sit above an open toolbar menu, never behind it; a button with no tip (its menu is open) shows none. */
+.mvs-tool::after { z-index: 40; }
+.mvs-tool:not([data-tip])::after { display: none; }
+.mvs-toolbar-sep { width: 1px; height: 22px; margin: 0 4px; background: var(--mvs-edge); }
+.mvs-zoom { position: relative; }
+.mvs-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  /* Fixed width so the toolbar doesn't grow or shrink as the zoom number changes (fits up to 9999%). */
+  width: 86px;
+  height: 36px;
+  padding: 0 8px 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--mvs-field);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.mvs-zoom-btn:hover { background: var(--st-field-press); }
+.mvs-zoom-btn svg { color: var(--mvs-muted); }
+.mvs-zoom-pop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  min-width: 180px;
+  padding: 6px;
+  background: var(--st-raised);
+  border: 0;
+  border-radius: 16px;
+  /* Same menu look as the Studio dashboard: a hairline edge plus a soft, close shadow. */
+  box-shadow: 0 0 0 1px rgba(var(--st-ink-rgb), 0.07), 0 1px 2px rgba(var(--st-ink-rgb), 0.03), 0 3px 10px rgba(var(--st-ink-rgb), 0.05);
+  animation: mvs-pop var(--mvs-ease);
+}
+.mvs-zoom-pop button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--st-ink);
+  text-align: left;
+}
+.mvs-zoom-pop button:hover, .mvs-zoom-pop button.is-on { background: var(--mvs-field); }
+.mvs-zoom-pop kbd { font: inherit; font-size: 12px; color: var(--mvs-muted); }
+
+.mvs-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 84px;
+  z-index: 40;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: var(--st-solid);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  transform: translateX(-50%);
+  animation: mvs-pop var(--mvs-ease);
+}
+
+/* --------------------------------------------- inspect: source and code */
+.mvs-inspect-switch { padding: 12px 16px 0; }
+.mvs-inspect-view { padding: 12px 16px 24px; }
+.mvs-pane { display: flex; flex-direction: column; gap: 10px; }
+.mvs-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mvs-source { position: relative; min-height: 240px; max-height: calc(100vh - 240px); overflow: auto; border-radius: 10px; background: var(--st-tint); }
+.mvs-source-inner { position: relative; }
+.mvs-source-layer,
+.mvs-source-input {
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 11.5px;
+  line-height: 1.85;
+  letter-spacing: 0;
+  white-space: pre-wrap;
+  /* Wrap at spaces; break a long word (a URL, a path) only when it can't fit. */
+  word-break: normal;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+  -webkit-font-smoothing: antialiased;
+}
+.mvs-source-layer { color: var(--st-ink); min-height: 240px; }
+.mvs-source-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  border: 0;
+  outline: 0;
+  overflow: hidden;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--mvs-ink);
+}
+.mvs-source-input::selection { background: rgba(var(--st-accent-rgb), 0.22); color: transparent; }
+.mvs-t-tag { color: var(--st-accent-2); }
+.mvs-t-attr { color: var(--st-muted); }
+.mvs-t-val { color: var(--st-ink); }
+.mvs-t-cmt { color: var(--st-placeholder); }
+.mvs-mark { background: var(--mvs-accent-soft); border-radius: 3px; }
+.mvs-mark-pt { background: var(--mvs-accent); color: #fff !important; border-radius: 3px; }
+.mvs-code-block {
+  margin: 0;
+  padding: 12px 14px;
+  max-height: 340px;
+  overflow: auto;
+  background: var(--st-tint);
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.85;
+  color: var(--st-ink);
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased;
+}
+.mvs-side-actions--two .mvs-side-btn:first-child { grid-column: auto; }
+.mvs-app .mvs-side-btn--dark { background: var(--st-solid); color: #fff; }
+.mvs-app .mvs-side-btn--dark:hover:not(:disabled) { background: var(--st-solid-hover); }
+.mvs-usage { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--mvs-edge); }
+.mvs-usage h3 { margin: 0; font-size: 12px; font-weight: 500; }
+.mvs-usage code { font-size: 11px; padding: 1px 5px; background: var(--mvs-field); border-radius: 5px; color: var(--mvs-ink); }
+.mvs-link-btn { align-self: flex-start; padding: 0; border: 0; background: none; font-size: 12px; font-weight: 500; color: var(--mvs-muted); text-decoration: underline; text-underline-offset: 3px; }
+.mvs-link-btn:hover { color: var(--mvs-ink); }
+.mvs-swatch { position: relative; flex: none; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.12); cursor: default; overflow: hidden; }
+.mvs-swatch input { position: absolute; inset: 0; opacity: 0; cursor: default; }
+.mvs-chip { height: 26px; padding: 0 10px; border: 1px solid var(--mvs-edge); border-radius: 999px; background: var(--st-surface); font-size: 12px; font-weight: 500; }
+
+/* ------------------------------------------------------------- edit panel */
+
+.mvs-side-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  padding: 12px 16px;
+  background: var(--st-surface);
+  border-bottom: 1px solid var(--mvs-edge);
+}
+.mvs-side-tabs button {
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mvs-muted);
+  transition: background var(--mvs-ease), color var(--mvs-ease);
+}
+.mvs-side-tabs button:hover { color: var(--mvs-ink); }
+.mvs-side-tabs button.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-side-body { padding: 0 16px 120px; }
+.mvs-side-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 16px 0 4px; font-size: 12px; font-weight: 500; }
+.mvs-side-tag { font-size: 11px; font-weight: 500; color: var(--mvs-muted); }
+
+.mvs-align { display: flex; justify-content: space-between; padding: 8px 0 12px; border-bottom: 1px solid var(--mvs-edge); }
+.mvs-icon-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mvs-muted);
+  transition: background var(--mvs-ease), color var(--mvs-ease);
+}
+.mvs-icon-btn:hover:not(:disabled) { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-icon-btn:disabled { color: var(--st-disabled); }
+.mvs-icon-btn[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 5;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--st-solid);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--mvs-ease);
+}
+.mvs-icon-btn:hover:not(:disabled)::after { opacity: 1; }
+
+.mvs-side-section { padding: 12px 0; border-bottom: 1px solid var(--mvs-edge); }
+.mvs-side-section:last-child { border-bottom: 0; }
+.mvs-side-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
+.mvs-side-head h3 { margin: 0; font-size: 12px; font-weight: 500; }
+.mvs-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 8px; min-height: 40px; }
+.mvs-row-label { font-size: 12px; font-weight: 400; color: var(--st-text-2); padding-left: 2px; }
+.mvs-row-controls { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mvs-side-value { font-size: 12px; color: var(--mvs-muted); }
+.mvs-side-hint { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--mvs-muted); }
+
+.mvs-field {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--mvs-field);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mvs-ink);
+  outline: 0;
+  transition: border-color var(--mvs-ease), background var(--mvs-ease);
+}
+.mvs-field:hover { background: var(--st-field-hover); }
+.mvs-field:focus { background: var(--st-field-press); border-color: transparent; }
+.mvs-field::placeholder { color: var(--st-placeholder); }
+.mvs-num { position: relative; flex: 1; min-width: 0; display: block; }
+.mvs-num .mvs-field { padding-right: 24px; }
+.mvs-num-suffix {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 32px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--mvs-muted);
+  cursor: ew-resize;
+  user-select: none;
+  touch-action: none;
+}
+.mvs-range {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  margin: 0;
+  background: transparent;
+  accent-color: var(--mvs-ink);
+  cursor: default;
+}
+.mvs-range::-webkit-slider-runnable-track { height: 2px; background: var(--mvs-edge-hover); border-radius: 2px; }
+.mvs-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--st-surface);
+  box-shadow: 0 0 0 1px rgba(var(--st-ink-rgb), 0.18), 0 1px 3px rgba(var(--st-shadow-rgb), calc(0.18 * var(--st-shadow-k)));
+}
+.mvs-range { -webkit-appearance: none; appearance: none; }
+
+.mvs-seg {
+  display: flex;
+  flex: 1;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--mvs-field);
+}
+.mvs-seg button {
+  flex: 1;
+  height: 28px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mvs-muted);
+  transition: background var(--mvs-ease), color var(--mvs-ease), box-shadow var(--mvs-ease);
+}
+.mvs-seg button:hover { color: var(--mvs-ink); }
+.mvs-seg button.is-on { background: var(--st-chip); color: var(--mvs-ink); box-shadow: 0 1px 2px rgba(var(--st-shadow-rgb), calc(0.12 * var(--st-shadow-k))), 0 0 0 1px rgba(var(--st-ink-rgb), 0.04); }
+
+.mvs-colorfield { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.mvs-swatch--small { width: 24px; height: 24px; border-radius: 6px; }
+.mvs-field--color { flex: 1; }
+.mvs-mini {
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mvs-muted);
+  transition: background var(--mvs-ease), color var(--mvs-ease);
+}
+.mvs-mini:hover { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.mvs-chips .mvs-chip { height: 28px; }
+
+.mvs-side-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px; }
+.mvs-side-btn {
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--mvs-field);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background var(--mvs-ease), color var(--mvs-ease);
+}
+.mvs-side-btn:first-child { grid-column: 1 / -1; }
+.mvs-side-btn:hover:not(:disabled) { background: var(--st-field-press); }
+.mvs-side-btn:disabled { color: var(--st-placeholder); }
+.mvs-side-btn--danger:hover:not(:disabled) { background: var(--st-danger-soft); color: var(--st-danger); }
+
+.mvs-lines {
+  margin: 6px 0 0;
+  padding: 10px 12px 10px 0;
+  list-style: none;
+  counter-reset: line;
+  background: var(--st-tint);
+  border-radius: 10px;
+  font-size: 11.5px;
+  line-height: 1.85;
+  color: var(--st-ink);
+  overflow-x: auto;
+  max-height: 260px;
+  -webkit-font-smoothing: antialiased;
+}
+.mvs-lines li { counter-increment: line; display: flex; white-space: pre; }
+.mvs-lines li::before { content: counter(line); flex: none; width: 26px; padding-right: 12px; text-align: right; color: var(--st-placeholder); font-variant-numeric: tabular-nums; }
+.mvs-tok-prop { color: var(--st-accent-2); }
+.mvs-tok-punct { color: var(--st-placeholder); }
+.mvs-tok-value { color: var(--st-ink); }
+.mvs-lines.is-wrap li { white-space: pre-wrap; word-break: break-all; }
+.mvs-swatch-list { display: flex; flex-direction: column; gap: 2px; }
+.mvs-swatch-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 8px;
+  margin: 0 -8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  transition: background var(--mvs-ease);
+}
+.mvs-swatch-item:hover { background: var(--mvs-field); }
+.mvs-swatch-dot { width: 18px; height: 18px; border-radius: 5px; box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.12); }
+.mvs-swatch-name { flex: 1; font-size: 12px; font-weight: 500; }
+.mvs-swatch-attr { font-size: 12px; color: var(--mvs-muted); }
+
+/* ------------------------------------------------ top bar: compact tool bar
+   One rhythm like a design tool: every control 28px tall, 13px/500 text,
+   quiet until hovered. Comes last so it wins over the shared styles above. */
+.mvs-app .mvs-top { --mvs-top: 48px; height: 48px; padding: 0 10px; gap: 12px; }
+.mvs-app .mvs-top-left { gap: 2px; }
+.mvs-app .mvs-top-right { gap: 4px; }
+.mvs-app .mvs-top-sep { height: 16px; margin: 0 6px; }
+.mvs-app .mvs-brand { height: 28px; gap: 7px; padding: 0 8px 0 4px; font-size: 12px; font-weight: 600; letter-spacing: -0.01em; }
+.mvs-app .mvs-brand img { width: 18px; height: 18px; }
+.mvs-app .mvs-menu-btn { height: 28px; padding: 0 8px; border-radius: 7px; font-size: 12px; font-weight: 500; color: var(--st-text-2); }
+.mvs-app .mvs-menu-btn:hover, .mvs-app .mvs-menu-btn.is-open { color: var(--mvs-ink); }
+.mvs-app .mvs-top .mvs-icon-btn { width: 32px; height: 32px; border-radius: 8px; color: var(--st-text-2); }
+.mvs-app .mvs-top .mvs-icon-btn svg { width: 18px; height: 18px; }
+.mvs-app .mvs-top .mvs-icon-btn:disabled { color: var(--st-disabled); }
+.mvs-app .mvs-top-center { gap: 6px; }
+.mvs-app .mvs-title input { height: 28px; padding: 0 6px; border-radius: 7px; font-size: 12px; font-weight: 500; }
+.mvs-app .mvs-title-chip { height: 20px; padding: 0 6px; border-radius: 5px; font-size: 11px; line-height: 20px; font-variant-numeric: tabular-nums; }
+.mvs-app .mvs-soft-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--mvs-edge);
+  font-size: 12px;
+  color: var(--mvs-ink);
+  font-weight: 500;
+}
+.mvs-app .mvs-soft-btn:hover { background: var(--mvs-field); box-shadow: inset 0 0 0 1px var(--mvs-edge-hover); }
+.mvs-app .mvs-top .mvs-pill { height: 28px; padding: 0 12px; border-radius: 7px; font-size: 12px; }
+
+.mvs-app .mvs-soft-btn { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+.mvs-app .mvs-soft-btn svg { width: 15px; height: 15px; }
+/* Share sits beside the purple Copy button: same height, corners and weight,
+   in the library's grey button style. */
+.mvs-app .mvs-top .mvs-soft-btn {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 8px;
+  background: var(--st-field-hover);
+  box-shadow: none;
+  font-weight: 500;
+}
+.mvs-app .mvs-top .mvs-soft-btn:hover { background: var(--st-field-press); box-shadow: none; }
+.mvs-app .mvs-top .mvs-soft-btn:active { background: var(--st-edge); }
+.mvs-app .mvs-top .mvs-soft-btn svg { width: 14px; height: 14px; color: var(--st-text-2); }
+
+/* Copy split button: the library's purple "Copy SVG [C] ⌄", at top-bar size. */
+.mvs-split { position: relative; display: inline-flex; }
+.mvs-split-main,
+.mvs-split-caret {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  border: 1px solid var(--st-btn-edge);
+  background: linear-gradient(180deg, var(--st-btn-top) 0%, var(--st-btn) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  color: #fff !important;
+  transition: filter var(--mvs-ease);
+}
+.mvs-app .mvs-split-main { gap: 8px; padding: 0 12px; border-right: 0; border-radius: 8px 0 0 8px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.mvs-split-caret { justify-content: center; width: 28px; border-left: 1px solid rgba(255, 255, 255, 0.28); border-radius: 0 8px 8px 0; }
+.mvs-split-main:hover, .mvs-split-caret:hover, .mvs-split-caret[aria-expanded='true'] { filter: brightness(1.08); }
+.mvs-split-main:active { filter: brightness(0.96); }
+
+.mvs-split-pop { left: auto; right: 0; min-width: 200px; z-index: 40; }
+.mvs-split-pop .mvs-menu-item { white-space: nowrap; }
+
+.mvs-save { font-size: 12px; font-weight: 500; color: var(--mvs-muted); white-space: nowrap; }
+.mvs-save--saving { color: var(--mvs-muted); }
+.mvs-save--error { color: #d23c3c; }
+
+/* ----------------------------------------------------------------- narrow */
+@media (max-width: 1200px) {
+  .mvs-shell { --mvs-left-w: 220px; }
+  .mvs-top-center { display: none; }
+  .mvs-top { grid-template-columns: 1fr auto; }
+}
+/* Like Framer: in a narrow window both panels keep their size side by side and only the canvas
+   squeezes. The tool bar stays whole and may float over the panels rather than wrap or hide tools. */
+@media (max-width: 900px) {
+  .mvs-shell { --mvs-left-w: 200px; }
+  /* The canvas clips its content, so the tool bar floats on the window instead, over the panels when it must. */
+  .mvs-toolbar, .mvs-oov { position: fixed; z-index: 30; white-space: nowrap; }
+  .mvs-menubar { display: none; }
+}
+
+/* ------------------------------------------------ app menu (Framer-style pill) */
+.mvs-appmenu { position: relative; margin-right: 6px; }
+.mvs-app .mvs-appmenu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--st-raised);
+  color: var(--mvs-ink);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 0 0 1px rgba(var(--st-ink-rgb), 0.07), 0 1px 2px rgba(var(--st-shadow-rgb), calc(0.04 * var(--st-shadow-k))), 0 2px 6px rgba(var(--st-shadow-rgb), calc(0.05 * var(--st-shadow-k)));
+  transition: background var(--mvs-ease);
+}
+.mvs-app .mvs-appmenu-btn:hover,
+.mvs-app .mvs-appmenu-btn.is-open { background: var(--st-tint); }
+.mvs-appmenu-btn img { display: block; width: 15px; height: 15px; }
+.mvs-appmenu-btn svg { width: 14px; height: 14px; }
+.mvs-appmenu-btn svg { color: var(--mvs-muted); }
+.mvs-app .mvs-appmenu-pop { min-width: 200px; overflow: visible; }
+.mvs-appmenu-row { position: relative; }
+.mvs-appmenu-row .mvs-menu-item { width: 100%; }
+.mvs-app .mvs-appmenu-row .mvs-menu-item.is-open { background: var(--st-menu-hover); }
+.mvs-appmenu-more { margin-left: auto; color: var(--mvs-muted); }
+/* Side menus fit their items (no fixed width), like Framer. */
+.mvs-app .mvs-appmenu-sub { top: -6px; left: calc(100% + 8px); min-width: 190px; width: max-content; }
+.mvs-app .mvs-appmenu-sub .mvs-menu-kbd { margin-left: auto; padding-left: 28px; }
+
+/* Rename in place (frame name on the canvas, icon row in Layers), like Figma: the text stays exactly where it
+   was (same font, size and spot), a 2px accent box appears around it, and the name starts highlighted. */
+.mvs-app .mvs-rename {
+  box-sizing: content-box;
+  field-sizing: content;
+  min-width: 2ch;
+  max-width: 260px;
+  height: 18px;
+  margin: -3px 0 -3px -4px;
+  padding: 1px 2px;
+  border: 2px solid var(--mvs-accent);
+  border-radius: 3px;
+  outline: none;
+  background: var(--st-surface);
+  color: var(--mvs-ink);
+  font: inherit;
+  line-height: 18px;
+  vertical-align: top;
+}
+.mvs-app .mvs-rename::selection { background: rgba(var(--st-accent-2-rgb), 0.25); }
+.mvs-frame-label .mvs-rename { pointer-events: auto; }
+/* Canvas labels (frame name, size chip) never get the browser's blue text highlight on double-click. */
+.mvs-viewport { -webkit-user-select: none; user-select: none; }
+.mvs-viewport .mvs-rename { -webkit-user-select: text; user-select: text; }
+
+/* The file's other icons, beside the one being edited, like Figma frames. Click one to edit it. */
+.mvs-frame-other { position: absolute; background: var(--st-surface); }
+.mvs-frame-other img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.mvs-frame-other .mvs-frame-label { left: 0; top: -22px; }
+.mvs-frame-other:hover { box-shadow: 0 0 0 1px var(--mvs-accent); }
+.mvs-frame-other:hover .mvs-frame-label { color: var(--mvs-accent); }
+.mvs-viewport.has-grid .mvs-frame-other::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--g-minor, 0);
+  background-image:
+    linear-gradient(to right, rgba(var(--st-ink-rgb), 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(var(--st-ink-rgb), 0.06) 1px, transparent 1px);
+  background-size: var(--g-unit) var(--g-unit);
+}
+/* "+" New icon, at the right of the Layers header. */
+.mvs-app .mvs-side-tabs .mvs-side-add,
+.mvs-app .mvs-pages-head .mvs-side-add {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: 2px 0 0 auto;
+  padding: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--mvs-muted);
+}
+.mvs-app .mvs-side-tabs .mvs-side-add:hover,
+.mvs-app .mvs-pages-head .mvs-side-add:hover { background: var(--mvs-field); color: var(--mvs-ink); }
+/* Top-bar title: click for a card with the file's Name and Folder, like Framer. */
+.mvs-title-wrap { position: relative; }
+.mvs-app .mvs-title-btn {
+  max-width: 260px;
+  height: 28px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: 0;
+  outline: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--mvs-ink);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mvs-app .mvs-title-btn:hover, .mvs-app .mvs-title-btn.is-open { background: var(--mvs-field); }
+.mvs-title-card {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  z-index: 40;
+  display: grid;
+  gap: 8px;
+  width: 300px;
+  padding: 12px;
+  transform: translateX(-50%);
+  background: var(--st-raised);
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px rgba(var(--st-ink-rgb), 0.07), 0 1px 2px rgba(var(--st-shadow-rgb), calc(0.03 * var(--st-shadow-k))), 0 3px 10px rgba(var(--st-shadow-rgb), calc(0.05 * var(--st-shadow-k)));
+  animation: mvs-pop var(--mvs-ease);
+}
+.mvs-title-row { display: grid; grid-template-columns: 72px 1fr; align-items: center; font-size: 12px; color: var(--mvs-muted); }
+.mvs-app .mvs-title-row input,
+.mvs-app .mvs-title-select {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--mvs-field);
+  color: var(--mvs-ink);
+  font-size: 12px;
+  font-weight: 500;
+  outline: 0;
+}
+.mvs-app .mvs-title-row input:focus { border-color: var(--mvs-accent); background: var(--st-surface); }
+.mvs-title-folder { position: relative; min-width: 0; }
+.mvs-app .mvs-title-select { display: flex; align-items: center; gap: 8px; text-align: left; }
+.mvs-app .mvs-title-select:hover { background: var(--st-field-press); }
+.mvs-title-select svg:first-child { flex: none; color: var(--mvs-accent); }
+.mvs-title-select svg:last-child { flex: none; margin-left: auto; color: var(--mvs-muted); }
+.mvs-title-select-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app .mvs-title-folders { top: calc(100% + 6px); right: 0; left: auto; min-width: 100%; }
+.mvs-app .mvs-title-btn:focus-visible { outline: 2px solid var(--mvs-accent); outline-offset: 0; }
+.mvs-app .mvs-title-newfolder { display: grid; gap: 6px; padding: 8px; }
+.mvs-app .mvs-title-newfolder input {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--mvs-accent);
+  border-radius: 8px;
+  background: var(--st-surface);
+  color: var(--mvs-ink);
+  font-size: 12px;
+  font-weight: 500;
+  outline: 0;
+}
+.mvs-title-newfolder-hint { padding: 0 2px; font-size: 11px; color: var(--mvs-muted); }
+/* Red alignment lines between icon frames while one is dragged, like Figma's smart guides (with × ends). */
+.mvs-frame-guide { position: absolute; z-index: 4; pointer-events: none; background: #f24822; }
+.mvs-frame-guide.is-v { width: 1px; margin-left: -0.5px; }
+.mvs-frame-guide.is-h { height: 1px; margin-top: -0.5px; }
+.mvs-frame-guide::before,
+.mvs-frame-guide::after {
+  content: '×';
+  position: absolute;
+  color: #f24822;
+  font: 500 10px/10px system-ui, sans-serif;
+}
+.mvs-frame-guide.is-v::before { top: -5px; left: -3px; }
+.mvs-frame-guide.is-v::after { bottom: -5px; left: -3px; }
+.mvs-frame-guide.is-h::before { left: -3px; top: -5px; }
+.mvs-frame-guide.is-h::after { right: -3px; top: -5px; }
+/* App menu, Framer-style: search box on top, quick links with icons, then the groups. */
+.mvs-app .mvs-appmenu-pop { min-width: 248px; }
+.mvs-appmenu-search { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px; color: var(--mvs-muted); }
+.mvs-appmenu-search svg { flex: none; }
+.mvs-app .mvs-appmenu-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--mvs-ink);
+  font: inherit;
+  font-size: 13px;
+}
+.mvs-appmenu-search input::placeholder { color: var(--mvs-muted); }
+.mvs-appmenu-empty { margin: 0; padding: 8px 10px 10px; font-size: 12px; color: var(--mvs-muted); }
+.mvs-menu-icon { display: grid; place-items: center; flex: none; width: 16px; height: 16px; margin-right: 8px; color: var(--mvs-muted); }
+.mvs-menu-icon svg { width: 16px; height: 16px; }
+.mvs-app .mvs-appmenu-row .mvs-menu-item:disabled { color: var(--st-placeholder); }
+.mvs-app .mvs-appmenu-row .mvs-menu-item:disabled .mvs-appmenu-more { color: var(--st-placeholder); }
+/* App menu text matches the rest of the Studio (panels, title): 12px medium. */
+.mvs-app .mvs-appmenu-pop .mvs-menu-item,
+.mvs-app .mvs-appmenu-search input { font-size: 12px; font-weight: 500; }
+/* Layers like Figma: a chevron per icon, and the selected icon tinted as one block with its layers inside. */
+.mvs-app .mvs-layer--root { padding-left: 4px; gap: 6px; }
+.mvs-app .mvs-layer-caret {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mvs-muted);
+}
+.mvs-app .mvs-layer-caret svg { width: 12px; height: 12px; transition: transform var(--mvs-ease); }
+.mvs-app .mvs-layer-caret.is-open svg { transform: rotate(90deg); }
+.mvs-app .mvs-layer-caret:hover { color: var(--mvs-ink); }
+.mvs-layer-frame { margin-bottom: 1px; border-radius: 8px; }
+.mvs-layer-frame.is-selected { background: rgba(var(--st-accent-rgb), 0.06); }
+.mvs-app .mvs-layer--root.is-selected { background: rgba(var(--st-accent-rgb), 0.13); color: var(--mvs-ink); }
+.mvs-app .mvs-layer--root.is-selected svg { color: var(--mvs-ink); }
+.mvs-app .mvs-layer--root.is-selected .mvs-layer-caret { color: var(--mvs-ink); }
+.mvs-layer-frame.is-selected .mvs-layer:not(.mvs-layer--root):hover { background: rgba(var(--st-accent-rgb), 0.08); }
+/* Right panel mode switch (Edit / Code), like Figma's mode buttons: icons on a grey track, white chip on the one in use. */
+.mvs-mode { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--mvs-field); }
+.mvs-app .mvs-mode button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--mvs-muted);
+}
+.mvs-app .mvs-mode button svg { width: 18px; height: 18px; }
+.mvs-app .mvs-mode button:hover { color: var(--mvs-ink); }
+.mvs-app .mvs-mode button.is-on {
+  background: var(--st-chip);
+  color: var(--mvs-accent);
+  box-shadow: 0 0 0 1px rgba(var(--st-ink-rgb), 0.06), 0 1px 2px rgba(var(--st-shadow-rgb), calc(0.08 * var(--st-shadow-k)));
+}
+/* Assets panel: the file name / pixel size under the format controls. */
+.mvs-assets-note { margin: 4px 0 10px; font-size: 12px; line-height: 1.5; color: var(--mvs-muted); overflow-wrap: anywhere; }
+/* Zoom lives in the top bar (left of Share), like Figma; its menu drops down from there. */
+.mvs-zoom-slot { display: contents; }
+.mvs-top-right .mvs-zoom { margin-right: 4px; }
+.mvs-app .mvs-top-right .mvs-zoom-btn { width: 72px; height: 30px; padding: 0 4px 0 10px; border-radius: 8px; background: transparent; color: var(--mvs-ink); }
+.mvs-app .mvs-top-right .mvs-zoom-btn:hover,
+.mvs-app .mvs-top-right .mvs-zoom-btn[aria-expanded='true'] { background: var(--mvs-field); }
+.mvs-top-right .mvs-zoom-pop { top: calc(100% + 8px); bottom: auto; z-index: 40; }
+.mvs-app .mvs-zoom-pop button { font-size: 12px; font-weight: 500; }
+.mvs-app .mvs-toolbar .mvs-mode button { width: 36px; height: 30px; }
+
+/* ------------------------------------------------------------------ phone */
+/* Like Framer on a phone: no editing, a card with the icon and what you can still do. */
+.mvs-phone { display: none; }
+@media (max-width: 640px) {
+  .mvs-phone {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: var(--mvs-stage);
+  }
+  .mvs-phone-card { width: 100%; max-width: 340px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+  .mvs-phone-preview {
+    display: grid;
+    place-items: center;
+    width: 120px;
+    height: 120px;
+    margin-bottom: 20px;
+    background: var(--st-raised);
+    border-radius: 24px;
+    box-shadow: 0 0 0 1px rgba(var(--st-ink-rgb), 0.07), 0 3px 10px rgba(var(--st-shadow-rgb), calc(0.05 * var(--st-shadow-k)));
+  }
+  .mvs-phone-preview img { width: 56px; height: 56px; }
+  .mvs-phone-card strong { font-size: 16px; font-weight: 600; color: var(--mvs-ink); }
+  .mvs-phone-card p { margin: 8px 0 24px; font-size: 13px; line-height: 1.5; color: var(--mvs-muted); }
+  .mvs-phone-actions { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+  .mvs-app .mvs-phone-btn { height: 44px; border: 0; border-radius: 12px; background: var(--st-surface); font-size: 14px; font-weight: 500; color: var(--mvs-ink); box-shadow: 0 0 0 1px rgba(var(--st-ink-rgb), 0.07); }
+  .mvs-app .mvs-phone-btn.is-primary { background: var(--mvs-accent); color: #fff; box-shadow: none; }
+  .mvs-app .mvs-phone-btn.is-ghost { background: transparent; box-shadow: none; color: var(--mvs-muted); }
+}
+
+/* Several icons picked at once (drag-box or Shift-click), like selected Figma frames: an accent ring. */
+.mvs-frame-other.is-picked { box-shadow: 0 0 0 1.5px var(--mvs-accent); }
+.mvs-frame-other.is-picked .mvs-frame-label { color: var(--mvs-accent); }
+.mvs-frame-pickbox { position: absolute; z-index: 3; pointer-events: none; box-shadow: 0 0 0 1.5px var(--mvs-accent); }
+
+/* Like Figma: an icon's name never runs wider than the icon; zoomed out it ends in "…" (just "…" when tiny).
+   While renaming, the box gets its full width. */
+.mvs-frame-label { overflow: hidden; text-overflow: ellipsis; }
+.mvs-frame-label > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+/* (Not :has(input): with the site-wide html:has() rule in theme.css, every input the panel adds then restyled the whole page.
+   The rename box is focused while it shows.) */
+.mvs-frame-label:focus-within { max-width: none !important; overflow: visible; }
+
+/* Figma-like hover: a thin accent outline round the shape under the pointer. */
+.mvs-hover { stroke: var(--mvs-accent); }
+.mvs-path-line { stroke: var(--mvs-accent); stroke-linecap: round; stroke-linejoin: round; }
+.mvs-hover-box { fill: none; stroke: var(--mvs-accent); stroke-width: 1px; }
+/* Rectangle, ellipse and line tools draw with a crosshair, like Figma. */
+body .mvs-app .mvs-viewport .mvs-canvas.is-draw,
+body .mvs-app .mvs-viewport .mvs-canvas.is-draw * {
+  cursor: crosshair;
+}
+/* Layers: the padlock sits beside the eye; a locked layer keeps its padlock on show, like Figma. */
+.mvs-layer.is-locked .mvs-layer-lock { opacity: 1; }
+.mvs-layer-lock + .mvs-layer-eye { margin-left: -4px; }
+/* Drag to restack: a line where the row will land, or a ring round the group it goes into. */
+.mvs-layers.is-dragging, .mvs-layers.is-dragging * { cursor: grabbing; }
+.mvs-layer.is-drop-above { box-shadow: inset 0 2px 0 var(--mvs-accent); }
+.mvs-layer.is-drop-below { box-shadow: inset 0 -2px 0 var(--mvs-accent); }
+.mvs-layer.is-drop-inside { box-shadow: inset 0 0 0 1.5px var(--mvs-accent); }
+/* Selection box, like Figma's: a thin accent frame, white square handles, round-corner dots, rotate zones. */
+.mvs-tbox-line { fill: none; stroke: var(--mvs-accent); stroke-width: 1; }
+.mvs-tbox-handle { fill: #fff; stroke: var(--mvs-accent); stroke-width: 1; }
+.mvs-tbox-radius { fill: #fff; stroke: var(--mvs-accent); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.mvs-tbox-rotate { fill: transparent; stroke: none; }
+body .mvs-app .mvs-viewport .mvs-canvas .mvs-tbox-handle[data-cur='nwse'] { cursor: nwse-resize; }
+body .mvs-app .mvs-viewport .mvs-canvas .mvs-tbox-handle[data-cur='nesw'] { cursor: nesw-resize; }
+body .mvs-app .mvs-viewport .mvs-canvas .mvs-tbox-handle[data-cur='ns'] { cursor: ns-resize; }
+body .mvs-app .mvs-viewport .mvs-canvas .mvs-tbox-handle[data-cur='ew'] { cursor: ew-resize; }
+body .mvs-app .mvs-viewport .mvs-canvas .mvs-tbox-radius { cursor: default; }
+body .mvs-app .mvs-viewport .mvs-canvas .mvs-tbox-rotate {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 15.5A7 7 0 0 1 15.5 6' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M13 3.5l2.7 2.5-2.5 2.7M3.5 13l2.5 2.7 2.7-2.5' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M6 15.5A7 7 0 0 1 15.5 6' stroke='%230b0c0e' stroke-width='1.6'/%3E%3Cpath d='M13 3.5l2.7 2.5-2.5 2.7M3.5 13l2.5 2.7 2.7-2.5' stroke='%230b0c0e' stroke-width='1.6'/%3E%3C/g%3E%3C/svg%3E") 10 10, alias;
+}
+/* Option-hover measuring, Figma's red. */
+.mvs-measure-line { stroke: #f24822; stroke-width: 1; }
+.mvs-measure-box { fill: none; stroke: #f24822; stroke-width: 1; }
+.mvs-measure-pill { fill: #f24822; }
+.mvs-measure-text { fill: #fff; font-family: inherit; font-weight: 500; }
+/* Vector edit mode's bar, over the toolbar like Figma's (in our light look). */
+.mvs-vectorbar {
+  position: absolute;
+  left: 50%;
+  bottom: 70px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  padding: 5px;
+  background: var(--st-surface);
+  border: 1px solid var(--mvs-edge);
+  border-radius: 14px;
+  box-shadow: 0 8px 24px rgba(var(--st-shadow-rgb), calc(0.08 * var(--st-shadow-k)));
+  transform: translateX(-50%);
+  animation: mvs-pop var(--mvs-ease);
+}
+.mvs-vb-group { position: relative; display: flex; align-items: center; gap: 2px; padding: 0 4px; }
+.mvs-vb-group + .mvs-vb-group { border-left: 1px solid var(--mvs-edge); }
+/* Same 5px gap at the bar's ends as above and below its buttons. */
+.mvs-vb-group:first-child { padding-left: 0; }
+.mvs-vb-group:last-child { padding-right: 0; }
+.mvs-vb-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--st-ink);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background var(--mvs-ease), color var(--mvs-ease), transform 80ms;
+}
+.mvs-vb-btn.is-icon { width: 34px; padding: 0; justify-content: center; }
+.mvs-vb-btn:hover { background: var(--mvs-field); }
+.mvs-vb-btn:active { transform: scale(0.96); }
+.mvs-vb-btn.is-on { background: var(--mvs-accent); color: #fff; }
+.mvs-vb-more {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--st-muted);
+}
+.mvs-vb-more:hover, .mvs-vb-more.is-open { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-app .mvs-vb-pop { top: auto; bottom: calc(100% + 12px); left: 0; min-width: 230px; }
+.mvs-vb-pop .mvs-menu-item { gap: 8px; }
+.mvs-vb-check { width: 12px; color: var(--mvs-accent); font-size: 12px; }
+.mvs-vb-btn.is-icon[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--st-solid);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition: opacity var(--mvs-ease);
+}
+.mvs-vb-btn.is-icon[data-tip]:hover::after { opacity: 1; }
+@media (max-width: 900px) {
+  .mvs-vectorbar { position: fixed; bottom: 74px; z-index: 30; }
+  .mvs-vb-btn:not(.is-icon) span { display: none; }
+  .mvs-vb-btn:not(.is-icon) { width: 34px; padding: 0; justify-content: center; }
+}
+
+/* On the canvas. */
+.mvs-lasso { fill: rgba(var(--st-accent-rgb), 0.06); stroke: var(--mvs-accent); stroke-width: 1; stroke-dasharray: 4 3; }
+.mvs-seg-on { fill: none; stroke: var(--mvs-accent); stroke-width: 2.5; }
+.mvs-seg-on.is-erase { stroke: #f24822; stroke-dasharray: 4 3; }
+.mvs-cut-dot { fill: #fff; stroke: #f24822; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.mvs-cut-pt { fill: rgba(242, 72, 34, 0.18); stroke: #f24822; stroke-width: 1.5px; }
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-cut .mvs-cut-pt-hit,
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-bend .mvs-cut-pt-hit,
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-erase .mvs-cut-pt-hit { cursor: pointer; }
+.mvs-tool-pt circle { fill: rgba(var(--st-accent-rgb), 0.18); stroke: var(--st-accent); stroke-width: 1.5px; }
+.mvs-tool-pt.is-erase circle { fill: rgba(242, 72, 34, 0.18); stroke: #f24822; }
+.mvs-cut-bar { stroke: #f24822; stroke-width: 2.5px; stroke-linecap: round; }
+.mvs-vlayer.is-cut .mvs-seg-on { stroke: #f24822; }
+.mvs-face { fill: transparent; stroke: none; transition: fill 80ms; }
+.mvs-vlayer.is-paint .mvs-face.is-hover { fill: rgba(var(--st-accent-rgb), 0.22); }
+.mvs-vlayer.is-builder .mvs-face.is-hover { fill: rgba(var(--st-accent-rgb), 0.16); stroke: var(--mvs-accent); stroke-width: 1; stroke-dasharray: 3 3; }
+.mvs-face.is-chosen { fill: rgba(var(--st-accent-rgb), 0.3); }
+.mvs-face.is-remove { fill: rgba(242, 72, 34, 0.3); }
+.mvs-trail polyline { fill: none; stroke: var(--st-accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.mvs-trail circle { fill: var(--st-accent); stroke: #fff; stroke-width: 1.5; }
+.mvs-trail.is-remove polyline { stroke: #f24822; }
+.mvs-trail.is-remove circle { fill: #f24822; }
+.mvs-slice line { stroke: #f24822; stroke-width: 1.5; stroke-dasharray: 5 4; }
+.mvs-slice circle { fill: #fff; stroke: #f24822; stroke-width: 2; }
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-cut .mvs-cut-catch { cursor: crosshair; }
+.mvs-width-center { fill: none; stroke: var(--mvs-accent); stroke-width: 1; stroke-dasharray: 4 3; }
+.mvs-width-bar line { stroke: var(--mvs-accent); stroke-width: 1.5; }
+.mvs-width-bar circle { fill: #fff; stroke: var(--mvs-accent); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.mvs-width-bar circle.is-mid { fill: var(--mvs-accent); }
+.mvs-width-bar.is-ghost { opacity: 0.55; }
+.mvs-keylines rect, .mvs-keylines circle, .mvs-keylines path { stroke: rgba(242, 72, 34, 0.45); stroke-width: 1; }
+.mvs-keylines .is-safe { stroke: rgba(var(--st-accent-rgb), 0.35); stroke-dasharray: 3 3; }
+.mvs-logo-grid path:not(.is-golden) { stroke: rgba(242, 72, 34, 0.3); }
+.mvs-logo-grid .is-golden { stroke: rgba(var(--st-accent-rgb), 0.5); }
+/* Cursors for the vector tools. */
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-lasso .mvs-lasso-catch { cursor: crosshair; }
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-cut .mvs-seg-hit { cursor: crosshair; }
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-bend .mvs-seg-hit { cursor: grab; }
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-erase .mvs-seg-hit { cursor: not-allowed; }
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-paint .mvs-face,
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-builder .mvs-face { cursor: pointer; }
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-width .mvs-width-catch,
+body .mvs-app .mvs-viewport .mvs-canvas.is-v-width .mvs-width-bar circle { cursor: ew-resize; }
+/* Edit / Code switch in the toolbar: same dark tooltip as the tools. */
+.mvs-app .mvs-toolbar .mvs-mode button[data-tip] { position: relative; }
+.mvs-app .mvs-toolbar .mvs-mode button[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 13px);
+  left: 50%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--st-solid);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%);
+  transition: opacity var(--mvs-ease);
+}
+.mvs-app .mvs-toolbar .mvs-mode button[data-tip]:hover::after { opacity: 1; }
+.mvs-frame-size { z-index: 4; box-shadow: 0 1px 3px rgba(var(--st-shadow-rgb), calc(0.12 * var(--st-shadow-k))); }
+.mvs-frame-size.is-live { font-variant-numeric: tabular-nums; }
+/* W × H under a selection, like the frame's. */
+.mvs-tbox-size rect { fill: var(--mvs-accent); }
+.mvs-tbox-size text { fill: #fff; font-weight: 500; font-variant-numeric: tabular-nums; }
+/* Align row like Figma's: two grouped pills of three, then the spacing menu button. */
+.mvs-align2 { display: flex; align-items: center; gap: 8px; padding: 8px 0 14px; border-bottom: 1px solid var(--mvs-edge); }
+.mvs-align2-seg { display: flex; flex: 1; padding: 2px; border-radius: 9px; background: var(--mvs-field); }
+.mvs-align2-seg button, .mvs-align2-more > button {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--mvs-ink);
+  transition: background var(--mvs-ease), color var(--mvs-ease);
+}
+.mvs-align2-seg button + button { position: relative; }
+.mvs-align2-seg button + button::before { content: ''; position: absolute; left: 0; top: 7px; bottom: 7px; width: 1px; background: var(--st-edge); }
+.mvs-align2-seg button:hover:not(:disabled), .mvs-align2-more > button:hover, .mvs-align2-more > button.is-open { background: var(--st-field-press); }
+.mvs-align2-seg button:hover::before, .mvs-align2-seg button:hover + button::before { opacity: 0; }
+.mvs-align2-seg button:disabled { color: var(--st-placeholder); }
+.mvs-align2 svg { width: 18px; height: 18px; }
+.mvs-align2-more { position: relative; flex: none; }
+.mvs-align2-more > button { width: 32px; height: 32px; background: var(--mvs-field); border-radius: 9px; }
+.mvs-app .mvs-align2-pop { position: fixed; left: auto; z-index: 60; min-width: 0; width: max-content; }
+.mvs-align2-pop .mvs-menu-item:disabled { color: var(--st-placeholder); }
+.mvs-align2-pop .mvs-menu-item:disabled .mvs-menu-icon { opacity: 0.5; }
+.mvs-align2-pop .mvs-menu-kbd { margin-left: 28px; }
+
+/* ⌥ measuring between icons, like Figma: red lines with the gap in a red pill. */
+.mvs-frame-measure { position: absolute; z-index: 5; pointer-events: none; background: #f24822; }
+.mvs-frame-measure.is-h { height: 1px; margin-top: -0.5px; }
+.mvs-frame-measure.is-v { width: 1px; margin-left: -0.5px; }
+.mvs-frame-measure span {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #f24822;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.mvs-frame-measure.is-h span { top: auto; bottom: 6px; transform: translateX(-50%); }
+.mvs-frame-measure.is-v span { left: 8px; transform: translateY(-50%); }
+
+/* Smart spacing while dragging icons, like Figma: pink bars across each equal gap, with its size. */
+.mvs-frame-gap { position: absolute; z-index: 5; pointer-events: none; }
+.mvs-frame-gap.is-h { height: 1px; margin-top: -0.5px; background: #ff3d9a; }
+.mvs-frame-gap.is-v { width: 1px; margin-left: -0.5px; background: #ff3d9a; }
+.mvs-frame-gap.is-h::before, .mvs-frame-gap.is-h::after { content: ''; position: absolute; top: -4px; width: 1px; height: 9px; background: #ff3d9a; }
+.mvs-frame-gap.is-h::before { left: 0; }
+.mvs-frame-gap.is-h::after { right: 0; }
+.mvs-frame-gap.is-v::before, .mvs-frame-gap.is-v::after { content: ''; position: absolute; left: -4px; height: 1px; width: 9px; background: #ff3d9a; }
+.mvs-frame-gap.is-v::before { top: 0; }
+.mvs-frame-gap.is-v::after { bottom: 0; }
+.mvs-frame-gap span {
+  position: absolute;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #ff3d9a;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.mvs-frame-gap.is-h span { left: 50%; bottom: 6px; transform: translateX(-50%); }
+.mvs-frame-gap.is-v span { top: 50%; left: 8px; transform: translateY(-50%); }
+
+/* Rulers (⇧R), like Figma's: thin white strips with grey ticks; the selection's span shaded in accent. */
+.mvs-rulers { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+.mvs-ruler { position: absolute; top: 0; left: 0; background: var(--st-surface); pointer-events: auto; }
+.mvs-ruler.is-top { cursor: row-resize; }
+.mvs-ruler.is-left { cursor: col-resize; }
+.mvs-ruler.is-top { border-bottom: 1px solid var(--mvs-edge); }
+.mvs-ruler.is-left { border-right: 1px solid var(--mvs-edge); }
+.mvs-ruler line { stroke: var(--st-line); stroke-width: 1; }
+.mvs-ruler text { fill: var(--st-muted); font-size: 9px; font-family: inherit; dominant-baseline: middle; }
+.mvs-ruler text.is-mark { fill: var(--mvs-accent); font-weight: 600; }
+.mvs-ruler-mark { fill: color-mix(in srgb, var(--mvs-accent) 14%, transparent); }
+.mvs-ruler-corner { position: absolute; top: 0; left: 0; width: 20px; height: 20px; background: var(--st-surface); border-right: 1px solid var(--mvs-edge); border-bottom: 1px solid var(--mvs-edge); }
+
+/* Code formats: two rows of four (SVG React Vue HTML / CSS Svelte Native Android). */
+.mvs-seg.mvs-formats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; }
+
+
+/* Assets: Figma-like export rows (size, format, remove) and the file names they make. */
+.mvs-export-rows { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.mvs-export-row { display: grid; grid-template-columns: 1fr 1.3fr 24px; align-items: center; gap: 6px; }
+/* + and − : a compact square whose hover box ends exactly on the right edge of the preview and rows. */
+.mvs-icon-btn.mvs-edge-btn { justify-self: end; width: 24px; height: 24px; padding: 0; border-radius: 6px; }
+.mvs-export-pick {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  height: 30px; padding: 0 8px 0 10px; border: 0; border-radius: 8px;
+  background: var(--mvs-field); color: var(--mvs-ink); font-size: 12px; font-weight: 500;
+  transition: background var(--mvs-ease);
+}
+.mvs-export-pick:hover:not(:disabled) { background: var(--st-field-press); }
+.mvs-export-pick:disabled { color: var(--mvs-muted); }
+.mvs-export-pick svg { color: var(--mvs-muted); flex: none; }
+/* The download preview: the icon as the files will look, on a see-through checker unless a background is set. */
+.mvs-export-preview {
+  position: relative; display: grid; place-items: center; height: 132px; margin-bottom: 10px; border-radius: 10px;
+  background: repeating-conic-gradient(var(--st-tint) 0 25%, var(--st-surface) 0 50%) 0 0 / 12px 12px;
+  box-shadow: inset 0 0 0 1px var(--mvs-edge);
+}
+.mvs-export-preview img { width: 72px; height: 72px; object-fit: contain; outline: 1px dashed rgba(var(--st-ink-rgb), 0.18); }
+.mvs-export-preview-size {
+  position: absolute; right: 8px; bottom: 6px; padding: 1px 6px; border-radius: 6px;
+  background: rgba(var(--st-surface-rgb), 0.85); font-size: 11px; color: var(--mvs-muted);
+}
+/* An empty colour box (Auto / None) shows a see-through checker. */
+.mvs-swatch.is-empty { background: repeating-conic-gradient(var(--st-edge) 0 25%, var(--st-surface) 0 50%) 0 0 / 8px 8px; }
+
+/* Logo swatches: round colour chips; a small × shows on hover to remove one. */
+.mvs-swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.mvs-swatch-chip { position: relative; }
+.mvs-app .mvs-swatch-dot { display: block; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.12); cursor: pointer; }
+.mvs-app .mvs-swatch-dot:disabled { cursor: default; }
+.mvs-app .mvs-swatch-x {
+  position: absolute; top: -5px; right: -5px; display: none; place-items: center; width: 14px; height: 14px; padding: 0; border: 0;
+  border-radius: 50%; background: var(--st-solid); color: #fff; font-size: 11px; line-height: 1; cursor: pointer;
+}
+.mvs-swatch-chip:hover .mvs-swatch-x { display: grid; }
+.mvs-swatch-add { position: relative; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--mvs-muted); cursor: pointer; }
+.mvs-swatch-add:hover { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-swatch-add input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+/* Logo Text tool: a text cursor over the canvas. */
+body .mvs-app .mvs-viewport .mvs-canvas.is-text { cursor: text; }
+
+/* Logo text: the font picker opens our menu; the canvas text box is see-through over the drawing. */
+.mvs-app .mvs-font-pick { display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; cursor: pointer; }
+.mvs-app .mvs-font-pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app textarea.mvs-text-draft { height: auto; min-height: 28px; padding-top: 5px; padding-bottom: 5px; resize: none; line-height: 18px; font-family: inherit; }
+.mvs-typing textarea {
+  display: block; width: 100%; margin: 0; padding: 0; border: 0; outline: none; resize: none; overflow: hidden; white-space: pre;
+  background: transparent; color: transparent; caret-color: var(--mvs-accent); transform-origin: 0 100%;
+}
+.mvs-typing textarea::selection { background: rgba(var(--st-accent-rgb), 0.35); color: transparent; }
+
+/* Outline view (⌘Y): every path as a thin line, no fills, like Illustrator's. */
+.mvs-canvas.is-outline .mvs-art,
+.mvs-canvas.is-outline .mvs-art * { fill: none !important; stroke: var(--mvs-ink) !important; stroke-width: 1px !important; vector-effect: non-scaling-stroke; opacity: 1 !important; visibility: visible; }
+
+.mvs-app .mvs-dropper { display: grid; place-items: center; width: 28px; padding: 0; }
+
+.mvs-app .mvs-side-actions--three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.mvs-app .mvs-side-actions--three .mvs-side-btn:first-child { grid-column: auto; }
+
+/* Quick inserts in the top bar, beside the app menu (like Framer's). */
+/* Logo tools as text tabs, like Spline's (same look as the Edit / Assets tabs). */
+.mvs-app .mvs-top-tabs { display: flex; align-items: center; gap: 2px; margin: 0 8px 0 12px; padding-right: 8px; border-right: 1px solid var(--mvs-edge); }
+.mvs-app .mvs-top-tabs button { height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; font: inherit; font-size: 12px; font-weight: 500; color: var(--mvs-muted); cursor: pointer; white-space: nowrap; }
+.mvs-app .mvs-top-tabs button:hover { color: var(--mvs-ink); }
+.mvs-app .mvs-top-tabs button.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
+
+.mvs-app .mvs-recolour { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+
+/* Ruler guides: thin accent lines over the canvas, each with a wider invisible strip to grab. */
+.mvs-app .mvs-guides { position: absolute; inset: 0; z-index: 5; pointer-events: none; overflow: visible; }
+.mvs-app .mvs-guide line { stroke: #22d3ee; stroke-width: 1; }
+.mvs-app .mvs-guide .mvs-guide-hit { stroke: transparent; stroke-width: 7; pointer-events: stroke; }
+.mvs-app .mvs-guide.is-x { cursor: col-resize; }
+.mvs-app .mvs-guide.is-y { cursor: row-resize; }
+.mvs-app .mvs-guide.is-dragging text { fill: #22d3ee; font-size: 10px; font-weight: 600; }
+
+/* An export row's own width (Custom…): a number to type, then px and the sizes menu. */
+.mvs-app .mvs-export-custom { display: flex; align-items: center; gap: 2px; }
+.mvs-app .mvs-export-custom input { width: 100%; min-width: 0; background: none; border: 0; color: inherit; font: inherit; outline: none; -moz-appearance: textfield; }
+.mvs-app .mvs-export-custom input::-webkit-inner-spin-button { display: none; }
+.mvs-app .mvs-export-custom span { color: var(--st-muted); }
+.mvs-app .mvs-export-custom button { display: grid; place-items: center; background: none; border: 0; color: inherit; padding: 0; cursor: pointer; }
+
+/* Checks (logos): the logo small and in one colour. */
+.mvs-app .mvs-checks { display: flex; align-items: flex-end; gap: 8px; margin-bottom: 8px; }
+.mvs-app .mvs-checks figure { margin: 0; display: grid; justify-items: center; gap: 4px; padding: 8px; border-radius: 8px; background: var(--st-sunken, rgba(127, 127, 127, 0.08)); flex: 1; }
+.mvs-app .mvs-checks figure.is-light { background: #ffffff; }
+.mvs-app .mvs-checks figure.is-dark { background: #0b0c0e; }
+.mvs-app .mvs-checks figure.is-light figcaption { color: #6b7280; }
+.mvs-app .mvs-checks figcaption { font-size: 10px; color: var(--st-muted); }
+
+/* A logo tool's panel under its top-bar button: the side panel's sections, in our menu look. */
+.mvs-app .mvs-logo-pop { position: fixed; z-index: 55; width: 340px; max-height: calc(100vh - 80px); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 4px 16px; box-sizing: border-box; }
+.mvs-app .mvs-appmenu-btn span { white-space: nowrap; }
+.mvs-app .mvs-logo-pop .mvs-side-section:last-child { border-bottom: 0; }
+.mvs-app .mvs-logo-pop-empty { margin: 10px 0; }
+
+/* Logo tool panels: tiles for effects and looks, chips for what's applied, tighter rows. */
+.mvs-app .mvs-logo-pop .mvs-side-section { padding: 10px 0; }
+.mvs-app .mvs-logo-pop .mvs-row { grid-template-columns: 64px minmax(0, 1fr); min-height: 36px; }
+.mvs-app .mvs-fx-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding-top: 4px; }
+.mvs-app .mvs-fx-tile { display: grid; justify-items: center; align-content: center; gap: 6px; height: 64px; padding: 0 4px; border: 0; border-radius: 10px; background: var(--mvs-field); color: var(--mvs-ink); font: inherit; font-size: 11px; font-weight: 500; cursor: pointer; transition: background 0.12s; }
+.mvs-app .mvs-fx-tile svg { width: 22px; height: 22px; color: var(--mvs-muted); transition: color 0.12s; }
+.mvs-app .mvs-fx-grid.is-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mvs-app .mvs-fx-grid.is-two .mvs-fx-tile { grid-auto-flow: column; justify-content: start; gap: 10px; height: 44px; padding: 0 12px; }
+.mvs-app .mvs-fx-tile:hover { background: var(--st-menu-hover, var(--mvs-field)); filter: brightness(1.15); }
+.mvs-app .mvs-fx-tile:hover svg { color: var(--mvs-accent); }
+.mvs-app .mvs-fx-tile span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.mvs-app .mvs-fx-applied { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.mvs-app .mvs-fx-chip { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 4px 0 10px; border-radius: 999px; background: color-mix(in srgb, var(--mvs-accent) 16%, transparent); color: var(--mvs-ink); font-size: 11px; font-weight: 500; }
+.mvs-app .mvs-fx-chip button { width: 18px; height: 18px; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--mvs-muted); cursor: pointer; font-size: 13px; line-height: 1; }
+.mvs-app .mvs-fx-chip button:hover { background: rgba(127, 127, 127, 0.2); color: var(--mvs-ink); }
+.mvs-app .mvs-look-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 4px 0 8px; }
+.mvs-app .mvs-look-tile { display: grid; justify-items: center; gap: 6px; padding: 12px 6px 10px; border: 0; border-radius: 12px; background: var(--mvs-field); color: var(--mvs-ink); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.mvs-app .mvs-look-tile:hover { filter: brightness(1.15); box-shadow: inset 0 0 0 1px var(--mvs-accent); }
+
+.mvs-app .mvs-logo-pop .mvs-pop-apply { width: 100%; height: 32px; margin-top: 6px; justify-content: center; }
+.mvs-app .mvs-pop-select { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--mvs-field); color: var(--mvs-ink); font: inherit; font-size: 12px; cursor: pointer; }
+.mvs-app .mvs-pop-select svg { color: var(--mvs-muted); }
+.mvs-app .mvs-logo-pop .mvs-segmented { width: 100%; }
+
+.mvs-app .mvs-pop-swatches { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0; }
+.mvs-app .mvs-pop-swatch { position: relative; width: 28px; height: 28px; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); cursor: pointer; transition: transform 0.12s; }
+.mvs-app .mvs-pop-swatch:hover { transform: scale(1.08); }
+.mvs-app .mvs-pop-swatch input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.mvs-app .mvs-pop-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; width: 100%; }
+.mvs-app .mvs-logo-pop .mvs-row-controls { align-items: center; }
+.mvs-app .mvs-pop-pair > .mvs-side-btn { grid-column: auto; }
+.mvs-app .mvs-fx-tile svg { width: 24px; height: 24px; color: var(--mvs-ink); stroke-width: 1.7; }
+.mvs-app .mvs-fx-tile { gap: 8px; height: 68px; }
+.mvs-app .mvs-fx-grid.is-two .mvs-fx-tile { height: 44px; gap: 10px; }
+/* Tiles must read against the menu, in both themes: a fill and thin edge mixed from the text colour. */
+.mvs-app .mvs-fx-tile,
+.mvs-app .mvs-look-tile { background: color-mix(in srgb, var(--mvs-ink) 3%, transparent); box-shadow: none; }
+.mvs-app .mvs-fx-tile:hover,
+.mvs-app .mvs-look-tile:hover { filter: none; background: color-mix(in srgb, var(--mvs-ink) 6%, transparent); box-shadow: none; }
+.mvs-app .mvs-fx-tile { transition: background 0.12s, box-shadow 0.12s, transform 0.08s; }
+.mvs-app .mvs-fx-tile:active { transform: scale(0.97); }
+.mvs-app .mvs-fx-grid.is-two .mvs-fx-tile { display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 0 14px; }
+.mvs-app .mvs-fx-grid.is-two .mvs-fx-tile span { line-height: 16px; }
+.mvs-app .mvs-fx-tile span { line-height: 16px; padding-bottom: 1px; }
+.mvs-app .mvs-top-tabs { margin-left: 4px; }
+.mvs-app .mvs-top-left > .mvs-appmenu { margin-right: 0; }
+/* The top bar's menus open over the panels: keep the bar (and so its menus) above the panel resize lines. */
+.mvs-app .mvs-top { z-index: 30; }
+.mvs-app .mvs-top-tabs button:focus:not(:focus-visible) { outline: none; box-shadow: none; }
+.mvs-app .mvs-top-tabs button:focus-visible { outline: 2px solid color-mix(in srgb, var(--mvs-accent) 60%, transparent); outline-offset: 1px; }
+.mvs-reference-sel { stroke: var(--mvs-accent); stroke-width: 1.5; }
+
+/* Like Figma: a picked group and the layers inside it are one block, the group row strong, its layers lighter. */
+.mvs-app .mvs-layer.is-selected.is-block-top { background: rgba(var(--st-accent-rgb), 0.18); border-bottom-left-radius: 0; border-bottom-right-radius: 0; margin-bottom: 0; }
+.mvs-app .mvs-layer.is-sel-child { background: rgba(var(--st-accent-rgb), 0.08); border-radius: 0; margin-bottom: 0; }
+.mvs-app .mvs-layer.is-sel-child.is-block-end { border-bottom-left-radius: 7px; border-bottom-right-radius: 7px; margin-bottom: 1px; }
+/* Effect chips: the name picks which applied effect the settings change. */
+.mvs-app .mvs-fx-chip { padding-left: 2px; background: color-mix(in srgb, var(--mvs-ink) 6%, transparent); }
+.mvs-app .mvs-fx-chip.is-on { background: color-mix(in srgb, var(--mvs-accent) 22%, transparent); box-shadow: inset 0 0 0 1px var(--mvs-accent); }
+.mvs-app .mvs-fx-chip button.mvs-fx-chip-name { width: auto; height: 22px; padding: 0 4px 0 8px; border-radius: 999px; color: var(--mvs-ink); font: inherit; font-size: 11px; font-weight: 500; }
+.mvs-app .mvs-fx-chip button.mvs-fx-chip-name:hover { background: transparent; }
+
+/* Drop shadow colour row, like Figma: hex fills the row, opacity % sits narrow on the right. */
+.mvs-shadow-colour { display: flex; gap: 6px; width: 100%; min-width: 0; }
+.mvs-shadow-colour > .mvs-colorfield { flex: 1 1 auto; min-width: 0; }
+.mvs-shadow-colour > .mvs-num { flex: 0 0 64px; }
+.mvs-shadow-colour .mvs-colorfield > .mvs-mini { display: none; }
+.mvs-shadow-colour .mvs-field--color { flex: 1 1 auto; min-width: 0; }
+/* An effect switched off (eye closed), like Figma: its name dims. */
+.mvs-app .mvs-fx-chip.is-off button.mvs-fx-chip-name { opacity: 0.45; }
+/* The picked effect's settings sit in the Effects section, between the list and Make plain shapes. */
+.mvs-app .mvs-fx-settings { margin: 8px 0 12px; }
+
+/* Effects, like Figma's: one row per effect (icon, type dropdown, eye, minus); the open row's settings under it. */
+.mvs-app .mvs-fx-list { display: flex; flex-direction: column; gap: 4px; }
+.mvs-app .mvs-fx-row { display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 2px 0 4px; border-radius: 10px; }
+.mvs-app .mvs-fx-row:hover, .mvs-app .mvs-fx-item.is-open .mvs-fx-row { background: color-mix(in srgb, var(--mvs-ink) 6%, transparent); }
+.mvs-app .mvs-fx-row .mvs-icon-btn { width: 28px; height: 28px; border-radius: 8px; color: var(--mvs-muted); }
+.mvs-app .mvs-fx-row-icon { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--mvs-ink); cursor: pointer; }
+.mvs-app .mvs-fx-row-icon:hover { background: rgba(127, 127, 127, 0.18); }
+.mvs-app .mvs-fx-row-icon svg { width: 16px; height: 16px; }
+.mvs-app .mvs-fx-type { flex: 1 1 auto; min-width: 0; }
+.mvs-app .mvs-fx-type-btn { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--mvs-ink); font: inherit; font-size: 13px; cursor: pointer; }
+.mvs-app .mvs-fx-type-btn:hover:not(:disabled), .mvs-app .mvs-fx-type-btn.is-open { background: rgba(127, 127, 127, 0.18); }
+.mvs-app .mvs-fx-type-btn:disabled { cursor: default; }
+.mvs-app .mvs-fx-type-btn svg { color: var(--mvs-muted); }
+.mvs-app .mvs-fx-type .mvs-menu-pop { position: fixed; z-index: 60; min-width: 180px; }
+.mvs-app .mvs-fx-type .mvs-menu-icon svg { width: 16px; height: 16px; }
+.mvs-app .mvs-fx-item.is-off .mvs-fx-row-icon, .mvs-app .mvs-fx-item.is-off .mvs-fx-type-btn { opacity: 0.45; }
+.mvs-app .mvs-fx-item .mvs-fx-settings { margin: 6px 0 8px; }
+.mvs-app .mvs-fx-list > .mvs-side-btn { align-self: flex-start; margin-top: 6px; }
+/* The open effect is one card: its row and its settings share one box. */
+.mvs-app .mvs-fx-item.is-open { padding: 0 4px 6px 0; border-radius: 12px; background: color-mix(in srgb, var(--mvs-ink) 6%, transparent); }
+.mvs-app .mvs-fx-item.is-open .mvs-fx-row { background: transparent; }
+.mvs-app .mvs-fx-item.is-open .mvs-fx-settings { margin: 2px 0 0; padding-left: 6px; }
+.mvs-app .mvs-fx-item .mvs-shadow-colour > .mvs-num { flex-basis: 56px; }
+/* Fields have the same fill as a filled card, so the open card is an outline instead. */
+.mvs-app .mvs-fx-item.is-open { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mvs-ink) 12%, transparent); }
+.mvs-app .mvs-fx-settings .mvs-colorfield > .mvs-mini { display: none; }
+.mvs-app .mvs-fx-settings .mvs-colorfield { flex: 1 1 auto; min-width: 0; }
+.mvs-app .mvs-fx-settings .mvs-field--color { flex: 1 1 auto; min-width: 0; }
+/* Space around the open card, and inside it so the fields don't touch its edge. */
+.mvs-app .mvs-fx-list { gap: 6px; }
+.mvs-app .mvs-fx-item.is-open { margin: 4px 0; padding: 0 10px 10px 0; }
+/* Even padding on both sides of the open card; the opacity field narrower so the hex fits. */
+.mvs-app .mvs-fx-item.is-open { padding: 0 8px 8px; }
+.mvs-app .mvs-fx-item.is-open .mvs-fx-row { margin: 0 -8px 0 -4px; }
+.mvs-app .mvs-fx-item.is-open .mvs-fx-settings { padding-left: 0; }
+.mvs-app .mvs-fx-item .mvs-shadow-colour > .mvs-num { flex-basis: 52px; }
+
+/* Effects v3, like Figma: each effect a field (icon + name) with eye and minus; its settings float beside the panel. */
+.mvs-app .mvs-fx-list { gap: 4px; }
+.mvs-app .mvs-fx-row { height: 36px; padding: 0; gap: 2px; background: transparent; }
+.mvs-app .mvs-fx-row:hover { background: transparent; }
+.mvs-app .mvs-fx-field { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: color-mix(in srgb, var(--mvs-ink) 6%, transparent); color: var(--mvs-ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.mvs-app .mvs-fx-field svg { width: 16px; height: 16px; flex: none; color: var(--mvs-muted); }
+.mvs-app .mvs-fx-field span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app .mvs-fx-field:hover { background: color-mix(in srgb, var(--mvs-ink) 10%, transparent); }
+.mvs-app .mvs-fx-field.is-open { background: color-mix(in srgb, var(--mvs-accent) 22%, transparent); box-shadow: inset 0 0 0 1px var(--mvs-accent); }
+.mvs-app .mvs-fx-row.is-off .mvs-fx-field { opacity: 0.45; }
+.mvs-app .mvs-fx-pop { position: fixed; z-index: 55; width: 280px; padding: 0 0 10px; border-radius: 16px; background: var(--st-raised); box-shadow: 0 0 0 1px rgba(var(--st-ink-rgb), 0.08), 0 8px 28px rgba(0, 0, 0, 0.28); animation: mvs-pop var(--mvs-ease); }
+.mvs-app .mvs-fx-pop-head { display: flex; align-items: center; gap: 4px; height: 48px; padding: 0 8px 0 12px; border-bottom: 1px solid color-mix(in srgb, var(--mvs-ink) 8%, transparent); }
+.mvs-app .mvs-fx-pop-icon { display: grid; place-items: center; width: 20px; color: var(--mvs-muted); }
+.mvs-app .mvs-fx-pop-icon svg { width: 16px; height: 16px; }
+.mvs-app .mvs-fx-pop-head .mvs-fx-type { flex: 1 1 auto; }
+.mvs-app .mvs-fx-pop-head .mvs-icon-btn { width: 28px; height: 28px; border-radius: 8px; color: var(--mvs-muted); }
+.mvs-app .mvs-fx-pop-body { padding: 10px 12px 0; margin: 0; }
+.mvs-app .mvs-fx-pop .mvs-colorfield > .mvs-mini { display: none; }
+.mvs-app .mvs-fx-pop .mvs-colorfield, .mvs-app .mvs-fx-pop .mvs-field--color { flex: 1 1 auto; min-width: 0; }
+.mvs-app .mvs-fx-pop .mvs-shadow-colour > .mvs-num { flex-basis: 56px; }
+/* The hidden colour input in Swatches' + stays inside its button, so the panel never scrolls sideways. */
+.mvs-swatch-add { overflow: hidden; }
+.mvs-swatch-add input { width: 100%; height: 100%; }
+.mvs-app aside.mvs-side { overflow-x: hidden; }
+
+/* Checkbox row (Clip content), in the app's style. */
+.mvs-app .mvs-check { display: inline-flex; align-items: center; gap: 8px; margin: 6px 0 2px; font-size: 13px; color: var(--mvs-ink); cursor: pointer; user-select: none; }
+.mvs-app .mvs-check input { appearance: none; display: grid; place-items: center; width: 16px; height: 16px; margin: 0; border-radius: 5px; background: var(--mvs-field); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mvs-ink) 22%, transparent); cursor: pointer; }
+.mvs-app .mvs-check input:checked { background: var(--mvs-accent); box-shadow: none; }
+.mvs-app .mvs-check input:checked::after { content: ''; width: 9px; height: 5px; margin-top: -2px; border: solid #fff; border-width: 0 0 2px 2px; transform: rotate(-45deg); }
+.mvs-app .mvs-check input:focus-visible { outline: 2px solid var(--mvs-accent); outline-offset: 2px; }
+/* The tick never changes the box's size (no jump), and only the colour fades. */
+.mvs-app .mvs-check { height: 20px; line-height: 20px; }
+.mvs-app .mvs-check input { position: relative; display: block; flex: none; transition: background-color 0.12s ease, box-shadow 0.12s ease; }
+.mvs-app .mvs-check input::after { content: ''; position: absolute; left: 3.5px; top: 4px; width: 9px; height: 5px; margin: 0; border: solid #fff; border-width: 0 0 2px 2px; transform: rotate(-45deg); opacity: 0; }
+.mvs-app .mvs-check input:checked::after { left: 3.5px; top: 4px; margin: 0; opacity: 1; }
+/* Eyedropper: an outlined square button, the same height as the fields beside it. */
+.mvs-app .mvs-dropper { flex: none; width: 32px; height: 32px; border-radius: 8px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mvs-ink) 16%, transparent); color: var(--mvs-ink); }
+.mvs-app .mvs-dropper:hover { background: var(--mvs-field); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mvs-ink) 28%, transparent); }
+.mvs-app .mvs-dropper svg { width: 16px; height: 16px; }
+/* Colour rows with eyedropper and Auto: tighter, so the full hex shows. */
+.mvs-app .mvs-colorfield { gap: 4px; }
+.mvs-app .mvs-colorfield .mvs-field--color { padding: 0 8px; }
+.mvs-app .mvs-colorfield > .mvs-mini:not(.mvs-dropper) { padding: 0 6px; }
+
+/* Picture, empty: one compact dashed box to place a picture (paste or drop works on the canvas too). */
+.mvs-app .mvs-pic-drop { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px; border: 1px dashed color-mix(in srgb, var(--mvs-ink) 18%, transparent); border-radius: 12px; background: transparent; color: var(--mvs-muted); text-align: left; cursor: pointer; transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease; }
+.mvs-app .mvs-pic-drop:hover { background: var(--mvs-field); border-color: color-mix(in srgb, var(--mvs-accent) 60%, transparent); color: var(--mvs-ink); }
+.mvs-app .mvs-pic-drop svg { flex: none; }
+.mvs-app .mvs-pic-drop-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mvs-app .mvs-pic-drop-text strong { font-size: 13px; font-weight: 500; color: var(--mvs-ink); }
+.mvs-app .mvs-pic-drop-text span { font-size: 12px; }
+/* Eyedropper: the same size and corner as the colour swatch beside it. */
+.mvs-app .mvs-dropper { width: 24px; height: 24px; border-radius: 6px; }
+.mvs-app .mvs-dropper svg { width: 14px; height: 14px; }
+/* Eyedropper: the same height as the colour field beside it (square). */
+.mvs-app .mvs-dropper { width: 32px; height: 32px; border-radius: 8px; }
+.mvs-app .mvs-dropper svg { width: 16px; height: 16px; }
+/* Colour swatch: a 32px square like the field and eyedropper beside it. */
+.mvs-app .mvs-colorfield .mvs-swatch--small { width: 32px; height: 32px; border-radius: 8px; }
+.mvs-app .mvs-colorfield .mvs-field--color { padding: 0 6px 0 8px; }
+.mvs-app .mvs-colorfield > .mvs-mini:not(.mvs-dropper) { padding: 0 4px; }
+.mvs-app .mvs-colour-inuse { padding-bottom: 4px; }
+/* Space between a field row (Bend, Pattern) or the in-use swatches and the tiles below. */
+.mvs-app .mvs-logo-pop * + .mvs-fx-grid { margin-top: 8px; }
+.mvs-app .mvs-logo-pop .mvs-side-head + .mvs-fx-grid { margin-top: 0; }
+
+/* Fill and Stroke as rows (like Effects), their settings in the floating card. */
+.mvs-app .mvs-paint-chip { flex: none; width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mvs-ink) 18%, transparent); }
+.mvs-app .mvs-paint-field span { flex: 1 1 auto; }
+.mvs-app .mvs-paint-field em { flex: none; font-style: normal; color: var(--mvs-muted); font-size: 12px; }
+.mvs-app .mvs-paint-pop { width: 300px; }
+.mvs-app .mvs-paint-pop-title { flex: 1 1 auto; padding-left: 4px; font-size: 13px; font-weight: 500; color: var(--mvs-ink); }
+.mvs-app .mvs-paint-pop .mvs-colorfield > .mvs-mini { display: inline-flex; }
+.mvs-app .mvs-paint-pop .mvs-colorfield { align-items: center; } .mvs-app .mvs-paint-pop .mvs-colorfield > .mvs-mini:not(.mvs-dropper) { align-self: center; height: 32px; align-items: center; }
+/* Pattern colour on Auto: half dark, half white (it picks whichever shows on the shape). */
+.mvs-app .mvs-swatch.is-auto { background: linear-gradient(135deg, #1d1442 50%, #ffffff 50%); }
+.mvs-app .mvs-pattern-colour .mvs-field--color::placeholder { color: var(--mvs-ink); opacity: 1; }
+/* Auto inside the colour value field, on the right. */
+.mvs-app .mvs-colorvalue { position: relative; flex: 1 1 auto; min-width: 0; display: flex; }
+.mvs-app .mvs-colorvalue .mvs-field--color { flex: 1 1 auto; width: 100%; min-width: 0; }
+.mvs-app .mvs-colorvalue.has-auto .mvs-field--color { padding-right: 44px; }
+.mvs-app .mvs-colorvalue-auto { position: absolute; top: 50%; right: 4px; transform: translateY(-50%); height: 22px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--mvs-muted); font: inherit; font-size: 11px; cursor: pointer; }
+.mvs-app .mvs-colorvalue-auto:hover { background: color-mix(in srgb, var(--mvs-ink) 10%, transparent); color: var(--mvs-ink); }
+/* Several fills: rows stacked, top fill first (like Figma). */
+.mvs-app .mvs-fill-stack { display: flex; flex-direction: column; gap: 4px; }
+.mvs-app .mvs-side-actions--row { display: flex; gap: 8px; width: 100%; }
+.mvs-app .mvs-side-actions--row .mvs-side-btn { flex: 1 1 0; }
+.mvs-app .mvs-side-actions--row .mvs-side-btn:disabled { opacity: 0.4; cursor: default; }
+/* Font picker, like Figma's: search, list dropdown, every family in its own face. */
+.mvs-app .mvs-font-pop { width: 300px; display: flex; flex-direction: column; max-height: min(560px, calc(100vh - 16px)); padding-bottom: 0; }
+.mvs-app .mvs-font-tools { display: flex; flex-direction: column; gap: 8px; padding: 12px 12px 8px; border-bottom: 1px solid color-mix(in srgb, var(--mvs-ink) 8%, transparent); }
+.mvs-app .mvs-font-tools .mvs-search { width: 100%; }
+.mvs-app .mvs-font-scope { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 8px 0 10px; text-align: left; }
+.mvs-app .mvs-font-list { flex: 1 1 auto; min-height: 120px; overflow-y: auto; padding: 6px; overscroll-behavior: contain; }
+.mvs-app .mvs-font-row { display: flex; align-items: center; gap: 6px; width: 100%; height: 36px; padding: 0 8px 0 4px; border: 0; border-radius: 8px; background: transparent; color: var(--mvs-ink); cursor: pointer; text-align: left; }
+.mvs-app .mvs-font-row:hover { background: color-mix(in srgb, var(--mvs-ink) 7%, transparent); }
+.mvs-app .mvs-font-row.is-on { background: color-mix(in srgb, var(--mvs-accent, #8b7bff) 18%, transparent); }
+.mvs-app .mvs-font-check { display: grid; place-items: center; flex: none; width: 18px; color: var(--mvs-ink); }
+.mvs-app .mvs-font-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 17px; line-height: 1.2; }
+.mvs-app .mvs-font-more { height: 1px; }
+.mvs-app .mvs-font-note { margin: 0; padding: 12px; font-size: 12px; color: var(--mvs-muted); }
+.mvs-app .mvs-font-foot { padding: 8px 12px 12px; border-top: 1px solid color-mix(in srgb, var(--mvs-ink) 8%, transparent); }
+.mvs-app .mvs-font-foot .mvs-side-btn { width: 100%; }
+.mvs-app .mvs-font-pick:disabled { opacity: 0.6; cursor: default; }
+/* Floating cards move by their header, like Figma's. */
+.mvs-app .mvs-fx-pop-head { cursor: grab; user-select: none; touch-action: none; }
+.mvs-app .mvs-fx-pop-head.is-dragging { cursor: grabbing; }
+.mvs-app .mvs-fx-pop-head button { cursor: pointer; }
+/* The Artboard tool: a crosshair, and its box drawn like a frame being made. */
+.mvs-app .mvs-viewport.is-artboard, .mvs-app .mvs-viewport.is-artboard * { cursor: crosshair; }
+/* Artboard sizes, like Figma's frame presets. */
+.mvs-app .mvs-boards .mvs-side-hint { margin-top: 8px; }
+.mvs-app .mvs-boards-group { padding: 2px 0; }
+.mvs-app .mvs-boards-head { display: flex; align-items: center; gap: 6px; height: 32px; margin-left: -8px; width: calc(100% + 16px); padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--mvs-ink); font-size: 12px; cursor: pointer; text-align: left; }
+.mvs-app .mvs-boards-head:hover { background: color-mix(in srgb, var(--mvs-ink) 7%, transparent); }
+.mvs-app .mvs-boards-head svg { flex: none; width: 12px; height: 12px; color: var(--mvs-muted); transition: transform var(--mvs-ease); }
+.mvs-app .mvs-boards-head:hover svg { color: var(--mvs-ink); }
+.mvs-app .mvs-boards-head.is-open svg { transform: rotate(90deg); }
+.mvs-app .mvs-boards-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 32px; padding: 0 8px 0 26px; margin-left: -8px; width: calc(100% + 16px); border: 0; border-radius: 8px; background: none; color: var(--mvs-ink); font-size: 12px; cursor: pointer; text-align: left; }
+.mvs-app .mvs-boards-row:hover { background: color-mix(in srgb, var(--mvs-ink) 7%, transparent); }
+.mvs-app .mvs-boards-row em { font-style: normal; color: var(--mvs-muted); font-variant-numeric: tabular-nums; }
+/* No artboard left: an empty canvas, like a Figma page (the blank one waits, unseen, until you draw or add one). */
+.mvs-app .mvs-viewport.is-board-empty .mvs-canvas-board,
+.mvs-app .mvs-viewport.is-board-empty .mvs-grid,
+.mvs-app .mvs-viewport.is-board-empty .mvs-frame-size { display: none; }
+/* The artboard being drawn with the Artboard tool, like Figma's Frame tool. */
+.mvs-app .mvs-board-draft { z-index: 5; }
+.mvs-app .mvs-board-draft .mvs-frame-handle { pointer-events: none; }
+.mvs-app .mvs-board-draft-diag { position: absolute; inset: 0; overflow: visible; }
+.mvs-app .mvs-board-draft-diag line { stroke: var(--mvs-accent); stroke-width: 1; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+.mvs-app .mvs-orient { flex: none; width: 72px; }
+.mvs-app .mvs-orient button:disabled { opacity: 0.45; cursor: default; }
+.mvs-app .mvs-ratio-lock { flex: none; }
+.mvs-app .mvs-ratio-lock.is-on { color: var(--mvs-accent); }
+.mvs-mask-preview { fill: rgba(10, 10, 14, 0.55); }
+.mvs-mask-safe { stroke: var(--mvs-accent); stroke-width: 1; stroke-dasharray: 4 3; }
+/* Components, like Figma's: main components and instances read purple in Layers. */
+.mvs-app .mvs-layer.is-component,
+.mvs-app .mvs-layer.is-component .mvs-layer-name { color: #b18cff; }
+/* Colour and text styles, like Figma's local styles. */
+.mvs-app .mvs-style-actions { display: inline-flex; gap: 2px; }
+.mvs-app .mvs-style-list { display: flex; flex-direction: column; gap: 2px; margin: 0 -8px; }
+.mvs-app .mvs-style-row { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 8px; }
+.mvs-app .mvs-style-row:hover { background: var(--st-hover, rgba(255, 255, 255, 0.05)); }
+.mvs-app .mvs-style-row.is-on { background: color-mix(in srgb, var(--mvs-accent) 18%, transparent); }
+.mvs-app .mvs-style-row .mvs-swatch { flex: none; position: relative; overflow: hidden; }
+.mvs-app .mvs-style-row .mvs-swatch input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.mvs-app .mvs-style-name { flex: 1; min-width: 0; text-align: left; background: none; border: 0; color: inherit; font: inherit; padding: 0; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app .mvs-style-name.is-off { cursor: default; }
+.mvs-app .mvs-style-hex { flex: none; font-size: 11px; opacity: 0.55; font-variant-numeric: tabular-nums; }
+.mvs-app .mvs-style-x { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 6px; background: none; color: inherit; opacity: 0; cursor: pointer; }
+.mvs-app .mvs-style-row:hover .mvs-style-x { opacity: 0.7; }
+.mvs-app .mvs-style-x:hover { opacity: 1; background: rgba(255, 255, 255, 0.08); }
+.mvs-app .mvs-style-aa { flex: none; width: 20px; text-align: center; font-weight: 600; font-size: 12px; opacity: 0.8; }
+/* Figma's component purple on the canvas. */
+.mvs-tbox.is-component, .mvs-hover.is-component, .mvs-hover-box.is-component { --mvs-accent: #9747ff; }
+.mvs-hover.is-component, .mvs-hover-box.is-component { stroke: #9747ff; }
+.mvs-comp-label { fill: #9747ff; font-weight: 500; font-family: inherit; user-select: none; }
+.mvs-comp-quick { cursor: pointer; }
+.mvs-comp-quick path { fill: none; stroke: var(--mvs-accent); stroke-width: 1.6; stroke-linejoin: round; }
+.mvs-comp-quick:hover path { stroke: #9747ff; fill: color-mix(in srgb, #9747ff 18%, transparent); }
+.mvs-app .mvs-comp-head { display: flex; align-items: center; gap: 8px; color: #b18cff; font-weight: 500; margin-bottom: 8px; }
+.mvs-app .mvs-comp-swap { gap: 6px; }
+.mvs-app .mvs-comp-swap > svg:first-child { color: #b18cff; flex: none; }
+.mvs-app .mvs-comp-swap > span { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app .mvs-comp-actions { flex-wrap: wrap; }
+.mvs-app .mvs-comp-item { width: calc(100% - 0px); border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+.mvs-app .mvs-comp-item > svg { color: #b18cff; flex: none; }
+/* The open artboard sits above the others where they overlap (like Figma's newest frame on top); its labels,
+   guides and handles stay above it. */
+.mvs-world > .mvs-canvas { position: relative; z-index: 1; }
+.mvs-world > :not(.mvs-frame-other):not(.mvs-canvas) { z-index: 2; }
+/* Like Figma: a tool's tip hides once it's clicked, until the pointer leaves it (the bar can resize under it). */
+.mvs-tool.is-tipless::after,
+.mvs-app .mvs-toolbar .mvs-mode button.is-tipless::after { opacity: 0 !important; }
+.mvs-frame-other-bg,
+.mvs-frame-other-mask { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.mvs-frame-other img { z-index: 0; }
+.mvs-frame-other-mask { z-index: 1; overflow: visible; }
+
+/* Free layers (outside every artboard, like Figma's): only their drawing shows, above the artboards. */
+.mvs-world > .mvs-frame-other.is-free { background: none; z-index: 1; overflow: visible; }
+.mvs-viewport.has-grid .mvs-frame-other.is-free::after { content: none; }
+.mvs-frame-other.is-free:hover { box-shadow: 0 0 0 1px var(--mvs-accent); }
+/* A shape being drawn on the open canvas: its outline and size. */
+.mvs-free-draft { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 5; }
+.mvs-free-draft rect,
+.mvs-free-draft ellipse,
+.mvs-free-draft line { fill: none; stroke: var(--mvs-accent); stroke-width: 1px; }
+.mvs-size-pill-html {
+  display: table;
+  margin: 0 auto;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--mvs-accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------ colour variables (Figma's) */
+.mvs-app { --mvs-checker: repeating-conic-gradient(#c8c8c8 0 25%, #fff 0 50%) 0 0 / 8px 8px; }
+.mvs-var-chip { display: inline-flex; flex: none; overflow: hidden; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.12); }
+.mvs-var-chip b { flex: 1; }
+.mvs-side-acts { display: inline-flex; align-items: center; gap: 2px; }
+.mvs-paint-var { font-weight: 500; }
+.mvs-app .mvs-var-pop { width: 280px; }
+.mvs-app .mvs-var-pop .mvs-fx-pop-head .mvs-seg { flex: 1; margin-right: 4px; }
+.mvs-app .mvs-fx-pop-head .mvs-seg { margin-right: auto; }
+.mvs-var-lib { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; }
+.mvs-var-lib-bar { display: flex; align-items: center; gap: 6px; }
+.mvs-var-lib-bar .mvs-font-pick { width: auto; max-width: 200px; }
+.mvs-var-lib-list { display: flex; flex-direction: column; max-height: 260px; overflow: auto; margin: 0 -12px; padding: 0 4px; }
+.mvs-var-lib-head { padding: 8px 8px 4px; font-size: 11px; font-weight: 600; color: var(--mvs-ink); }
+.mvs-var-lib-group { padding: 6px 8px 2px; font-size: 11px; color: var(--st-muted); }
+.mvs-var-lib-item { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: none; font-size: 12px; color: var(--mvs-ink); text-align: left; }
+.mvs-var-lib-item:hover { background: var(--st-field-hover); }
+.mvs-var-lib-item.is-on { background: color-mix(in srgb, var(--mvs-accent) 22%, transparent); }
+.mvs-var-lib-grid { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 4px; }
+.mvs-var-lib-grid .mvs-var-lib-item { width: 32px; padding: 0; justify-content: center; }
+.mvs-var-lib-open { align-self: flex-start; height: 28px; padding: 0 8px; border: 0; border-radius: 8px; background: none; font-size: 12px; color: var(--mvs-accent); }
+.mvs-var-lib-open:hover { background: var(--st-field-hover); }
+.mvs-var-search { height: 32px; }
+.mvs-var-create .mvs-row { margin-top: 10px; }
+.mvs-var-create-go { display: flex; justify-content: flex-end; margin-top: 12px; }
+.mvs-side-btn.is-primary { padding: 0 14px; background: var(--mvs-accent); color: #fff; }
+.mvs-side-btn.is-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--mvs-accent) 85%, #fff); }
+.mvs-side-btn--wide { width: 100%; }
+.mvs-var-value-pill { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: var(--mvs-field); font-size: 12px; font-weight: 500; color: var(--mvs-ink); }
+.mvs-var-value-pill em { font-style: normal; color: var(--st-muted); }
+button.mvs-var-value-pill:hover { background: var(--st-field-hover); }
+.mvs-var-value-pill.is-alias { background: color-mix(in srgb, var(--mvs-accent) 16%, var(--mvs-field)); }
+.mvs-var-hexalpha { display: grid; grid-template-columns: 24px 1fr 52px 12px; align-items: center; gap: 6px; }
+.mvs-var-hexalpha.is-big { padding-top: 10px; }
+.mvs-var-hexalpha .mvs-field { height: 28px; padding: 0 8px; font-variant-numeric: tabular-nums; }
+.mvs-var-hexalpha .mvs-swatch { width: 24px; height: 24px; }
+.mvs-var-pct { font-size: 12px; color: var(--st-muted); }
+.mvs-var-desc { height: 64px; margin-top: 10px; padding: 8px 10px; resize: none; }
+.mvs-var-scopes { display: flex; flex-direction: column; margin-top: 10px; }
+.mvs-var-scopes .mvs-check.is-sub { margin-left: 24px; }
+/* The Variables window. */
+.mvs-vars-scrim { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(0, 0, 0, 0.35); animation: mvs-pop var(--mvs-ease); }
+.mvs-vars { display: grid; grid-template-columns: 240px 1fr; width: min(1100px, calc(100vw - 64px)); height: min(680px, calc(100vh - 64px)); overflow: hidden; border-radius: 16px; background: var(--st-raised); box-shadow: 0 0 0 1px rgba(var(--st-ink-rgb), 0.08), 0 16px 48px rgba(0, 0, 0, 0.4); }
+.mvs-vars-side { display: flex; flex-direction: column; gap: 2px; padding: 8px; overflow: auto; border-right: 1px solid color-mix(in srgb, var(--mvs-ink) 8%, transparent); }
+.mvs-vars-side-head { display: flex; align-items: center; justify-content: space-between; height: 36px; padding: 0 2px 0 8px; margin-top: 6px; font-size: 12px; font-weight: 600; color: var(--mvs-ink); }
+.mvs-vars-item { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: none; font-size: 12px; color: var(--mvs-ink); text-align: left; }
+.mvs-vars-item:hover { background: var(--st-field-hover); }
+.mvs-vars-item.is-on { background: var(--st-field-press); font-weight: 600; }
+.mvs-vars-item em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--st-muted); }
+.mvs-var-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-var-rename { height: 26px; padding: 0 6px; }
+.mvs-vars-main { display: flex; flex-direction: column; min-width: 0; }
+.mvs-vars-head { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 10px 0 16px; border-bottom: 1px solid color-mix(in srgb, var(--mvs-ink) 8%, transparent); }
+.mvs-vars-title { margin-right: auto; font-size: 13px; font-weight: 600; color: var(--mvs-ink); }
+.mvs-vars-head .mvs-var-search { width: 240px; }
+.mvs-vars-table { flex: 1; overflow: auto; }
+.mvs-vars-row { display: grid; align-items: center; min-height: 44px; padding: 0 8px; border-bottom: 1px solid color-mix(in srgb, var(--mvs-ink) 6%, transparent); font-size: 12px; color: var(--mvs-ink); }
+.mvs-vars-row:not(.is-head):hover { background: color-mix(in srgb, var(--mvs-ink) 4%, transparent); }
+.mvs-vars-row.is-on { background: color-mix(in srgb, var(--mvs-accent) 14%, transparent); }
+.mvs-vars-row.is-head { position: sticky; top: 0; z-index: 1; min-height: 40px; background: var(--st-raised); font-weight: 600; }
+.mvs-vars-row > * { min-width: 0; padding: 0 8px; }
+.mvs-vars-name { display: flex; align-items: center; gap: 8px; color: var(--mvs-ink); }
+.mvs-vars-name svg { flex: none; color: var(--st-muted); }
+.mvs-vars-flag { padding: 1px 6px; border-radius: 6px; background: var(--mvs-field); font-size: 10px; font-style: normal; color: var(--st-muted); }
+.mvs-vars-mode { cursor: default; }
+.mvs-vars-cell { display: flex; align-items: center; gap: 6px; }
+.mvs-vars-cell .mvs-var-hexalpha { grid-template-columns: 1fr 52px 12px; flex: 1; max-width: 220px; }
+.mvs-vars-cell .mvs-var-hexalpha .mvs-swatch { display: none; }
+.mvs-var-chip-btn { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: none; }
+.mvs-var-chip-btn:hover { background: var(--st-field-hover); }
+.mvs-vars-group { padding: 14px 16px 6px; font-size: 11px; font-weight: 600; color: var(--st-muted); }
+.mvs-vars-empty { padding: 24px 16px; }
+.mvs-vars-foot { display: flex; align-items: center; height: 48px; padding: 0 8px; border-top: 1px solid color-mix(in srgb, var(--mvs-ink) 8%, transparent); }
+.mvs-vars-create { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: none; font-size: 12px; font-weight: 500; color: var(--mvs-ink); }
+.mvs-vars-create:hover { background: var(--st-field-hover); }
+.mvs-app .mvs-var-pop { z-index: 60; }
+.mvs-vars-main > .mvs-vars-empty { flex: 1; }
+/* Variables, more: number chips, bound slots, drag to reorder, selection colours. */
+.mvs-var-num { display: inline-grid; flex: none; place-items: center; border-radius: 4px; background: var(--mvs-field); color: var(--st-muted); box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.12); }
+.mvs-var-lib-num { margin-left: auto; font-style: normal; font-size: 11px; color: var(--st-muted); font-variant-numeric: tabular-nums; }
+.mvs-var-numfield { height: 28px; padding: 0 8px; font-variant-numeric: tabular-nums; max-width: 120px; }
+.mvs-var-hexalpha.is-num { grid-template-columns: 1fr; }
+.mvs-var-slot { display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0; }
+.mvs-var-slot > :first-child { flex: 1; min-width: 0; }
+.mvs-var-slot > .mvs-num, .mvs-var-slot > .mvs-range { flex: 1; }
+.mvs-var-slot .mvs-var-value-pill.is-bound { flex: 1; min-width: 0; height: 32px; background: var(--mvs-field); }
+.mvs-var-slot-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-var-slot .mvs-var-value-pill em { margin-left: auto; font-style: normal; color: var(--st-muted); }
+.mvs-selcol-row { display: flex; align-items: center; margin-top: 6px; }
+.mvs-vars-row.is-drop-before { box-shadow: inset 0 2px 0 var(--mvs-accent); }
+.mvs-vars-row.is-drop-after { box-shadow: inset 0 -2px 0 var(--mvs-accent); }
+.mvs-vars-item.is-drop { box-shadow: inset 0 0 0 1.5px var(--mvs-accent); }
+.mvs-var-code { margin-top: 10px; }
+.mvs-var-slot > .mvs-shadow-colour { flex: 1; min-width: 0; }
+.mvs-var-slot .mvs-shadow-colour > :last-child { flex: 0 0 60px; }
+/* Components list: a compact row, like Figma's assets list. */
+.mvs-app .mvs-comp-item { height: 36px; font-size: 12px; font-weight: 400; gap: 10px; }
+.mvs-app .mvs-comp-tile { display: grid; flex: none; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: #b18cff; background: color-mix(in srgb, #9747ff 16%, transparent); }
+.mvs-app .mvs-comp-where { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 400; color: var(--st-muted); }
+.mvs-app .mvs-comp-add { display: none; flex: none; color: var(--st-muted); }
+.mvs-app .mvs-comp-item:hover .mvs-comp-where { display: none; }
+.mvs-app .mvs-comp-item:hover .mvs-comp-add { display: block; color: var(--st-ink, #fff); }
+.mvs-app .mvs-comp-item:focus-visible { outline: 1.5px solid var(--mvs-accent); outline-offset: -1.5px; }
+/* Colour styles: the same compact row as the Components list (tile, 12px name, muted value; delete on hover). */
+.mvs-app .mvs-colstyle-item { height: 36px; font-size: 12px; font-weight: 400; gap: 10px; }
+.mvs-app .mvs-colstyle-item .mvs-swatch { width: 24px; height: 24px; border-radius: 6px; }
+.mvs-app .mvs-colstyle-item .mvs-comp-where { font-variant-numeric: tabular-nums; }
+.mvs-app .mvs-colstyle-item .mvs-style-x { display: none; }
+.mvs-app .mvs-colstyle-item:hover .mvs-comp-where { display: none; }
+.mvs-app .mvs-colstyle-item:hover .mvs-style-x { display: grid; }
+.mvs-free-draft.is-stroke polyline { fill: none; stroke: currentColor; stroke-width: 2px; stroke-linecap: round; stroke-linejoin: round; color: var(--st-ink, #fff); }
+
+/* Figma's ⌘\ (Hide UI): only the canvas shows. */
+.mvs-app.is-ui-hidden .mvs-top,
+.mvs-app.is-ui-hidden .mvs-toolbar,
+.mvs-app.is-ui-hidden .mvs-resizer { display: none; }
+/* The side panels keep their grid cells (the canvas stays in the middle one), at no width. */
+.mvs-app.is-ui-hidden .mvs-left,
+.mvs-app.is-ui-hidden .mvs-side { visibility: hidden; overflow: hidden; min-width: 0; border: 0; }
+.mvs-app.is-ui-hidden .mvs-shell { grid-template-columns: 0 minmax(0, 1fr) 0; }
+
+/* Figma's Pages list, above the layers. */
+.mvs-pages { border-bottom: 1px solid var(--st-line, rgba(255, 255, 255, 0.06)); padding: 4px 0 6px; }
+.mvs-pages-head { display: flex; align-items: center; justify-content: space-between; padding: 0 10px 0 8px; height: 32px; }
+.mvs-pages-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.mvs-pages-toggle:hover { background: var(--st-menu-hover, rgba(255, 255, 255, 0.06)); }
+.mvs-pages-list { display: flex; flex-direction: column; padding: 0 8px; }
+.mvs-page {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: default;
+  color: var(--st-muted, rgba(255, 255, 255, 0.7));
+}
+.mvs-page:hover { background: var(--st-menu-hover, rgba(255, 255, 255, 0.06)); }
+.mvs-page.is-on { color: inherit; }
+.mvs-page.is-drop { box-shadow: inset 0 2px 0 var(--st-accent, #8b5cf6); }
+.mvs-page-check { flex: 0 0 12px; }
+.mvs-page-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A page background sets the canvas ink (Viewport); the bars over the canvas keep the theme's. */
+.mvs-viewport .mvs-toolbar,
+.mvs-viewport .mvs-oov,
+.mvs-viewport .mvs-ruler { --mvs-ink: var(--st-ink); color: var(--st-ink); }
+
+/* Cropping a picture: the whole picture, faint, with a thin outline (Figma's crop mode). */
+.mvs-crop-ghost rect {
+  stroke: var(--mvs-accent, #8b5cf6);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+.mvs-img-acts {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+/* A paint card taller than the screen (an image's) scrolls inside, its head staying put. */
+.mvs-app .mvs-paint-pop { display: flex; flex-direction: column; max-height: calc(100vh - 16px); }
+.mvs-app .mvs-paint-pop .mvs-fx-pop-body { overflow-y: auto; min-height: 0; padding-bottom: 2px; }
+.mvs-crop-handle { fill: #fff; stroke: var(--mvs-accent, #8b5cf6); stroke-width: 1; vector-effect: non-scaling-stroke; }
+
+/* Place image (⇧⌘K): pictures waiting under the cursor, like Figma's. */
+.mvs-place-image {
+  position: fixed;
+  z-index: 40;
+  cursor: crosshair;
+}
+.mvs-place-image__thumb {
+  position: absolute;
+  pointer-events: none;
+}
+.mvs-place-image__thumb img {
+  display: block;
+  max-width: 96px;
+  max-height: 96px;
+  border-radius: 4px;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.35);
+}
+.mvs-place-image__thumb span {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--mvs-accent, #8b5cf6);
+  color: #fff;
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+.mvs-place-image__box {
+  position: absolute;
+  pointer-events: none;
+  background-size: 100% 100%;
+  opacity: 0.8;
+  outline: 1px solid var(--mvs-accent, #8b5cf6);
+}
+
+/* Gradient stops, like Figma's: a bar with a handle per stop, and a short position box per stop row. */
+.mvs-app .mvs-grad-bar {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  margin: 0 7px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.12);
+  cursor: copy;
+}
+.mvs-app .mvs-grad-stop {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 2px #fff, 0 1px 3px rgba(0, 0, 0, 0.4);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.mvs-app .mvs-grad-stop-row { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+.mvs-app .mvs-grad-pos { flex: none; }
+.mvs-app .mvs-grad-pos .mvs-num { width: 60px; }
+.mvs-app .mvs-grad-stop-colour { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.mvs-app .mvs-grad-stop-colour > :first-child { flex: 1; min-width: 0; }
+
+/* On-canvas gradient handles (while a gradient's card is open), like Figma's. */
+.mvs-app .mvs-grad-line { stroke: #fff; pointer-events: none; filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.6)); }
+.mvs-app .mvs-grad-handle { fill: #fff; stroke: var(--mvs-accent); stroke-width: 2px; vector-effect: non-scaling-stroke; cursor: grab; }
+.mvs-app .mvs-grad-handle:active { cursor: grabbing; }
+.mvs-app .mvs-grad-centre { fill: #fff; stroke: rgba(0, 0, 0, 0.5); stroke-width: 1px; vector-effect: non-scaling-stroke; pointer-events: none; }
+
+/* Layer export: a suffix box between size and format, and a Preview toggle, like Figma's. */
+.mvs-app .mvs-export-row--suffix { grid-template-columns: 1fr 1fr 1fr 24px; }
+.mvs-app .mvs-export-suffix { min-width: 0; width: 100%; height: 30px; }
+.mvs-app .mvs-export-preview-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--mvs-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: default;
+}
+.mvs-app .mvs-export-preview-toggle svg { transform: rotate(-90deg); transition: transform var(--mvs-ease); }
+.mvs-app .mvs-export-preview-toggle[aria-expanded='true'] svg { transform: none; }
+.mvs-app .mvs-export-preview-toggle + .mvs-export-preview { margin-top: 8px; }
+.mvs-app .mvs-grad-bar:focus-visible { outline: 2px solid var(--mvs-accent); outline-offset: 2px; }
+.mvs-app .mvs-grad-bar:focus { outline: none; }
+.mvs-app .mvs-grad-stop.is-on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--mvs-accent), 0 1px 3px rgba(0, 0, 0, 0.4); z-index: 1; }
+.mvs-app .mvs-grad-op .mvs-num { width: 56px; }
+/* Stop rows carry an opacity box: the card is a little wider while a gradient is open. */
+.mvs-app .mvs-paint-pop.mvs-paint-pop-wide { width: 360px; }
+
+/* Independent corners, like Figma's: four radius boxes, each with a little corner mark. */
+.mvs-app .mvs-corner-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin: 0 0 8px 84px; }
+.mvs-app .mvs-corner-field { position: relative; display: flex; align-items: center; min-width: 0; }
+.mvs-app .mvs-corner-field .mvs-num { width: 100%; }
+.mvs-app .mvs-corner-field .mvs-field { padding-left: 26px; }
+.mvs-app .mvs-corner-icon {
+  position: absolute; left: 9px; top: 50%; z-index: 1; width: 9px; height: 9px; margin-top: -4.5px; pointer-events: none;
+  border: 0 solid var(--mvs-muted); border-radius: 0;
+}
+.mvs-app .mvs-corner-icon--0 { border-top-width: 1.5px; border-left-width: 1.5px; border-top-left-radius: 4px; }
+.mvs-app .mvs-corner-icon--1 { border-top-width: 1.5px; border-right-width: 1.5px; border-top-right-radius: 4px; }
+.mvs-app .mvs-corner-icon--2 { border-bottom-width: 1.5px; border-right-width: 1.5px; border-bottom-right-radius: 4px; }
+.mvs-app .mvs-corner-icon--3 { border-bottom-width: 1.5px; border-left-width: 1.5px; border-bottom-left-radius: 4px; }
+.mvs-app .mvs-icon-btn.is-on { color: var(--mvs-accent); background: var(--mvs-accent-soft); }
+
+/* Rename layers (⌘R with several picked), like Figma's dialog. */
+.mvs-app .mvs-rename-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: start center; padding-top: 14vh; background: rgba(0, 0, 0, 0.28); }
+.mvs-app .mvs-rename-pop { position: static; width: 340px; padding: 14px; display: grid; gap: 10px; }
+.mvs-app .mvs-rename-title { font-size: 13px; font-weight: 600; color: var(--mvs-ink); }
+.mvs-app .mvs-rename-field { display: grid; grid-template-columns: 84px 1fr; align-items: center; gap: 8px; font-size: 12px; color: var(--mvs-muted, inherit); }
+.mvs-app .mvs-rename-field .mvs-field { width: 100%; }
+.mvs-app .mvs-rename-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-left: 92px; align-items: center; }
+.mvs-app .mvs-rename-chip { height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: var(--mvs-field); font-size: 11px; color: var(--mvs-ink); }
+.mvs-app .mvs-rename-chip:hover { background: var(--st-field-press); }
+.mvs-app .mvs-rename-start { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+.mvs-app .mvs-rename-start .mvs-field { width: 52px; height: 24px; }
+.mvs-app .mvs-rename-preview { list-style: none; margin: 0; padding: 8px; border-radius: 8px; background: var(--mvs-field); display: grid; gap: 4px; font-size: 11px; }
+.mvs-app .mvs-rename-preview li { display: grid; grid-template-columns: 1fr 12px 1fr; gap: 6px; min-width: 0; }
+.mvs-app .mvs-rename-preview li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app .mvs-rename-preview li span:last-child { color: var(--mvs-ink); }
+.mvs-app .mvs-rename-more { display: block !important; opacity: 0.7; }
+.mvs-app .mvs-rename-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.mvs-app .mvs-rename-actions .mvs-side-btn { grid-column: auto; padding: 0 14px; }
+.mvs-app .mvs-side-btn--primary { background: var(--mvs-accent); color: #fff; }
+.mvs-app .mvs-side-btn--primary:hover:not(:disabled) { background: var(--mvs-accent); filter: brightness(1.08); }
+
+/* Pixel preview (⌃P), like Figma's: the artboard's real pixels, never smoothed. */
+.mvs-app .mvs-pixel-preview { image-rendering: pixelated; pointer-events: none; }
+
+
+/* Keyboard shortcuts panel (⌃⇧?), like Figma's. */
+.mvs-app .mvs-keys-pop { position: static; width: min(880px, 92vw); max-height: 72vh; padding: 16px; display: grid; grid-template-rows: auto 1fr; gap: 12px; }
+.mvs-app .mvs-keys-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.mvs-app .mvs-keys-head .mvs-field { width: 200px; }
+.mvs-app .mvs-keys-grid { overflow: auto; columns: 3 240px; column-gap: 24px; }
+.mvs-app .mvs-keys-grid section { break-inside: avoid; margin-bottom: 14px; }
+.mvs-app .mvs-keys-grid h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.6; }
+.mvs-app .mvs-keys-grid dl { margin: 0; display: grid; gap: 2px; }
+.mvs-app .mvs-keys-grid dl > div { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; font-size: 12px; }
+.mvs-app .mvs-keys-grid dd { margin: 0; color: var(--mvs-ink); font-variant-numeric: tabular-nums; white-space: nowrap; opacity: 0.85; }
+
+/* Layout grid section (artboards), like Figma's. */
+.mvs-app .mvs-layout-item { padding: 6px 0 8px; border-bottom: 1px solid var(--st-line, rgba(255,255,255,0.06)); }
+.mvs-app .mvs-layout-item:last-child { border-bottom: 0; }
+.mvs-app .mvs-layout-item.is-off .mvs-row { opacity: 0.5; }
+.mvs-app .mvs-layout-head { display: grid; grid-template-columns: 1fr 28px 28px; gap: 4px; align-items: center; margin-bottom: 6px; }
+
+/* Version history, like Figma's. */
+.mvs-app .mvs-versions-pop { width: 400px; }
+.mvs-app .mvs-versions-save { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.mvs-app .mvs-versions-save .mvs-side-btn { grid-column: auto; padding: 0 14px; }
+.mvs-app .mvs-versions-list { list-style: none; margin: 0; padding: 0; max-height: 50vh; overflow: auto; display: grid; gap: 2px; }
+.mvs-app .mvs-versions-row { display: grid; grid-template-columns: 1fr auto auto 24px; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 8px; font-size: 12px; }
+.mvs-app .mvs-versions-row:hover { background: var(--mvs-field); }
+.mvs-app .mvs-versions-row.is-current { grid-template-columns: 1fr; color: var(--mvs-ink); font-weight: 600; }
+.mvs-app .mvs-versions-row.is-named .mvs-versions-name { color: var(--mvs-ink); font-weight: 500; }
+.mvs-app .mvs-versions-at { font-size: 11px; opacity: 0.65; white-space: nowrap; }
+.mvs-app .mvs-versions-row .mvs-side-btn { grid-column: auto; height: 26px; padding: 0 10px; }
+
+/* Smart selection spacing handles, like Figma's pink gap bars. */
+.mvs-app .mvs-gap-area { fill: #ff4fa3; fill-opacity: 0; pointer-events: none; transition: fill-opacity 120ms; }
+.mvs-app .mvs-gap-handle:hover .mvs-gap-area { fill-opacity: 0.14; }
+.mvs-app .mvs-gap-bar { fill: #ff4fa3; stroke: #fff; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+/* Layout grid: a size that leaves a strip at the edge, and the sizes that fit. */
+.mvs-grid-fit { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: 11px; line-height: 16px; color: var(--mvs-muted); }
+.mvs-grid-fit .mvs-var-lib-open { height: 22px; padding: 0 6px; }
+/* Layout grid's "Use on all artboards": a full-width button with its icon; no divider above it. */
+.mvs-app .mvs-layout-item.is-last { border-bottom: 0; }
+.mvs-app .mvs-layout-all { margin-top: 4px; }
+.mvs-app .mvs-layout-all .mvs-side-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+/* The main component's name: a field-sized row in the panel's 12px text, like the instance's Swap row. */
+.mvs-app .mvs-comp-head.mvs-field { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--st-text); margin-bottom: 8px; cursor: default; }
+.mvs-app .mvs-comp-head.mvs-field > svg { color: #b18cff; flex: none; }
+.mvs-app .mvs-comp-head.mvs-field > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Export section: preview, size/format rows, presets and Download sit on one even 8px rhythm. */
+.mvs-app .mvs-side-section > .mvs-export-preview { margin-bottom: 8px; }
+.mvs-app .mvs-side-section > .mvs-export-rows { margin-bottom: 8px; }
+.mvs-app .mvs-side-section > .mvs-export-rows + .mvs-side-actions { margin-top: 0; }
+.mvs-app .mvs-side-section > .mvs-export-rows + .mvs-side-actions + .mvs-side-actions { margin-top: 8px; }
+/* Pages "+": no browser button border; the "+" itself ends at the Search box's right edge. */
+.mvs-app .mvs-pages-head .mvs-side-add { border: 0; margin-top: 0; }
+.mvs-app .mvs-pages-head { padding-right: 6px; }
+/* The Pages divider matches the left panel's other lines. */
+.mvs-app .mvs-pages { border-bottom-color: var(--mvs-edge); }
+/* Left panel, like Figma's: Pages and Layers are matching sections. Each has a 12px medium title at the panel's
+   16px edge (the same edge as the search box and the page ticks) and its action at the right. */
+.mvs-app .mvs-left .mvs-section-head { display: flex; align-items: center; justify-content: space-between; height: 36px; padding: 0 6px 0 16px; }
+.mvs-app .mvs-left .mvs-section-head-title,
+.mvs-app .mvs-left .mvs-pages-toggle { font-size: 12px; font-weight: 500; color: var(--mvs-ink); }
+.mvs-app .mvs-left .mvs-pages-toggle { gap: 4px; padding: 0; margin: 0; }
+.mvs-app .mvs-left .mvs-pages-toggle:hover { background: none; }
+.mvs-app .mvs-left .mvs-pages-toggle svg { color: var(--mvs-muted); transition: color var(--mvs-ease); }
+.mvs-app .mvs-left .mvs-pages-toggle:hover svg { color: var(--mvs-ink); }
+.mvs-app .mvs-left .mvs-pages { padding: 2px 0 8px; }
+.mvs-app .mvs-left .mvs-side-add { border: 0; margin: 0 0 0 auto; }
+.mvs-app .mvs-left .mvs-side-add.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
+/* Layers header and its search stay put while the tree scrolls. */
+.mvs-app .mvs-left .mvs-layers-top { position: sticky; top: 0; z-index: 2; padding-top: 2px; background: var(--st-surface); }
+.mvs-app .mvs-left .mvs-layers-top .mvs-layer-search { position: static; padding: 2px 16px 8px; border-bottom: 0; }
+.mvs-app .mvs-left .mvs-layers { padding-top: 0; }
+.mvs-app .mvs-left .mvs-section-head .mvs-side-add { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 7px; background: transparent; color: var(--mvs-muted); }
+.mvs-app .mvs-left .mvs-section-head .mvs-side-add:hover,
+.mvs-app .mvs-left .mvs-section-head .mvs-side-add.is-on { background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-app .mvs-left .mvs-layer--root { padding-left: 6px; }
+/* Collapsed panels, like Figma's (⇧⌘\): the side panels fold away, the canvas takes the whole window, and the top
+   bar's two ends float over it as pills (menu and expand on the left; zoom, Share and Copy on the right). */
+.mvs-app.is-panels-collapsed .mvs-shell { grid-template-columns: 0 minmax(0, 1fr) 0; }
+.mvs-app.is-panels-collapsed .mvs-left,
+.mvs-app.is-panels-collapsed .mvs-side { visibility: hidden; overflow: hidden; min-width: 0; border: 0; }
+.mvs-app.is-panels-collapsed .mvs-resizer { display: none; }
+.mvs-app.is-panels-collapsed .mvs-top {
+  position: absolute;
+  inset: 12px 12px auto 12px;
+  height: auto;
+  padding: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  background: none;
+  border: 0;
+  pointer-events: none;
+}
+.mvs-app.is-panels-collapsed .mvs-top-center,
+.mvs-app.is-panels-collapsed .mvs-top-tabs,
+.mvs-app.is-panels-collapsed .mvs-top-left > .mvs-icon-btn:not(.mvs-panels-btn) { display: none; }
+.mvs-app.is-panels-collapsed .mvs-top-left,
+.mvs-app.is-panels-collapsed .mvs-top-right {
+  pointer-events: auto;
+  height: 44px;
+  padding: 0 6px;
+  border-radius: 12px;
+  background: var(--st-surface);
+  border: 1px solid var(--mvs-edge);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+}
+.mvs-app .mvs-panels-btn[aria-pressed='true'] { color: var(--mvs-ink); }
+/* The Pages row holds the panel's actions: + New page, then the button that folds the panels away. */
+.mvs-app .mvs-left .mvs-section-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.mvs-app .mvs-left .mvs-section-actions .mvs-side-add { display: grid; place-items: center; width: 28px; height: 28px; margin: 0; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--mvs-muted); }
+.mvs-app .mvs-left .mvs-section-actions .mvs-side-add:hover { background: var(--mvs-field); color: var(--mvs-ink); }
+/* While the panels are open, the panel itself has the button; folded, the top bar's is the way back. */
+.mvs-app:not(.is-panels-collapsed) .mvs-top .mvs-panels-btn { display: none; }
+/* The folded-panels pill: menu, file name, panel button, with room between them. */
+.mvs-app .mvs-collapsed-name { display: none; }
+.mvs-app.is-panels-collapsed .mvs-top-left { gap: 8px; padding: 0 6px 0 4px; }
+.mvs-app.is-panels-collapsed .mvs-collapsed-name {
+  display: block;
+  max-width: 200px;
+  padding-left: 10px;
+  border-left: 1px solid var(--mvs-edge);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--mvs-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Dragging: pictures draw with quick scaling, so a big photo doesn't slow every frame (full quality on release). */
+.mvs-canvas.mvs-canvas-dragging image { image-rendering: pixelated; }
+
+.mvs-selcol-more { margin-top: 8px; width: 100%; }
+/* Picked shapes sliding while dragged (see StudioCanvas's glide): what would stay behind is hidden until release. */
+.mvs-canvas.is-gliding .mvs-hit,
+.mvs-canvas.is-gliding .mvs-hover,
+.mvs-canvas.is-gliding .mvs-hover-box,
+.mvs-canvas.is-gliding .mvs-glide-hide { display: none; }
+/* Packed dots (a shape with many points, see PackedHandles): the drawing doesn't light up as a whole; the dot under the
+   pointer gets its own hover circle. */
+.mvs-handles .mvs-handle.is-packed:hover { fill: var(--st-line); }
+.mvs-handles.is-selected .mvs-handle.is-packed:hover { fill: #fff; stroke-width: 1.5; }
+.mvs-handles .mvs-handle.is-hover { fill: var(--mvs-accent); }
+.mvs-handles.is-selected .mvs-handle.is-hover { fill: var(--st-accent-tint); stroke: var(--mvs-accent); stroke-width: 2.5; }
+/* A resize that stretches the drawn shapes (see StudioCanvas canStretch): the real box hides, one outline follows. */
+.mvs-canvas.is-stretching .mvs-follow { display: none; }
+.mvs-canvas .mvs-stretch-box { fill: none; stroke: var(--mvs-accent); stroke-width: 1px; }
+
+/* Performance menu (like Spline's panel, in the look of the top bar's Effects menu): size, score, cleanups, metrics, test. */
+.mvs-app .mvs-perf-btn { width: 36px; padding: 0; justify-content: center; }
+.mvs-app .mvs-perf-btn.is-on { background: var(--st-field-press); color: var(--mvs-ink); }
+.mvs-app .mvs-top .mvs-soft-btn.mvs-perf-btn svg { width: 16px; height: 16px; color: var(--mvs-ink); }
+.mvs-app .mvs-logo-pop.mvs-perf-pop { max-height: min(520px, calc(100vh - 80px)); padding: 0; overflow: hidden; display: flex; flex-direction: column; --perf-ok: var(--st-success); --perf-warn: #b7791f; --perf-bad: var(--st-danger); outline: none; }
+html[data-studio-theme='dark'] .mvs-app .mvs-perf-pop { --perf-warn: #fbbf24; }
+.mvs-app .mvs-perf-pop .mvs-side-head { justify-content: space-between; gap: 8px; }
+.mvs-app .mvs-perf-head { flex: none; height: 44px; padding: 4px 16px 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mvs-app .mvs-perf-title { font-size: 13px; font-weight: 600; color: var(--mvs-ink); }
+.mvs-app .mvs-perf-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px; }
+.mvs-app .mvs-perf-foot { flex: none; padding: 10px 16px 12px; border-top: 1px solid color-mix(in srgb, var(--mvs-ink) 8%, transparent); }
+.mvs-app .mvs-perf-foot .mvs-perf-run { margin-top: 0; }
+.mvs-app .mvs-perf-summary { text-align: center; padding-top: 4px !important; }
+.mvs-app .mvs-perf-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--mvs-muted); white-space: nowrap; }
+.mvs-app .mvs-perf-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--perf-ok); }
+.mvs-app .mvs-perf-dot.is-warn { background: var(--perf-warn); }
+.mvs-app .mvs-perf-dot.is-bad { background: var(--perf-bad); }
+.mvs-app .mvs-perf-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding-top: 4px; }
+.mvs-app .mvs-perf-card { height: 112px; border-radius: 10px; background: var(--mvs-field); display: grid; justify-items: center; align-content: center; gap: 8px; }
+.mvs-app .mvs-perf-ring { position: relative; width: 64px; height: 64px; display: grid; place-items: center; color: var(--perf-ok); }
+.mvs-app .mvs-perf-ring.is-warn { color: var(--perf-warn); }
+.mvs-app .mvs-perf-ring.is-bad { color: var(--perf-bad); }
+.mvs-app .mvs-perf-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.mvs-app .mvs-perf-ring circle { fill: none; stroke-width: 7; }
+.mvs-app .mvs-perf-ring-track { stroke: color-mix(in srgb, currentColor 18%, transparent); }
+.mvs-app .mvs-perf-ring-fill { stroke: currentColor; stroke-linecap: round; transition: stroke-dasharray 0.4s var(--mvs-ease, ease); }
+.mvs-app .mvs-perf-ring > span { position: relative; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mvs-app .mvs-perf-card-label { font-size: 11px; font-weight: 500; color: var(--mvs-ink); }
+.mvs-app .mvs-perf-sub { margin: 8px 0 0; font-size: 11px; color: var(--mvs-muted); }
+.mvs-app .mvs-perf-metrics { margin: 0; display: grid; gap: 4px; padding-top: 4px; }
+.mvs-app .mvs-perf-metrics > div { height: 32px; padding: 0 6px 0 12px; border-radius: 10px; background: var(--mvs-field); display: flex; align-items: center; gap: 10px; font-size: 12px; }
+.mvs-app .mvs-perf-metrics dt { flex: 1 1 auto; min-width: 0; color: var(--mvs-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app .mvs-perf-metrics dd { margin: 0; display: flex; align-items: center; gap: 8px; color: var(--mvs-ink); font-weight: 500; font-variant-numeric: tabular-nums; }
+.mvs-app .mvs-perf-mark { flex: none; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700; line-height: 1; color: var(--perf-ok); background: color-mix(in srgb, var(--perf-ok) 16%, transparent); }
+.mvs-app .mvs-perf-mark.is-warn { color: var(--perf-warn); background: color-mix(in srgb, var(--perf-warn) 18%, transparent); }
+.mvs-app .mvs-perf-mark.is-bad { color: var(--perf-bad); background: color-mix(in srgb, var(--perf-bad) 16%, transparent); }
+.mvs-app .mvs-perf-opps { display: grid; gap: 4px; padding-top: 4px; }
+.mvs-app .mvs-perf-opp { border-radius: 10px; background: var(--mvs-field); overflow: hidden; }
+.mvs-app .mvs-perf-opp-head { width: 100%; min-height: 40px; padding: 8px 10px; display: flex; align-items: center; gap: 10px; border: 0; background: none; color: var(--mvs-ink); font: inherit; font-size: 12px; font-weight: 500; text-align: left; cursor: pointer; }
+.mvs-app .mvs-perf-opp-head:hover { filter: brightness(1.15); }
+.mvs-app .mvs-perf-opp-title { flex: 1 1 auto; min-width: 0; }
+.mvs-app .mvs-perf-caret { flex: none; color: var(--mvs-muted); transition: transform 0.15s; }
+.mvs-app .mvs-perf-opp.is-open .mvs-perf-caret { transform: rotate(180deg); }
+.mvs-app .mvs-perf-opp-body { padding: 0 10px 10px; display: grid; gap: 8px; }
+.mvs-app .mvs-perf-opp-detail { margin: 0; font-size: 11px; line-height: 1.45; color: var(--mvs-muted); }
+.mvs-app .mvs-perf-items { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; max-height: 180px; overflow: auto; }
+.mvs-app .mvs-perf-items li { height: 32px; padding: 0 4px 0 10px; border-radius: 8px; background: var(--st-raised); display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--mvs-ink); }
+.mvs-app .mvs-perf-items li.mvs-perf-more { background: none; color: var(--mvs-muted); }
+.mvs-app .mvs-perf-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mvs-app .mvs-perf-item-note { flex: none; color: var(--mvs-muted); font-variant-numeric: tabular-nums; }
+.mvs-app .mvs-perf-items .mvs-icon-btn { flex: none; width: 26px; height: 26px; border-radius: 6px; color: var(--mvs-muted); }
+.mvs-app .mvs-perf-items .mvs-icon-btn:hover { color: var(--mvs-ink); }
+.mvs-app .mvs-perf-fix, .mvs-app .mvs-perf-run { height: 32px; border-radius: 8px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.mvs-app .mvs-perf-fix { border: 1px solid color-mix(in srgb, var(--mvs-ink) 16%, transparent); background: none; color: var(--mvs-ink); }
+.mvs-app .mvs-perf-fix:hover:not(:disabled) { background: color-mix(in srgb, var(--mvs-ink) 6%, transparent); }
+.mvs-app .mvs-perf-fix:disabled, .mvs-app .mvs-perf-run:disabled { opacity: 0.55; cursor: default; }
+.mvs-app .mvs-perf-run { width: 100%; margin-top: 8px; border: 0; background: var(--mvs-field); color: var(--mvs-ink); }
+.mvs-app .mvs-perf-run:hover:not(:disabled) { filter: brightness(1.15); }
+.mvs-app .mvs-perf-tests { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding-top: 4px; }
+.mvs-app .mvs-perf-test { height: 72px; border-radius: 10px; background: var(--mvs-field); display: grid; justify-items: center; align-content: center; gap: 4px; }
+.mvs-app .mvs-perf-test strong { font-size: 13px; font-weight: 600; color: var(--mvs-ink); font-variant-numeric: tabular-nums; }
+.mvs-app .mvs-perf-test > span:last-child { font-size: 11px; color: var(--mvs-muted); }
+.mvs-app .mvs-perf-note { margin: 8px 0 0; font-size: 11px; line-height: 1.45; color: var(--mvs-muted); }
+/* Memory: a bar like Figma's Manage memory (the tick marks the comfortable limit), the parts, and tips. */
+.mvs-app .mvs-perf-meter { position: relative; height: 8px; margin: 6px 0 10px; border-radius: 99px; background: var(--mvs-field); overflow: visible; }
+.mvs-app .mvs-perf-meter > span { position: absolute; inset: 0 auto 0 0; border-radius: 99px; background: var(--perf-ok); }
+.mvs-app .mvs-perf-meter.is-warn > span { background: var(--perf-warn); }
+.mvs-app .mvs-perf-meter.is-bad > span { background: var(--perf-bad); }
+.mvs-app .mvs-perf-meter > i { position: absolute; left: 75%; top: -4px; bottom: -4px; width: 1px; background: color-mix(in srgb, var(--mvs-ink) 25%, transparent); }
+.mvs-app .mvs-perf-metrics dt .mvs-perf-swatch { display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; vertical-align: 1px; background: var(--mvs-accent); }
+.mvs-app .mvs-perf-swatch.is-paths { background: #8b7cf6; }
+.mvs-app .mvs-perf-swatch.is-history { background: #f2b84b; }
+.mvs-app .mvs-perf-swatch.is-pictures { background: #4fc3a1; }
+.mvs-app .mvs-perf-tips { margin: 6px 0 0; padding: 0 0 0 16px; display: grid; gap: 6px; font-size: 12px; line-height: 1.45; color: var(--mvs-muted); }
+.mvs-app .mvs-perf-tips strong { color: var(--mvs-ink); font-weight: 600; }
+.mvs-app .mvs-perf-note.is-bad { color: var(--perf-bad); }
+.mvs-app .mvs-perf-improve { margin-top: 10px; }
+.mvs-app .mvs-perf-improve.is-done { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--mvs-ink); }
+.mvs-app .mvs-perf-improve h4 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--mvs-ink); }
+.mvs-app .mvs-perf-improve ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.mvs-app .mvs-perf-improve li { min-height: 36px; padding: 6px 6px 6px 10px; border-radius: 10px; background: var(--mvs-field); display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 1.4; color: var(--mvs-ink); }
+.mvs-app .mvs-perf-improve li > span:not(.mvs-perf-mark) { flex: 1 1 auto; min-width: 0; }
+.mvs-app .mvs-perf-improve .mvs-perf-fix { flex: none; height: 26px; padding: 0 12px; }

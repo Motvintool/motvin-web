@@ -75,6 +75,16 @@ figma.ui.onmessage = async (message: ToMain) => {
     case 'swap-items':
       await run(() => swapItems(message.item));
       return;
+    case 'recolor-items':
+      recolor(message.color);
+      return;
+    case 'make-board':
+      await run(async () => {
+        const items = selectedItems();
+        if (items.length < 2) throw new Error('Select 2 or more Motvin items on the canvas.');
+        return [await setBoard(items)];
+      });
+      return;
     case 'resize-start': {
       const { canvasSpace } = figma.ui.getPosition();
       dragFrom = { ...size, x: canvasSpace.x, y: canvasSpace.y };
@@ -112,7 +122,81 @@ function build(item: PlacedItem): FrameNode {
   node.fills = [];
   node.clipsContent = false;
   node.setPluginData(ITEM_KEY, JSON.stringify({ id: item.id, library: item.library, source: item.source, style: item.style }));
+  flattenLayers(node);
   return node;
+}
+
+type Affine = [[number, number, number], [number, number, number]];
+const multiply = (a: Affine, b: Affine): Affine => [
+  [a[0][0] * b[0][0] + a[0][1] * b[1][0], a[0][0] * b[0][1] + a[0][1] * b[1][1], a[0][0] * b[0][2] + a[0][1] * b[1][2] + a[0][2]],
+  [a[1][0] * b[0][0] + a[1][1] * b[1][0], a[1][0] * b[0][1] + a[1][1] * b[1][1], a[1][0] * b[0][2] + a[1][1] * b[1][2] + a[1][2]],
+];
+function invert([[a, b, c], [d, e, f]]: Affine): Affine {
+  const det = a * e - b * d || 1;
+  return [
+    [e / det, -b / det, (b * f - c * e) / det],
+    [-d / det, a / det, (c * d - a * f) / det],
+  ];
+}
+
+/** Whether everything drawn inside the frame stays within its edges, so its clipping cuts nothing off. */
+function insideOf(frame: FrameNode): boolean {
+  const box = frame.absoluteBoundingBox;
+  if (!box) return false;
+  const near = 0.5;
+  return frame.children.every((child) => {
+    const drawn = 'absoluteRenderBounds' in child ? child.absoluteRenderBounds : child.absoluteBoundingBox;
+    return !drawn || (drawn.x >= box.x - near && drawn.y >= box.y - near && drawn.x + drawn.width <= box.x + box.width + near && drawn.y + drawn.height <= box.y + box.height + near);
+  });
+}
+
+/** A wrapper that only holds shapes: no paint, effects, clipping or masking of its own, so taking it away changes nothing. */
+function plainWrapper(node: SceneNode): boolean {
+  if (node.type !== 'GROUP' && node.type !== 'FRAME') return false;
+  if ('isMask' in node && node.isMask) return false;
+  if (node.type === 'FRAME' && ((Array.isArray(node.fills) && node.fills.some((paint) => paint.visible !== false)) || node.strokes.length)) return false;
+  // A clipping frame (a nested <svg>) can go only when nothing inside reaches past its edges.
+  if (node.type === 'FRAME' && node.clipsContent && !insideOf(node)) return false;
+  if (node.effects.length || node.blendMode !== 'PASS_THROUGH' && node.blendMode !== 'NORMAL') return false;
+  return !node.children.some((child) => 'isMask' in child && child.isMask);
+}
+
+/**
+ * Figma's SVG import wraps the shapes in a Group and a Frame for each <g> and nested <svg> ("address book > Group >
+ * Frame > Vector"). Those empty wrappers are taken away, so the item is just its frame with the vectors in it, each
+ * kept exactly where it was (and as faint, should a wrapper have been see-through). Wrappers that do something
+ * (clip, mask, paint) stay.
+ */
+function flattenLayers(root: FrameNode) {
+  // Groups have no space of their own: their children are placed in the nearest frame above them.
+  const space = (node: BaseNode): SceneNode => {
+    let at = node as SceneNode;
+    while (at.type === 'GROUP' && at.parent) at = at.parent as SceneNode;
+    return at;
+  };
+  // Innermost first: each wrapper's own wrappers are gone before its shapes move up a level.
+  const lift = (parent: FrameNode | GroupNode) => {
+    for (const child of [...parent.children]) {
+      if (!plainWrapper(child)) continue;
+      const wrapper = child as FrameNode | GroupNode;
+      lift(wrapper);
+      const index = parent.children.indexOf(wrapper);
+      const toSpace = invert(space(parent).absoluteTransform as Affine);
+      const fade = wrapper.opacity;
+      const kids = [...wrapper.children].map((kid) => ({ kid, place: multiply(toSpace, kid.absoluteTransform as Affine) }));
+      kids.forEach(({ kid, place }, offset) => {
+        parent.insertChild(index + offset, kid);
+        kid.relativeTransform = place;
+        if (fade < 1 && 'opacity' in kid) kid.opacity = kid.opacity * fade;
+      });
+      if (!wrapper.removed) wrapper.remove();
+    }
+  };
+  try {
+    lift(root);
+  } catch {
+    // A shape Figma would not move: the item still works, just with its wrappers.
+  }
 }
 
 /** Containers a dropped item can go inside: a frame, component or section, but never an item this plugin added. */
@@ -399,7 +483,194 @@ figma.on('drop', (event: DropEvent) => {
 /** What is selected, for the panel's Swap: how many layers, and whether the first is a frame to add into. */
 function sendSelection() {
   const selection = figma.currentPage.selection.filter((node) => node.type !== 'SECTION');
-  post({ type: 'selection', count: selection.length, frame: isContainer(figma.currentPage.selection[0]) });
+  post({ type: 'selection', count: selection.length, frame: isContainer(figma.currentPage.selection[0]), items: selectedItems().length });
 }
 figma.on('selectionchange', sendSelection);
 figma.on('currentpagechange', sendSelection);
+
+// ──────────────────────────────────────────────────────────────── recolour and set board
+
+/** At most this many items are recoloured or put on a board at once, so a huge selection can't freeze Figma. */
+const MAX_ITEMS = 500;
+
+/**
+ * The Motvin items in the selection: the selected items themselves, and the items inside selected frames and
+ * sections (so selecting "Motvin · Icons" takes all of them). In canvas order: top to bottom, then left to right.
+ */
+function selectedItems(): FrameNode[] {
+  const found = new Map<string, FrameNode>();
+  for (const node of figma.currentPage.selection) {
+    if (found.size >= MAX_ITEMS) break;
+    if (isMotvinItem(node) && node.type === 'FRAME') found.set(node.id, node);
+    else if ('findAll' in node)
+      for (const inner of node.findAll((child) => child.type === 'FRAME' && isMotvinItem(child))) {
+        if (found.size >= MAX_ITEMS) break;
+        found.set(inner.id, inner as FrameNode);
+      }
+  }
+  const box = (node: SceneNode) => node.absoluteBoundingBox ?? { x: 0, y: 0, width: 0, height: 0 };
+  return [...found.values()].sort((a, b) => Math.round(box(a).y - box(b).y) || box(a).x - box(b).x);
+}
+
+function rgbOf(hex: string): RGB {
+  const bare = hex.replace('#', '');
+  return { r: parseInt(bare.slice(0, 2), 16) / 255, g: parseInt(bare.slice(2, 4), 16) / 255, b: parseInt(bare.slice(4, 6), 16) / 255 };
+}
+
+type Painted = SceneNode & MinimalFillsMixin & MinimalStrokesMixin;
+const painted = (node: SceneNode): node is Painted => 'fills' in node && 'strokes' in node;
+const solids = (paints: readonly Paint[] | typeof figma.mixed) => (Array.isArray(paints) ? (paints as Paint[]) : []).filter((paint) => paint.visible !== false);
+
+/**
+ * The item's shapes, or null when it has colours of its own to keep: more than one colour, or a gradient or image
+ * (colour logos, 3D icons, colour illustrations).
+ */
+function oneColorShapes(item: FrameNode): Painted[] | null {
+  const shapes = item.findAll((node) => painted(node) && node.type !== 'FRAME' && node.type !== 'GROUP') as Painted[];
+  const colours = new Set<string>();
+  for (const shape of shapes)
+    for (const paint of [...solids(shape.fills), ...solids(shape.strokes)]) {
+      if (paint.type !== 'SOLID') return null;
+      colours.add(`${paint.color.r.toFixed(3)},${paint.color.g.toFixed(3)},${paint.color.b.toFixed(3)}`);
+    }
+  return colours.size <= 1 ? shapes : null;
+}
+
+/** Repaints each one-colour item: its fills and strokes in the new colour, keeping their opacity and where they are. */
+function recolor(hex: string) {
+  const items = selectedItems();
+  if (!items.length) {
+    post({ type: 'place-failed', message: 'Select Motvin items on the canvas first.' });
+    return;
+  }
+  const color = rgbOf(hex);
+  let count = 0;
+  for (const item of items) {
+    const shapes = oneColorShapes(item);
+    if (!shapes) continue;
+    const paint = (paints: readonly Paint[] | typeof figma.mixed) =>
+      (Array.isArray(paints) ? (paints as Paint[]) : []).map((each) => (each.type === 'SOLID' ? { ...each, color } : each));
+    for (const shape of shapes) {
+      if (Array.isArray(shape.fills) && shape.fills.length) shape.fills = paint(shape.fills);
+      if (shape.strokes.length) shape.strokes = paint(shape.strokes);
+    }
+    count++;
+  }
+  figma.commitUndo();
+  post({ type: 'recolored', count, kept: items.length - count });
+}
+
+const FONT = 'Inter';
+const INK = { r: 0.067, g: 0.067, b: 0.067 };
+const MUTED = { r: 0.42, g: 0.42, b: 0.44 };
+const BOARD = { r: 0.957, g: 0.957, b: 0.965 };
+const CELL = { r: 1, g: 1, b: 1 };
+
+function label(characters: string, size: number, style: 'Regular' | 'Medium' | 'Semi Bold', color: RGB): TextNode {
+  const node = figma.createText();
+  node.fontName = { family: FONT, style };
+  node.fontSize = size;
+  node.characters = characters;
+  node.fills = [{ type: 'SOLID', color }];
+  return node;
+}
+
+function stack(direction: 'VERTICAL' | 'HORIZONTAL', spacing: number): FrameNode {
+  const frame = figma.createFrame();
+  frame.layoutMode = direction;
+  frame.itemSpacing = spacing;
+  frame.primaryAxisSizingMode = 'AUTO';
+  frame.counterAxisSizingMode = 'AUTO';
+  frame.fills = [];
+  frame.clipsContent = false;
+  return frame;
+}
+
+const libraryOf = (node: FrameNode): Library | null => {
+  try {
+    return (JSON.parse(node.getPluginData(ITEM_KEY)) as { library?: Library }).library ?? null;
+  } catch {
+    return null;
+  }
+};
+const BOARD_TITLE: Record<Library, string> = { icons: 'Icon set', logos: 'Logo set', illustrations: 'Illustration set' };
+
+/**
+ * A board of copies of the selected items: a title, how many there are, then a grid of white cells, each with the
+ * item centred and its name under it. Placed to the right of the selection; the originals are left where they are.
+ */
+async function setBoard(items: FrameNode[]): Promise<FrameNode> {
+  await Promise.all(['Regular', 'Medium', 'Semi Bold'].map((style) => figma.loadFontAsync({ family: FONT, style })));
+  const beside = selectionBounds();
+  const libraries = new Set(items.map(libraryOf).filter(Boolean) as Library[]);
+  const only = libraries.size === 1 ? [...libraries][0] : null;
+  const title = only ? BOARD_TITLE[only] : 'Asset set';
+  const biggest = Math.max(...items.map((item) => Math.max(item.width, item.height)));
+  const cell = Math.max(96, Math.ceil(biggest + 48));
+  const columns = Math.min(items.length, cell > 300 ? 3 : cell > 160 ? 4 : 6);
+  const gap = 12;
+
+  const board = stack('VERTICAL', 32);
+  board.name = `${title} · ${items.length}`;
+  board.fills = [{ type: 'SOLID', color: BOARD }];
+  board.cornerRadius = 24;
+  board.paddingTop = 40;
+  board.paddingBottom = board.paddingLeft = board.paddingRight = 32;
+
+  const header = stack('VERTICAL', 6);
+  header.name = 'Title';
+  header.appendChild(label(title, 28, 'Semi Bold', INK));
+  const what = only ? `${items.length} ${LIBRARY_LABEL[only].toLowerCase()}` : `${items.length} items`;
+  header.appendChild(label(`${what} · from Motvin`, 16, 'Medium', MUTED));
+  board.appendChild(header);
+
+  const grid = stack('HORIZONTAL', gap);
+  grid.name = 'Items';
+  grid.layoutWrap = 'WRAP';
+  grid.counterAxisSpacing = gap;
+  grid.resize(columns * cell + (columns - 1) * gap, 100);
+  // resize() fixes both sides: let the height follow the rows again.
+  grid.primaryAxisSizingMode = 'FIXED';
+  grid.counterAxisSizingMode = 'AUTO';
+  board.appendChild(grid);
+
+  for (const item of items) {
+    const card = stack('VERTICAL', 12);
+    card.name = item.name;
+    card.fills = [{ type: 'SOLID', color: CELL }];
+    card.cornerRadius = 16;
+    card.paddingTop = card.paddingBottom = 20;
+    card.paddingLeft = card.paddingRight = 10;
+    card.primaryAxisAlignItems = 'CENTER';
+    card.counterAxisAlignItems = 'CENTER';
+    card.resize(cell, cell);
+    card.primaryAxisSizingMode = 'AUTO';
+    card.counterAxisSizingMode = 'FIXED';
+    const art = stack('VERTICAL', 0);
+    art.name = 'Art';
+    art.primaryAxisAlignItems = 'CENTER';
+    art.counterAxisAlignItems = 'CENTER';
+    art.resize(biggest, biggest);
+    art.primaryAxisSizingMode = 'FIXED';
+    art.counterAxisSizingMode = 'FIXED';
+    art.appendChild(item.clone());
+    card.appendChild(art);
+    const name = label(item.name, 12, 'Medium', MUTED);
+    card.appendChild(name);
+    name.layoutAlign = 'STRETCH';
+    name.textAlignHorizontal = 'CENTER';
+    name.textAutoResize = 'HEIGHT';
+    name.textTruncation = 'ENDING';
+    name.maxLines = 2;
+    grid.appendChild(card);
+  }
+
+  figma.currentPage.appendChild(board);
+  const center = figma.viewport.center;
+  const start = beside ? { x: Math.round(beside.x + beside.width + 80), y: Math.round(beside.y) } : { x: Math.round(center.x - board.width / 2), y: Math.round(center.y - board.height / 2) };
+  board.x = freeX(start.x, start.y, board.width, board.height, 80, null, [], [board]);
+  board.y = start.y;
+  figma.currentPage.selection = [board];
+  showIfHidden([board]);
+  return board;
+}

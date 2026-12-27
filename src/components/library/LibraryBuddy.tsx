@@ -68,6 +68,10 @@ import {
   type BuddyContext,
 } from '@/lib/library/buddy/resolve';
 import { useToast } from './Toast';
+import { scrollResultsToTop } from './libraryScroll';
+
+/** Dispatch on window to open Buddy from elsewhere on the library page. */
+export const OPEN_LIBRARY_BUDDY_EVENT = 'mi-open-library-buddy';
 
 /**
  * Motvin Buddy on the icons, logos and illustrations pages.
@@ -314,19 +318,29 @@ export function LibraryBuddy({ config, stats, params, setParams, results, global
     setOpen(true);
   };
 
-  // Sit in the grid's own corner, the right gap matching the bottom one. The corner is the panel's
-  // border line (its inner box sits inside 42px of white padding) while the panel is docked; once it's
-  // a drawer, the window's edge.
+  // Other parts of the page (the promo card above the grid) open Buddy with this event.
+  // (openBuddy only calls state setters, so repeating them here keeps the listener stable.)
+  useEffect(() => {
+    const onOpen = () => {
+      setHour(new Date().getHours());
+      setHistory(readLibraryHistory());
+      setDimmed(true);
+      setRestGlow(true);
+      setOpen(true);
+    };
+    window.addEventListener(OPEN_LIBRARY_BUDDY_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_LIBRARY_BUDDY_EVENT, onOpen);
+  }, []);
+
+  // Sit in the grid's own corner, the right gap matching the bottom one. The Filters column sits on the
+  // left, so the corner is the main column's right edge (inside its scrollbar) at every size.
   useEffect(() => {
     const main = document.getElementById('discover');
     if (!main) return;
     let recheck = 0;
     const place = () => {
-      const panel = document.querySelector<HTMLElement>('.mi-right-panel');
-      const docked = panel && getComputedStyle(panel).position !== 'fixed';
-      const line = docked ? [...panel.querySelectorAll<HTMLElement>('.mi-right-panel-inner')].find((el) => el.offsetWidth > 0) : null;
       const rect = main.getBoundingClientRect();
-      const corner = line ? line.getBoundingClientRect().left : rect.left + main.clientWidth;
+      const corner = rect.left + main.clientWidth;
       const edge = Math.max(0, window.innerWidth - corner);
       document.documentElement.style.setProperty('--mi-buddy-edge', `${Math.round(edge)}px`);
       // The cookie banner (a first visit, bottom right) would cover the button: it rises above it while
@@ -673,7 +687,7 @@ export function LibraryBuddy({ config, stats, params, setParams, results, global
         if (resultsRef.current.key === key && !resultsRef.current.loading && current.sort === next.sort)
           window.setTimeout(finishWatching, 0);
         setParams(action.patch);
-        document.getElementById('grid-scroll')?.scrollTo({ top: 0 });
+        scrollResultsToTop();
       } else {
         // Go once the answer has settled into the chat, so it moves along with it (effect below).
         setMove({ category: action.category, patch: action.patch ?? {}, lineId });

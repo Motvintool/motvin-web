@@ -1,0 +1,129 @@
+/* Motvin Studio colour tokens, light and dark (like Spline). The home (studio-home.css)
+   and the editor (icon-studio.css) take every surface, edge and text colour from these.
+   The theme is picked in Settings, the account menu or the editor's View menu, and set
+   as html[data-studio-theme] (see src/lib/studio/theme.ts). */
+
+:is(.sth-app, .sth-gate, .mvs-app) {
+  color-scheme: light;
+  --st-surface: #fff;
+  --st-surface-rgb: 255, 255, 255;
+  --st-raised: #fff;
+  --st-menu-hover: #f3f4f6;
+  /* The picked button inside a grey toggle track. */
+  --st-chip: #fff;
+  /* Behind dialogs and the phone menu. */
+  --st-scrim: rgba(11, 12, 14, 0.32);
+  --st-menu-sep: #ecedef;
+  --st-page: #fafafb;
+  --st-tint: #f4f4f5;
+  --st-stage: #f0f0f1;
+  --st-field: #f3f4f6;
+  --st-field-hover: #eceef1;
+  --st-field-press: #e6e8ec;
+  --st-edge: #ecedef;
+  --st-edge-strong: #d6d8dd;
+  --st-line: #c4c6cc;
+  --st-ink: #0b0c0e;
+  --st-ink-rgb: 11, 12, 14;
+  --st-text: #3d3f46;
+  --st-text-2: #5b5e66;
+  --st-muted: #8a8f9a;
+  --st-placeholder: #9a9ca3;
+  --st-solid: #0b0c0e;
+  --st-solid-hover: #2a2b31;
+  --st-disabled: #cfd2d7;
+  --st-success: #1f7a3a;
+  --st-shadow-rgb: 11, 12, 14;
+  --st-shadow-k: 1;
+  --st-danger: #c23030;
+  --st-danger-soft: #fdeeee;
+  --st-danger-soft2: #fbe1e1;
+  --st-accent-tint: #e9e6ff;
+  /* Purple: the editor's and the home's (a touch softer); brighter in dark so it reads on grey. */
+  --st-accent: #5b4cf5;
+  --st-accent-rgb: 91, 76, 245;
+  --st-accent-2: #6555dc;
+  --st-accent-2-rgb: 101, 85, 220;
+  --st-accent-top: #7262e6;
+  --st-accent-press: #5a47d6;
+  /* Filled purple buttons (Create, Copy SVG). */
+  --st-btn-top: #7262e6;
+  --st-btn: #6555dc;
+  --st-btn-edge: #5a47d6;
+  /* The icon artboard and its pixel grid. */
+  --st-board: #fff;
+  --st-grid: #f4f4f5;
+  --st-grid-strong: #ecedef;
+  /* What `currentColor` icons are drawn in on screen (thumbnails, canvas, previews). */
+  --st-icon-ink: #0b0c0e;
+}
+
+html[data-studio-theme='dark'] :is(.sth-app, .sth-gate, .mvs-app) {
+  color-scheme: dark;
+  --st-surface: #1e1f22;
+  --st-surface-rgb: 30, 31, 34;
+  --st-raised: #262729;
+  --st-menu-hover: #333438;
+  --st-chip: #6b6c75;
+  --st-scrim: rgba(0, 0, 0, 0.6);
+  --st-menu-sep: rgba(255, 255, 255, 0.08);
+  --st-page: #1a1b1e;
+  --st-tint: #2a2b2f;
+  --st-stage: #2b2c30;
+  --st-field: #2a2b2f;
+  --st-field-hover: #313237;
+  --st-field-press: #393a40;
+  --st-edge: #2e2f34;
+  --st-edge-strong: #3f4047;
+  --st-line: #4f5058;
+  --st-ink: #ececee;
+  --st-ink-rgb: 236, 236, 238;
+  --st-text: #d4d5d9;
+  --st-text-2: #b0b2b9;
+  --st-muted: #8e919a;
+  --st-placeholder: #73767e;
+  --st-solid: #3a3b41;
+  --st-solid-hover: #45464d;
+  --st-disabled: #4a4b52;
+  --st-success: #4ade80;
+  --st-shadow-rgb: 0, 0, 0;
+  --st-shadow-k: 2;
+  --st-danger: #ff6b6b;
+  --st-danger-soft: rgba(255, 92, 92, 0.12);
+  --st-danger-soft2: rgba(255, 92, 92, 0.18);
+  --st-accent-tint: rgba(139, 124, 255, 0.24);
+  --st-accent: #8b7cff;
+  --st-accent-rgb: 139, 124, 255;
+  --st-accent-2: #8b7cff;
+  --st-accent-2-rgb: 139, 124, 255;
+  --st-accent-top: #9c8fff;
+  --st-accent-press: #7a6af5;
+  --st-btn-top: #6e60ea;
+  --st-btn: #5f50dc;
+  --st-btn-edge: #5546cf;
+  --st-board: #232428;
+  --st-grid: rgba(255, 255, 255, 0.05);
+  --st-grid-strong: rgba(255, 255, 255, 0.1);
+  --st-icon-ink: #ececee;
+}
+
+html[data-studio-theme='dark'] body:has(.sth-app, .sth-gate, .mvs-app) { background: #1e1f22; }
+
+/* Dark menus like Framer's: a raised grey panel with a thin light edge and a deep, soft shadow. */
+html[data-studio-theme='dark'] :is(.sth-pop, .mvs-menu-pop, .mvs-appmenu-pop, .mvs-ctx, .mvs-zoom-pop) {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+/* Picked toggles in dark use the Figma plugins' switch thumb: a lighter grey, a soft shadow and
+   a thin top highlight, with the picked item in full ink (plugins' .modes / .segment .on). */
+html[data-studio-theme='dark'] .mvs-app .mvs-mode button.is-on {
+  color: var(--st-ink);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+html[data-studio-theme='dark'] :is(.mvs-seg, .sth-seg) button.is-on {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+html[data-studio-theme='dark'] .mvs-side-tabs button.is-on {
+  background: var(--st-chip);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
