@@ -65,6 +65,14 @@ const paths = {
   shuffle: <><path d="M3 17h4.5l9-10H21" /><path d="M3 7h4.5l2.6 2.9" /><path d="M13.9 14.1l2.6 2.9H21" /><path d="m18 4 3 3-3 3" /><path d="m18 14 3 3-3 3" /></>,
   // Swap: two arrows passing each other, sharp like the rest: this replaces that.
   swap: <><path d="M4 8h15" /><path d="m15.5 4.5 3.5 3.5-3.5 3.5" /><path d="M20 16H5" /><path d="m8.5 12.5-3.5 3.5 3.5 3.5" /></>,
+  // Recolour: a paint drop, its lower half filled with the new colour.
+  recolor: <><path d="M12 3 6.2 11.2A7 7 0 1 0 17.8 11.2Z" /><path d="M5.2 14.5h13.6A7 7 0 0 1 5.2 14.5Z" fill="currentColor" stroke="none" /></>,
+  // Set board: a square board split into four cells.
+  board: <path d="M4 4h16v16H4zM12 4v16M4 12h16" />,
+  party: <><path d="M3.5 20.5 8.5 5.5l10 10Z" /><path d="M14 3v3M18 10h3M16.5 7.5 19.5 4.5" /></>,
+  // The open-link arrow: flat-cut ends, crisp and pointed.
+  arrow: <path d="M6 18 18 6M8 6h10v10" stroke-linecap="butt" />,
+  instagram: <><rect x="4" y="4" width="16" height="16" rx="5" /><circle cx="12" cy="12" r="3.8" /><path d="M16.8 7.2h.01" /></>,
   up: <path d="M12 19V5M6 11l6-6 6 6" />,
   play: <path d="M7 4.5v15L19.5 12Z" />,
   grid: <><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></>,

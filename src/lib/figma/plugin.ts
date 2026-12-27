@@ -41,7 +41,7 @@ export const FIGMA_PLUGINS: FigmaPlugin[] = [
     tagline: 'Every icon, brand logo and illustration, as clean vectors.',
     highlights: ['390,000+ icons', '10,000+ logos', '600+ illustrations'],
     url: 'https://www.figma.com/community/plugin/1709218576743080298',
-    status: 'review',
+    status: 'live', // approved 2026-12-27
     cover: '/ASSET/plugins/icons-cover.png',
     video: '/ASSET/plugins/icons-promo.mp4',
   },

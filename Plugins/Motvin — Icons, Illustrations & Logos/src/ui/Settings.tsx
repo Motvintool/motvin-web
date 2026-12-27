@@ -82,17 +82,12 @@ export function Settings({ prefs, changePrefs, email, canReset, onReset, onOpenS
               <span>{email ? 'Sign out' : 'Sign in'}</span>
             </button>
           </div>
-          {email ? (
-            <p class="settings-account">
-              <span class="avatar" aria-hidden="true">{email.charAt(0).toUpperCase()}</span>
-              <span>{email}</span>
-            </p>
-          ) : null}
-
+          {/* The settings sit in a grey panel that fades in from clear, as in the account menu (and Inspiration). */}
+          <div class="settings-panel">
           <div class="setting stacked">
             <span class="setting-text">
               <strong>Canvas layout</strong>
-              <span>{prefs.layout === 'free' ? 'Loose on the canvas, in rows' : 'A section for each library: icons, logos, illustrations'}</span>
+              <span>{prefs.layout === 'free' ? 'Loose on the canvas, in rows' : 'A section for each library'}</span>
             </span>
             <div class="segment" role="radiogroup" aria-label="Canvas layout">
               {([
@@ -150,6 +145,7 @@ export function Settings({ prefs, changePrefs, email, canReset, onReset, onOpenS
             <Icon name="reset" size={15} />
             Reset plugin
           </button>
+          </div>
         </div>
       ) : null}
     </div>
