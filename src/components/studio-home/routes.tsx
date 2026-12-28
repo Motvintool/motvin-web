@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { IconStudio, type StudioFileRef } from '@/components/studio/IconStudio';
 import { blankIcon, createFile, getFile, readSettings } from '@/lib/studio/files';
+import { flattened } from '@/lib/studio/flatten';
 import { inPixelUnits, linkedGradientsFilled, stylesAsAttributes } from '@/lib/studio/pixelUnits';
 import { textToLayers } from '@/lib/studio/svgText';
 import { decodeValue, slugName, takeHandoff } from '@/lib/studio/share';
@@ -61,7 +62,7 @@ function LinkToFile({
       // A resized library drawing opens at its picked size and stroke, in pixels (an icon at 80 × 80 with stroke 3, an
       // illustration at 55), with what the editor reads: colours from styles, linked gradients' colours, and words as
       // Motvin text (as Import SVG does).
-      const drawing = svg ? await textToLayers(inPixelUnits(linkedGradientsFilled(stylesAsAttributes(svg)))) : null;
+      const drawing = svg ? inPixelUnits(await textToLayers(linkedGradientsFilled(stylesAsAttributes(svg)))) : null;
       const f = await createFile(owner, {
         name: slugName(name || (svg ? 'icon' : 'untitled')) || 'icon',
         source: drawing ? prettifySvg(drawing) : blankIcon(defaultSize, defaultStroke),
@@ -99,9 +100,10 @@ function FileLoader({ owner, id }: { owner: string; id: string }) {
             effectStyles: f.effectStyles,
             variables: f.variables,
             reference: f.reference,
-            source: f.source,
-            frames: f.frames,
-            pages: f.pages,
+            // An imported drawing's shapes at their real place and size, so they can be picked and measured.
+            source: flattened(f.source),
+            frames: f.frames?.map((x) => ({ ...x, source: flattened(x.source) })),
+            pages: f.pages?.map((p) => ({ ...p, frames: p.frames.map((x) => ({ ...x, source: flattened(x.source) })) })),
             pageId: f.pageId,
             name: f.name,
             projectId: f.projectId,

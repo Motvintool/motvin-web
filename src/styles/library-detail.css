@@ -1,0 +1,250 @@
+/* ══ Item detail view: the compact card ═══════════════════════════════════
+   Preview and quick controls side by side, everything deeper in Studio.
+   Buttons, chips and cards keep their look from library.css and
+   library-layout.css; this file only lays them out. Loaded after both. */
+
+/* ── The card and the buttons beside it ── */
+@media (min-width: 1081px) {
+  body:not(.mi-full) #detail-modal { padding: 32px 0; }
+  body:not(.mi-full) #detail-modal .mi-d-card {
+    width: 920px;
+    height: auto;
+    max-height: none;
+    /* Centred; a card taller than the window starts at the top and scrolls. */
+    margin: auto;
+    border-radius: 24px;
+  }
+  body:not(.mi-full) #detail-modal .mi-new-scroll-area { height: auto; overflow: visible; }
+  body:not(.mi-full) #detail-modal .mi-detail-nav-btn {
+    top: 50%;
+    bottom: auto;
+    display: block;
+    width: 24px;
+    height: 64px;
+    border-radius: 0;
+    background: none;
+    backdrop-filter: none;
+    box-shadow: none;
+    transform: translateY(-50%);
+  }
+  body:not(.mi-full) #detail-modal .mi-detail-nav-btn img { width: 24px; height: 64px; }
+  body:not(.mi-full) #detail-modal .mi-detail-nav-btn--previous { left: calc(50% - 460px - 56px); }
+  body:not(.mi-full) #detail-modal .mi-detail-nav-btn--next { right: calc(50% - 460px - 56px); }
+  body:not(.mi-full) #detail-modal .float-close { position: absolute; top: 0; right: -66px; display: flex !important; }
+  body:not(.mi-full) #detail-modal .topbar-close { display: none !important; }
+  #detail-modal #btn-expand { display: flex; }
+}
+
+/* ── Body ── */
+html body .mi-new-body.mi-d-body {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  height: auto;
+  width: 100%;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 4px 24px 24px;
+  box-sizing: border-box;
+}
+.mi-d-top { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 28px; }
+.mi-d-body .mi-d-canvas {
+  height: 100%;
+  min-height: 320px;
+  background: #f4f4f4;
+}
+html body .mi-d-body .mi-d-canvas { border-radius: 16px; }
+.mi-d-body .mi-d-canvas.is-grid {
+  background:
+    linear-gradient(to right, rgba(15, 17, 22, 0.08) 1px, transparent 1px) -1px -1px / 10px 10px,
+    linear-gradient(to bottom, rgba(15, 17, 22, 0.08) 1px, transparent 1px) -1px -1px / 10px 10px,
+    #f4f4f4;
+}
+.mi-d-canvas .mi-new-canvas-inner > svg { width: var(--mi-d-visual); height: var(--mi-d-visual); }
+.mi-d-canvas .mi-new-canvas-inner img { display: block; max-width: 100%; object-fit: contain; }
+
+/* ── Name, source, tags ── */
+.mi-d-side { display: flex; flex-direction: column; min-width: 0; }
+.mi-d-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.mi-d-head h2 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: #0f1116;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html body .mi-d-body .mi-new-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 16px;
+  box-sizing: border-box;
+  text-decoration: none;
+  white-space: nowrap;
+}
+/* Edit in Studio: the same button as "Ask Buddy" (.mi-promo-cta in library-layout.css). */
+html body .mi-modal .mi-d-body a.mi-edit-in-studio {
+  position: relative;
+  height: 36px;
+  padding: 0 14px 0 12px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 8px;
+  background: #11023b;
+  box-shadow: inset 0 -6px 20px rgba(130, 71, 255, 0.32);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 500;
+  isolation: isolate;
+  transition: box-shadow 0.3s ease-out, scale 160ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+html body .mi-modal .mi-d-body a.mi-edit-in-studio:hover {
+  background: #11023b;
+  box-shadow: inset 0 -8px 32px rgba(130, 71, 255, 0.6);
+}
+html body .mi-modal .mi-d-body a.mi-edit-in-studio:focus-visible { outline: 2px solid #6555dc; outline-offset: 2px; }
+html body .mi-edit-in-studio:hover .mi-promo-cta-sparkles i { animation-duration: 1.8s; }
+.mi-d-side .mi-new-badges { margin-top: 8px; }
+html body .mi-d-body .mi-new-tags { display: flex; flex-wrap: wrap; max-height: 58px; margin-top: 8px; overflow: hidden; }
+
+/* ── Quick controls ── */
+.mi-d-controls { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 8px; margin-top: 20px; }
+.mi-d-control { position: relative; }
+.mi-d-label { display: block; margin-bottom: 6px; color: #6b7280; font-size: 13px; font-weight: 500; line-height: 18px; }
+.mi-d-chip,
+.mi-d-reset {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  box-sizing: border-box;
+  border: 1px solid #ecedef;
+  border-radius: 10px;
+  background: #fff;
+  color: #0b0c0e;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: border-color 160ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+.mi-d-chip { gap: 6px; padding: 0 8px 0 10px; font: 600 13px/18px var(--font-manrope), Manrope, sans-serif; white-space: nowrap; }
+.mi-d-chip svg { color: #8a8f9a; }
+.mi-d-reset { justify-content: center; width: 36px; padding: 0; color: #55586a; }
+.mi-d-chip:hover,
+.mi-d-chip[aria-expanded='true'],
+.mi-d-reset:hover { border-color: #c9ccd3; }
+.mi-d-body :is(.mi-d-chip, .mi-d-reset):focus-visible { outline: 2px solid #6555dc; outline-offset: 2px; }
+.mi-d-swatch { width: 16px; height: 16px; box-sizing: border-box; border: 1px solid rgba(15, 17, 22, 0.14); border-radius: 5px; }
+.mi-d-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 280px;
+  padding: 16px;
+  box-sizing: border-box;
+  border: 1px solid #ecedef;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 12px 32px rgba(15, 17, 22, 0.14);
+}
+.mi-d-panel .mi-rp-slider-wrapper { margin-bottom: 14px; }
+.mi-d-panel .mi-new-quick button { font-size: 13px; }
+
+/* ── Export: SVG on one row, PNG on the next; copy on the left, download on the right ── */
+.mi-d-export { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 20px; }
+html body .mi-d-body .mi-d-export .mi-new-split-btn { width: auto; height: 40px; }
+html body .mi-d-body .mi-d-export :is(.mi-new-btn-green, .mi-new-btn-green-icon, .mi-new-btn-gray, .mi-new-btn-white-border, .mi-new-btn-white-border-right, .mi-d-plain) {
+  height: 40px;
+  font-size: 13px;
+}
+html body .mi-d-body .mi-d-export :is(.mi-new-btn-green, .mi-new-btn-gray) { gap: 8px; }
+/* The divider is an inner line, not a border: a border leaves light dots where it meets the top and bottom edges. */
+html body .mi-d-body .mi-d-export .mi-new-btn-green-icon {
+  width: 40px;
+  padding: 0;
+  border-left: 0;
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+html body .mi-d-body .mi-d-export .mi-new-btn-green-icon svg { width: 14px; height: 14px; }
+html body .mi-d-body .mi-d-export .mi-new-key { min-width: 20px; height: 20px; padding: 0 5px; font-size: 11px; }
+html body .mi-d-body .mi-d-export .mi-new-btn-gray { width: 100%; padding: 0 12px; white-space: nowrap; }
+html body .mi-d-body .mi-d-png #btn-download-png { flex: 1; padding: 0 12px; white-space: nowrap; }
+html body .mi-d-body .mi-d-png .mi-png-group { flex: none; width: auto; min-width: 0; }
+html body .mi-d-body .mi-d-png #btn-png-size { width: 78px; padding: 0; gap: 4px; color: #55586a; }
+/* Its menu is wider than the button, so the sizes aren't cut off. */
+html body .mi-d-body .mi-d-png #png-dropdown { right: 0; left: auto; width: 120px; min-width: 0; box-sizing: border-box; }
+html body .mi-d-body .mi-d-export .mi-category-menu-item { font-size: 13px; }
+html body .mi-d-body #btn-copy-fmt { width: 100%; min-height: 0; height: 40px; }
+.mi-d-plain {
+  box-sizing: border-box;
+  border: 1px solid #ecedef;
+  border-radius: 12px;
+  background: #fff;
+  color: #0b0c0e;
+  font: 600 13px/20px var(--font-manrope), Manrope, sans-serif;
+  white-space: nowrap;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: border-color 160ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+.mi-d-plain:hover { border-color: #d6d8dd; }
+/* Save and View code: text only, so the exports lead. */
+.mi-d-more { display: flex; gap: 4px; margin: 8px 0 0 -10px; }
+.mi-d-quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: #55586a;
+  font: 600 13px/20px var(--font-manrope), Manrope, sans-serif;
+  cursor: var(--ins-cursor-hand, pointer);
+  transition: background 150ms ease, color 150ms ease;
+}
+.mi-d-quiet:hover { background: #f3f3f4; color: #0b0c0e; }
+.mi-d-body :is(.mi-d-plain, .mi-d-quiet):focus-visible { outline: 2px solid #6555dc; outline-offset: 2px; }
+/* The bookmark is drawn white, for a dark button. */
+.mi-d-save img { width: 16px; height: 16px; filter: brightness(0); opacity: 0.65; }
+
+/* ── Code, similar, licence ── */
+html body .mi-d-body .mi-new-code-pre { height: auto; max-height: 200px; overflow-y: auto; -webkit-mask-image: none !important; mask-image: none !important; }
+.mi-d-foot { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 32px; padding-top: 20px; border-top: 1px solid #ecedef; }
+.mi-d-foot .mi-new-similar-block { min-width: 0; margin-top: 0; }
+.mi-d-foot h3 { margin-top: 0; }
+html body .mi-d-body .mi-d-foot h3 { font-size: 12px; font-weight: 500; line-height: 17px; letter-spacing: 0.04em; color: #8a8f9a; }
+/* The 18 similar ones in small boxes: three rows of six, as tall as the licence beside them.
+   Where it's narrow, the first 12 in three rows of four. */
+.mi-d-foot .mi-new-similar { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-rows: 66px; gap: 10px; padding-bottom: 0; overflow: visible; }
+html body .mi-d-foot .mi-similar-item { width: auto; min-width: 0; height: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 0; }
+
+@media (max-width: 900px) {
+  .mi-d-foot .mi-new-similar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  html body .mi-d-foot .mi-similar-item:nth-child(n + 13) { display: none; }
+}
+
+/* ── Tablet and phone: one column, the preview first ── */
+@media (max-width: 760px) {
+  html body .mi-new-body.mi-d-body { padding: 0 16px 20px; }
+  .mi-d-top { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .mi-d-body .mi-d-canvas { height: 260px; min-height: 0; }
+  .mi-d-foot { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  /* A panel spans the row, so none runs off the screen. */
+  .mi-d-control { position: static; }
+  .mi-d-panel { right: 0; left: 0; width: auto; }
+}
+@media (max-width: 480px) {
+  /* No keyboard here, and half a row each: short labels. */
+  .mi-d-body .mi-d-png .mi-d-wide,
+  html body .mi-d-body .mi-d-export .mi-new-key { display: none; }
+  .mi-d-head { flex-wrap: wrap; gap: 8px; }
+  html body .mi-d-body .mi-edit-in-studio { order: 3; }
+}

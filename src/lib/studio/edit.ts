@@ -57,6 +57,33 @@ export type EditResult = { source: string; select?: number[] };
 
 const shapesById = (doc: SvgDoc, ids: number[]) => ids.map((id) => doc.nodes[id]).filter((n): n is SvgNode => Boolean(n && SHAPE_TAGS.has(n.tag)));
 
+/**
+ * The shapes of the clips and masks on layers picked whole: they move, turn and size with their layer, or it would
+ * slide out from under its own clip. (Masks Studio makes itself are redrawn with their layer.)
+ */
+function clipShapes(doc: SvgDoc, ids: number[]): SvgNode[] {
+  if (!/\s(clip-path|mask)="url\(/.test(doc.source)) return [];
+  const picked = new Set(ids);
+  const whole = (n: SvgNode): boolean => picked.has(n.id) || (n.tag === 'g' && n.children.length > 0 && n.children.every((c) => whole(doc.nodes[c])));
+  const follows = new Map<string, boolean>();
+  for (const n of doc.nodes) {
+    for (const name of ['clip-path', 'mask']) {
+      const id = /^\s*url\(#([^)]+)\)/.exec(attr(n, name) ?? '')?.[1];
+      // (One shared with a layer that stays put stays too.)
+      if (id) follows.set(id, whole(n) && follows.get(id) !== false);
+    }
+  }
+  const out: SvgNode[] = [];
+  const walk = (n: SvgNode) => {
+    if (SHAPE_TAGS.has(n.tag)) out.push(n);
+    for (const c of n.children) walk(doc.nodes[c]);
+  };
+  for (const n of doc.nodes)
+    if ((n.tag === 'clipPath' || n.tag === 'mask') && follows.get(attr(n, 'id') ?? '') && attr(n, 'data-mvs-made') === undefined)
+      if (attr(n, n.tag === 'mask' ? 'maskContentUnits' : 'clipPathUnits') !== 'objectBoundingBox') walk(n);
+  return out;
+}
+
 function attrEdits(node: SvgNode, updates: Record<string, string>): TextEdit[] {
   return Object.entries(updates).map(([name, value]) => setAttrEdit(node, name, value));
 }
@@ -73,7 +100,7 @@ export function translateNodes(source: string, ids: number[], dx: number, dy: nu
   const doc = parseSvg(source);
   // Symbol copies move as wholes (their shapes are redrawn from the master).
   const { rest, edits } = moveInstances(doc, ids, dx, dy);
-  for (const n of shapesById(doc, rest))
+  for (const n of [...shapesById(doc, rest), ...clipShapes(doc, ids)])
     edits.push(
       ...attrEdits(
         n,
@@ -93,7 +120,7 @@ export function flipNodes(source: string, ids: number[], axis: 'h' | 'v'): strin
   const map = (p: Point): Point => (axis === 'h' ? [2 * cx - p[0], p[1]] : [p[0], 2 * cy - p[1]]);
   return applyEdits(
     source,
-    nodes.flatMap((n) => attrEdits(n, mapShape(n, map, true))),
+    [...nodes, ...clipShapes(doc, ids)].flatMap((n) => attrEdits(n, mapShape(n, map, true))),
   );
 }
 
@@ -846,7 +873,8 @@ export function resizeArtboard(source: string, left: number, top: number, w: num
       dy,
     );
     edits.push(...moved.edits);
-    for (const n of shapesById(doc, moved.rest))
+    const all = doc.shapes.map((n) => n.id);
+    for (const n of [...shapesById(doc, moved.rest), ...clipShapes(doc, all)])
       edits.push(
         ...attrEdits(
           n,
@@ -990,7 +1018,10 @@ export function setSelectionBox(source: string, ids: number[], next: { x: number
     const scaled = parseSvg(out);
     // Instances scale as wholes (their transform), so they keep following their main component, like Figma.
     const { rest, edits } = scaleInstances(scaled, ids, sx, sy, [box[0], box[1]]);
-    out = applyEdits(out, [...edits, ...shapesById(scaled, rest).flatMap((n) => attrEdits(n, scaleShape(n, sx, sy, [box[0], box[1]])))]);
+    out = applyEdits(out, [
+      ...edits,
+      ...[...shapesById(scaled, rest), ...clipShapes(scaled, ids)].flatMap((n) => attrEdits(n, scaleShape(n, sx, sy, [box[0], box[1]]))),
+    ]);
   }
   return translateNodes(out, ids, next.x - box[0], next.y - box[1]);
 }
@@ -1067,6 +1098,13 @@ export function rotateNodes(source: string, ids: number[], degrees: number, cent
       }
     }
     const awkward = [...boxes.keys()].filter((id) => doc.nodes[id].tag === 'rect' || doc.nodes[id].tag === 'ellipse');
+    // (A clip's own shapes just become paths.)
+    if (Math.abs(degrees) % 90 > 1e-9)
+      awkward.push(
+        ...clipShapes(doc, ids)
+          .filter((n) => n.tag === 'rect' || n.tag === 'ellipse')
+          .map((n) => n.id),
+      );
     if (awkward.length) out = convertToPath(out, awkward);
     // (All in one pass: one write per shape parsed the whole file again each time.)
     if (boxes.size) {
@@ -1083,7 +1121,7 @@ export function rotateNodes(source: string, ids: number[], degrees: number, cent
   const c: Point = center ?? [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
   // Instances turn as wholes, so they keep following their main component.
   const { rest, edits } = rotateInstances(doc, ids, degrees, c);
-  out = applyEdits(out, [...edits, ...shapesById(doc, rest).flatMap((n) => attrEdits(n, rotateShape(n, degrees, c)))]);
+  out = applyEdits(out, [...edits, ...[...shapesById(doc, rest), ...clipShapes(doc, ids)].flatMap((n) => attrEdits(n, rotateShape(n, degrees, c)))]);
   // Each shape keeps its angle; one back at 0° that was a rectangle or ellipse becomes one again.
   // (Every angle written in one pass: one write per shape parsed the whole file again each time, about half a
   // second a frame when turning 1,500 shapes.)

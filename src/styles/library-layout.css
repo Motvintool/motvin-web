@@ -3885,15 +3885,3 @@ html body .mi-modal .mi-new-btn-save-collection + .mi-new-btn {
   gap: 6px;
 }
 html body .mi-modal .mi-new-btn-save-collection svg { width: 16px; height: 16px; }
-/* Modal: "Edit in Studio" is a link styled like Find Similar. */
-html body .mi-modal a.mi-edit-in-studio {
-  display: inline-flex;
-  align-items: center;
-  height: 40px !important;
-  padding: 0 16px !important;
-  font-size: 14px !important;
-  font-weight: 500 !important;
-  text-decoration: none;
-  color: #0b0c0e;
-  white-space: nowrap;
-}

@@ -454,8 +454,6 @@ export function LibraryResults({
         globals={globals}
         saved={detailItem ? saved.savedIdSet.has(detailItem.id) : false}
         items={items}
-        savedIds={saved.savedIdSet}
-        query={params.query}
         onClose={() => setDetailId(null)}
         // Legacy: the detail modal's Save opens the collection picker so the
         // visitor can pick which folder — quicker than the card save, which
@@ -464,7 +462,6 @@ export function LibraryResults({
         onNavigate={navigateDetail}
         onToast={toast.show}
         onOpen={(item) => setDetailId(item.id)}
-        onCopyCard={handleCopy}
         onCategoryClick={(category) => {
           setDetailId(null);
           setParams({ categories: [category] });
