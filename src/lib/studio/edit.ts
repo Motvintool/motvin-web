@@ -1,4 +1,5 @@
 import { isFillLayers } from './fills';
+import { vectorLineWidth } from './files';
 import { textBox } from './text';
 import { instanceOf, moveInstances, rotateInstances, scaleInstances } from './symbols';
 import { multiply, parseTransform, type Matrix } from './transform';
@@ -518,7 +519,7 @@ export function convertToPath(source: string, ids: number[]): string {
 /** A line in a logo: a thin stroke of the current colour, round ends. */
 function lineLook(doc: SvgDoc): string {
   const [, , vw] = viewBoxOf(doc);
-  return ` fill="none" stroke="currentColor" stroke-width="${fmt(Math.max(1, vw / 128))}" stroke-linecap="round" stroke-linejoin="round"`;
+  return ` fill="none" stroke="currentColor" stroke-width="${fmt(vectorLineWidth(vw))}" stroke-linecap="round" stroke-linejoin="round"`;
 }
 
 function strokeLook(doc: SvgDoc): string {
@@ -641,7 +642,15 @@ export function closePath(source: string, nodeId: number): string {
 export type ColorUse = { attr: 'stroke' | 'fill'; value: string; count: number };
 
 /** Colours used on the root and every element below it. */
+const colorsMemo = new WeakMap<SvgDoc, ColorUse[]>();
+/** Every colour in the drawing with where it's used; worked out once per version of the file (the panels ask often). */
 export function listColors(doc: SvgDoc): ColorUse[] {
+  let out = colorsMemo.get(doc);
+  if (!out) colorsMemo.set(doc, (out = listColorsOf(doc)));
+  return out;
+}
+
+function listColorsOf(doc: SvgDoc): ColorUse[] {
   const map = new Map<string, ColorUse>();
   const scope = doc.root ? [doc.root, ...descendants(doc, doc.root)] : [];
   // A group's (or the <svg>'s) colour counts only if some shape paints with it: a shape setting its own (even "none")

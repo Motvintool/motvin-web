@@ -1,9 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
 import { IconStudio, type StudioFileRef } from '@/components/studio/IconStudio';
-import { getFile, readSettings } from '@/lib/studio/files';
+import { blankIcon, createFile, getFile, readSettings } from '@/lib/studio/files';
+import { inPixelUnits, linkedGradientsFilled, stylesAsAttributes } from '@/lib/studio/pixelUnits';
+import { textToLayers } from '@/lib/studio/svgText';
+import { decodeValue, slugName, takeHandoff } from '@/lib/studio/share';
+import { prettifySvg } from '@/lib/studio/tidy';
 import { StudioGate, useOwner } from './common';
 import { StudioHome } from './StudioHome';
 import { StudioSettings } from './StudioSettings';
@@ -18,6 +23,54 @@ export function StudioHomeRoute({ view, projectId }: { view: 'files' | 'favourit
 export function StudioSettingsRoute() {
   const { owner } = useOwner();
   return <StudioGate>{owner && <StudioSettings owner={owner} />}</StudioGate>;
+}
+
+/**
+ * /icons/studio?value=…&name=… (the library's Studio button, a shared link): the icon becomes a new file in My files
+ * and opens in the Studio editor, so it is the same editor everywhere (saved, versions, settings), like opening a
+ * shared Figma file as your own copy. Signs in first if needed.
+ */
+export function StudioLinkRoute({ value, keyId, name, tool }: { value: string | null; keyId: string | null; name: string | null; tool: 'logo' | null }) {
+  const { owner } = useOwner();
+  return <StudioGate>{owner && <LinkToFile owner={owner} value={value} keyId={keyId} name={name} tool={tool} />}</StudioGate>;
+}
+
+function LinkToFile({
+  owner,
+  value,
+  keyId,
+  name,
+  tool,
+}: {
+  owner: string;
+  value: string | null;
+  keyId: string | null;
+  name: string | null;
+  tool: 'logo' | null;
+}) {
+  const router = useRouter();
+  const made = useRef(false);
+  useEffect(() => {
+    // Once, even when React runs effects twice in development.
+    if (made.current) return;
+    made.current = true;
+    // A big drawing comes through storage (`key`), a small one in the address (`value`).
+    const svg = takeHandoff(keyId) ?? decodeValue(value);
+    const { defaultSize, defaultStroke } = readSettings();
+    void (async () => {
+      // A resized library drawing opens at its picked size and stroke, in pixels (an icon at 80 × 80 with stroke 3, an
+      // illustration at 55), with what the editor reads: colours from styles, linked gradients' colours, and words as
+      // Motvin text (as Import SVG does).
+      const drawing = svg ? await textToLayers(inPixelUnits(linkedGradientsFilled(stylesAsAttributes(svg)))) : null;
+      const f = await createFile(owner, {
+        name: slugName(name || (svg ? 'icon' : 'untitled')) || 'icon',
+        source: drawing ? prettifySvg(drawing) : blankIcon(defaultSize, defaultStroke),
+        ...(tool === 'logo' ? { tool: 'logo' as const } : {}),
+      });
+      router.replace(`/studio/icon/${f.id}`);
+    })();
+  }, [owner, value, keyId, name, tool, router]);
+  return <div className="sth-gate" aria-busy="true" />;
 }
 
 export function StudioFileRoute({ id }: { id: string }) {
@@ -53,7 +106,8 @@ function FileLoader({ owner, id }: { owner: string; id: string }) {
             name: f.name,
             projectId: f.projectId,
             showGrid: s.showGrid,
-            showPoints: s.showPoints,
+            // Points: View menu only (not a setting); on when a file opens.
+            showPoints: true,
           },
         });
       })
@@ -82,5 +136,5 @@ function FileLoader({ owner, id }: { owner: string; id: string }) {
         </div>
       </div>
     );
-  return <IconStudio key={state.file.id} initialValue={null} initialName={null} file={state.file} />;
+  return <IconStudio key={state.file.id} file={state.file} />;
 }

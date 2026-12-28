@@ -21,7 +21,7 @@ import {
   type EditorState,
 } from '@/lib/render/editor';
 import { isColorStyle } from '@/lib/render/svg';
-import { studioHref } from '@/lib/studio/share';
+import { studioHref, studioOpenHref } from '@/lib/studio/share';
 import { ModalPortal } from './ModalPortal';
 import { useRequireLogin } from './useRequireLogin';
 import { DETAIL_SHORTCUTS } from './shortcuts';
@@ -572,6 +572,7 @@ export function DetailModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- inlineReady bumps after fetch
     [item, editor, config.slug, inlineReady],
   );
+
 
   /**
    * Similar rail — port of renderSimilar() in motvin-icons.js. Scored against
@@ -1548,11 +1549,23 @@ export function DetailModal({
                   <button className="mi-new-btn" id="btn-find-similar">
                     Find Similar
                   </button>
-                  {config.slug === 'icons' && (
-                    // Opens this icon in Icons Studio at 24px, as the modal currently styles it.
+                  {(config.slug === 'icons' || svgSource) && (
+                    // Opens this in Studio as the modal styles it: its size becomes the artboard, its stroke and colours
+                    // stay. A logo or illustration opens on a free canvas (Logo mode).
                     <a
                       className="mi-new-btn mi-edit-in-studio"
-                      href={studioHref(currentSvgString(item, { ...editor, size: 24 }, 'icons'), item.name)}
+                      href={
+                        config.slug === 'icons'
+                          ? studioHref(currentSvgString(item, editor, 'icons'), item.name)
+                          : studioHref(svgSource, item.name, 'logo')
+                      }
+                      // A big drawing goes through storage on click, so the address stays short.
+                      onClick={(e) => {
+                        e.currentTarget.href =
+                          config.slug === 'icons'
+                            ? studioOpenHref(currentSvgString(item, editor, 'icons'), item.name)
+                            : studioOpenHref(svgSource, item.name, 'logo');
+                      }}
                       target="_blank"
                       rel="noopener"
                       title="Edit in Studio"

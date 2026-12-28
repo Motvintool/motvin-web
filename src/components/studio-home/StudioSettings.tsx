@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { setAutoBackup } from '@/lib/studio/driveSync';
 import { useAuth } from '@/components/shared/AuthProvider';
 import {
   countFiles,
@@ -13,8 +14,8 @@ import {
   writeSettings,
   type StudioSettings as Settings,
 } from '@/lib/studio/files';
-import { backupToDrive, connectDrive, disconnectDrive, driveAccount, driveAvailable, restoreFromDrive } from '@/lib/studio/google';
-import { ConfirmDialog, formatBytes, Toast, useToast, type ConfirmRequest } from './common';
+import { backupToDrive, connectDrive, disconnectDrive, driveAvailable } from '@/lib/studio/google';
+import { ConfirmDialog, DriveLogo, formatBytes, timeAgo, Toast, useDriveState, useNow, useToast, type ConfirmRequest } from './common';
 import { StudioShell } from './StudioShell';
 
 /** /studio/settings: account, editor defaults, storage and Google Drive. */
@@ -31,7 +32,9 @@ export function StudioSettings({ owner }: { owner: string }) {
   const [settings, setSettings] = useState<Settings>(() => readSettings());
   const [counts, setCounts] = useState({ all: 0, trash: 0 });
   const [usage, setUsage] = useState<{ used: number; quota: number } | null>(null);
-  const [drive, setDrive] = useState<string | null>(() => driveAccount());
+  const driveSync = useDriveState(owner);
+  const drive = driveSync.account;
+  const now = useNow();
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [toast, showToast] = useToast();
@@ -50,6 +53,8 @@ export function StudioSettings({ owner }: { owner: string }) {
   }, [load]);
 
   const save = (patch: Partial<Settings>) => setSettings(writeSettings(patch));
+  const [strokeText, setStrokeText] = useState<string | null>(null);
+  const [vectorText, setVectorText] = useState<string | null>(null);
 
   const run = async (label: string, job: () => Promise<string | void>) => {
     setBusy(label);
@@ -60,7 +65,6 @@ export function StudioSettings({ owner }: { owner: string }) {
       showToast((e as Error).message || 'Something went wrong. Try again.');
     } finally {
       setBusy(null);
-      setDrive(driveAccount());
     }
   };
 
@@ -114,10 +118,10 @@ export function StudioSettings({ owner }: { owner: string }) {
             <h2>Editor</h2>
             <div className="sth-field">
               <div>
-                <strong>New icon size</strong>
-                <small>The canvas and grid new icons start with.</small>
+                <strong>New artboard size</strong>
+                <small>For artboards you add to an icon (Icon mode).</small>
               </div>
-              <div className="sth-seg sth-seg--text" role="radiogroup" aria-label="New icon size">
+              <div className="sth-seg sth-seg--text" role="radiogroup" aria-label="New artboard size">
                 {SIZES.map((s) => (
                   <button
                     key={s}
@@ -134,8 +138,8 @@ export function StudioSettings({ owner }: { owner: string }) {
             </div>
             <div className="sth-field">
               <div>
-                <strong>New icon stroke</strong>
-                <small>Line width for new icons, in grid units.</small>
+                <strong>Blank icon line width</strong>
+                <small>How thick lines start in a blank icon from Templates.</small>
               </div>
               <input
                 className="sth-input sth-input--num"
@@ -143,24 +147,42 @@ export function StudioSettings({ owner }: { owner: string }) {
                 min={0.25}
                 max={8}
                 step={0.25}
-                value={settings.defaultStroke}
+                value={strokeText ?? settings.defaultStroke}
                 onChange={(e) => {
+                  // Free typing (the box may be empty for a moment); a valid number is saved as you type.
+                  setStrokeText(e.target.value);
                   const v = parseFloat(e.target.value);
                   if (v > 0 && v <= 8) save({ defaultStroke: v });
                 }}
+                onBlur={() => setStrokeText(null)}
+              />
+            </div>
+            <div className="sth-field">
+              <div>
+                <strong>Vector line width</strong>
+                <small>How thick lines start when you create a new vector.</small>
+              </div>
+              <input
+                className="sth-input sth-input--num"
+                type="number"
+                aria-label="Vector line width"
+                min={0.5}
+                max={64}
+                step={0.5}
+                value={vectorText ?? settings.vectorStroke}
+                onChange={(e) => {
+                  setVectorText(e.target.value);
+                  const v = parseFloat(e.target.value);
+                  if (v > 0 && v <= 64) save({ vectorStroke: v });
+                }}
+                onBlur={() => setVectorText(null)}
               />
             </div>
             <Toggle
               label="Show the pixel grid"
-              help="When a file opens. View → Grid switches it any time."
+              help="Shown when a file opens. You can turn it on or off in the View menu."
               on={settings.showGrid}
               onChange={(v) => save({ showGrid: v })}
-            />
-            <Toggle
-              label="Show points"
-              help="Path points on every element, not just the selected one."
-              on={settings.showPoints}
-              onChange={(v) => save({ showPoints: v })}
             />
           </section>
 
@@ -175,11 +197,11 @@ export function StudioSettings({ owner }: { owner: string }) {
                   {usage ? ` · ${formatBytes(usage.used)} used of ${formatBytes(usage.quota)} this browser allows` : ''}
                 </small>
               </div>
-              <span className="sth-badge">Coming soon</span>
             </div>
             <p className="sth-help">
-              Files stay on this computer, in this browser. They don&rsquo;t sync to your other devices yet, and clearing this site&rsquo;s data removes them.
-              Keep a backup in Google Drive or as a file.
+              {drive
+                ? 'Files are saved in this browser first, then synced with Google Drive, so they show up on every computer you sign in on.'
+                : 'Files are saved in this browser only: clearing this site’s data removes them. Connect Google Drive below to keep them safe and on every computer, or download a backup.'}
             </p>
             <div className="sth-actions">
               <button
@@ -241,18 +263,24 @@ export function StudioSettings({ owner }: { owner: string }) {
             <h2>Google Drive</h2>
             <div className="sth-service">
               <span className="sth-service-logo" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="22" height="22">
-                  <path fill="#0f9d58" d="M8 3h8l6 10h-8z" />
-                  <path fill="#4285f4" d="M22 13l-4 7H6l4-7z" />
-                  <path fill="#f4b400" d="M8 3l6 10-4 7-8-7z" opacity=".9" />
-                </svg>
+                <DriveLogo size={22} />
               </span>
               <div className="sth-service-text">
                 <strong>Google Drive</strong>
                 <small>
                   {drive
-                    ? `Connected as ${drive} for this visit`
-                    : 'Back up all your files to a “Motvin Studio” folder in your Drive, and bring them back on any computer. Studio can only see files it made.'}
+                    ? `Connected as ${drive}${
+                        driveSync.phase === 'saving'
+                          ? ' · Syncing…'
+                          : driveSync.phase === 'paused'
+                            ? ' · Sync paused: press Sync now to sign in again'
+                            : driveSync.phase === 'error'
+                              ? ` · ${driveSync.error ?? 'Sync failed'}`
+                              : driveSync.last
+                                ? ` · Synced ${timeAgo(driveSync.last, now)}`
+                                : ''
+                      }`
+                    : 'Keep your files in sync with a “Motvin Studio” folder in your Drive, on every computer you use. Studio can only see files it made.'}
                 </small>
               </div>
               {driveAvailable ? (
@@ -260,10 +288,14 @@ export function StudioSettings({ owner }: { owner: string }) {
                   <button
                     type="button"
                     className="sth-btn sth-btn--soft"
-                    onClick={() => {
-                      disconnectDrive();
-                      setDrive(null);
-                    }}
+                    disabled={busy !== null}
+                    onClick={() =>
+                      void run('disconnect', async () => {
+                        const everywhere = driveSync.server;
+                        await disconnectDrive(owner);
+                        return everywhere ? 'Google Drive disconnected on all your computers' : 'Google Drive disconnected';
+                      })
+                    }
                   >
                     Disconnect
                   </button>
@@ -274,8 +306,10 @@ export function StudioSettings({ owner }: { owner: string }) {
                     disabled={busy !== null}
                     onClick={() =>
                       void run('connect', async () => {
-                        await connectDrive();
-                        return 'Google Drive connected';
+                        await connectDrive(owner);
+                        // Connecting syncs straight away: your Drive files show up here, and these go up.
+                        const r = await backupToDrive(owner);
+                        return r.pulled ? `Google Drive connected · brought in ${r.pulled} file${r.pulled === 1 ? '' : 's'}` : 'Google Drive connected';
                       })
                     }
                   >
@@ -286,35 +320,32 @@ export function StudioSettings({ owner }: { owner: string }) {
                 <span className="sth-badge">Not set up on this site</span>
               )}
             </div>
-            {driveAvailable && (
-              <div className="sth-actions sth-actions--indent">
-                <button
-                  type="button"
-                  className="sth-btn sth-btn--soft"
-                  disabled={busy !== null || !counts.all}
-                  onClick={() =>
-                    void run('backup', async () => {
-                      const r = await backupToDrive(owner);
-                      return `Backed up ${r.files} file${r.files === 1 ? '' : 's'} to Google Drive`;
-                    })
-                  }
-                >
-                  {busy === 'backup' ? 'Backing up…' : 'Back up to Drive now'}
-                </button>
-                <button
-                  type="button"
-                  className="sth-btn sth-btn--soft"
-                  disabled={busy !== null}
-                  onClick={() =>
-                    void run('restore', async () => {
-                      const r = await restoreFromDrive(owner);
-                      return `Brought back ${r.files} file${r.files === 1 ? '' : 's'} from Google Drive`;
-                    })
-                  }
-                >
-                  {busy === 'restore' ? 'Restoring…' : 'Restore from Drive'}
-                </button>
-              </div>
+            {driveAvailable && drive && (
+              <>
+                <div className="sth-actions sth-actions--indent">
+                  <button
+                    type="button"
+                    className="sth-btn sth-btn--soft"
+                    disabled={busy !== null || driveSync.phase === 'saving'}
+                    onClick={() =>
+                      void run('backup', async () => {
+                        const r = await backupToDrive(owner);
+                        return r.pulled
+                          ? `Synced · brought in ${r.pulled} file${r.pulled === 1 ? '' : 's'} from Google Drive`
+                          : `Synced ${r.files} file${r.files === 1 ? '' : 's'} with Google Drive`;
+                      })
+                    }
+                  >
+                    {busy === 'backup' || driveSync.phase === 'saving' ? 'Syncing…' : 'Sync now'}
+                  </button>
+                </div>
+                <Toggle
+                  label="Sync automatically"
+                  help="While Studio is open: your changes go to Drive a few seconds later, and files from your other computers come in."
+                  on={driveSync.auto}
+                  onChange={(v) => setAutoBackup(owner, v)}
+                />
+              </>
             )}
           </section>
         </div>

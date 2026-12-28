@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { iconInk, useStudioTheme } from '@/lib/studio/theme';
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject, type ReactNode } from 'react';
@@ -59,9 +58,6 @@ type Props = {
   name: string;
   /** Double-click the frame's name to rename the icon, like a Figma frame. */
   onRename: (next: string) => void;
-  /** Where the breadcrumb's first step goes. */
-  /** Breadcrumb back to where the editor was opened from; only when opened from the icon library. */
-  home?: { href: string; label: string } | null;
   /** Where the icon being edited sits among the others, in icon pixels. */
   frameAt: { id: string; x: number; y: number };
   /** The file's other icons, drawn beside it like Figma frames; click one to edit it. */
@@ -206,7 +202,6 @@ export function Viewport({
   doc,
   name,
   onRename,
-  home,
   frameAt,
   others,
   activeFree = false,
@@ -1467,27 +1462,11 @@ export function Viewport({
     };
   });
 
+  // The Motvin icons button on a picked, empty artboard (shown on its name row).
+  const frameAction = !emptyBoard && !activeFree && doc.shapes.length === 0 && (frameOn || picked.includes(frameAt.id)) && vw * scale >= 80;
+
   return (
     <div className="mvs-stage" style={canvasBg ? ({ '--mvs-stage': canvasBg } as CSSProperties) : undefined}>
-      {home && (
-        <div className="mvs-crumbs">
-          <Link href={home.href} className="mvs-crumb">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-              <rect x="4" y="4" width="7" height="7" rx="2" />
-              <rect x="13" y="4" width="7" height="7" rx="2" />
-              <rect x="4" y="13" width="7" height="7" rx="2" />
-              <rect x="13" y="13" width="7" height="7" rx="2" />
-            </svg>
-            {home.label}
-          </Link>
-          <span className="mvs-crumb-sep">›</span>
-          <span className="mvs-crumb is-current">
-            <FrameGlyph />
-            {name}
-          </span>
-        </div>
-      )}
-
       <div
         ref={boxRef}
         className={`mvs-viewport${panning ? ' is-panning' : ''}${tool === 'artboard' ? ' is-artboard' : ''}${emptyBoard ? ' is-board-empty' : ''}${showGrid ? ' has-grid' : ''}`}
@@ -1748,10 +1727,40 @@ export function Viewport({
           {!emptyBoard && !activeFree && (
             <div
               className={`mvs-frame-label${frameOn || picked.includes(frameAt.id) ? ' is-on' : ''}`}
-              style={{ left: pad * scale, top: pad * scale - 22, maxWidth: vw * scale }}
+              style={{ left: pad * scale, top: pad * scale - 22, maxWidth: frameAction ? vw * scale - 28 : vw * scale }}
               onPointerDown={onLabelDown}
             >
               <RenameLabel value={name} onRename={onRename} autoEdit={renameNext} onAutoEdit={() => setRenameNext(false)} />
+            </div>
+          )}
+          {/* The picked artboard's own button on its top edge, like Figma's frame actions: while it's empty, the Motvin
+              icons library to start from. Gone with the first shape. */}
+          {frameAction && (
+            <div className="mvs-frame-actions" style={{ left: pad * scale + vw * scale, top: pad * scale - 22 }}>
+              <a
+                href="/icons"
+                target="_blank"
+                rel="noopener"
+                className="mvs-frame-action"
+                aria-label="Browse icons"
+                data-tip="Browse icons"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="16"
+                  height="16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m16.5 16.5 3.5 3.5" />
+                </svg>
+              </a>
             </div>
           )}
           <StudioCanvas
@@ -1904,14 +1913,6 @@ export function Viewport({
         </nav>
       </div>
     </div>
-  );
-}
-
-function FrameGlyph() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-      <path d="M8 3v18M16 3v18M3 8h18M3 16h18" />
-    </svg>
   );
 }
 

@@ -39,7 +39,14 @@ export function boolGroupOf(doc: SvgDoc, ids: number[]): SvgNode | null {
  * takes fill and stroke from), and every other picked shape counts as itself, so groups and loose shapes picked
  * together all change. `groups` are the boolean groups picked whole; `loose` the shapes outside them.
  */
+let paintMemo: { doc: SvgDoc; ids: number[]; out: { ids: number[]; groups: number[]; loose: number[] } } | null = null;
+/** See paintTargetsFor: kept while the file and the picked ids stay the same (the panel asks on every redraw). */
 export function paintTargetsOf(doc: SvgDoc, ids: number[]): { ids: number[]; groups: number[]; loose: number[] } {
+  if (paintMemo?.doc !== doc || paintMemo.ids !== ids) paintMemo = { doc, ids, out: paintTargetsFor(doc, ids) };
+  return paintMemo.out;
+}
+
+function paintTargetsFor(doc: SvgDoc, ids: number[]): { ids: number[]; groups: number[]; loose: number[] } {
   const picked = new Set(ids);
   const out: number[] = [];
   const groups: number[] = [];

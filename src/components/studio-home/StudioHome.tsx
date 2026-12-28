@@ -1,5 +1,6 @@
 'use client';
 
+import { textToLayers } from '@/lib/studio/svgText';
 import { iconInk, useStudioTheme } from '@/lib/studio/theme';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
@@ -24,11 +25,26 @@ import {
   type StudioFile,
   type StudioProject,
 } from '@/lib/studio/files';
-import { driveAvailable, saveFileToDrive } from '@/lib/studio/google';
+import { backupToDrive, connectDrive, driveAvailable, saveFileToDrive } from '@/lib/studio/google';
 import { exportSvg, slugName, studioHref } from '@/lib/studio/share';
 import { parseSvg } from '@/lib/studio/svgDoc';
 import { prettifySvg } from '@/lib/studio/tidy';
-import { ConfirmDialog, I, Popover, PopoverPanel, relTime, thumbUrl, Toast, ToolTile, useToast, type ConfirmRequest, type MenuItem } from './common';
+import {
+  ConfirmDialog,
+  DriveLogo,
+  I,
+  Popover,
+  PopoverPanel,
+  relTime,
+  thumbUrl,
+  Toast,
+  ToolTile,
+  useDriveKnown,
+  useDriveState,
+  useToast,
+  type ConfirmRequest,
+  type MenuItem,
+} from './common';
 import { NameInput, NEW_PROJECT_EVENT, StudioShell } from './StudioShell';
 
 /**
@@ -146,7 +162,8 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     }
     let added = 0;
     for (const f of svgs) {
-      const text = await f.text();
+      // Text from another app's SVG becomes Motvin text (the editor draws only its own).
+      const text = await textToLayers(await f.text());
       if (!parseSvg(text).root) continue;
       await createFile(owner, { name: slugName(f.name.replace(/\.svg$/i, '')), source: prettifySvg(text), tool: 'logo', projectId });
       added++;
@@ -389,6 +406,8 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
           }}
         />
       </header>
+
+      {view === 'files' && <DriveNudge owner={owner} onDone={showToast} />}
 
       <section
         className={`sth-body${dragging ? ' is-dragging' : ''}`}
@@ -708,5 +727,54 @@ function Templates({ onNew, onLibrary, onImport }: { onNew: (size: number) => vo
         </button>
       </div>
     </>
+  );
+}
+
+/**
+ * On My files until Google Drive is connected: one click connects it, so files are kept safe and show up on every
+ * computer. Asked here rather than at sign-in, once Studio has been seen; kept connected from then on.
+ */
+function DriveNudge({ owner, onDone }: { owner: string; onDone: (message: string) => void }) {
+  const known = useDriveKnown(owner);
+  const drive = useDriveState(owner);
+  const [busy, setBusy] = useState(false);
+  if (!driveAvailable || !known || drive.account) return null;
+  const connect = async () => {
+    setBusy(true);
+    try {
+      await connectDrive(owner);
+      const r = await backupToDrive(owner);
+      onDone(r.pulled ? `Google Drive connected · brought in ${r.pulled} file${r.pulled === 1 ? '' : 's'}` : 'Google Drive connected');
+    } catch (e) {
+      onDone((e as Error).message || 'Google Drive was not connected.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="sth-nudge" role="region" aria-label="Google Drive">
+      <DriveLogo className="sth-nudge-logo" />
+      <strong>Connect Google Drive</strong>
+      <span>Keep your files safe and synced on every computer.</span>
+      <button type="button" className="sth-btn sth-btn--soft sth-nudge-btn" onClick={() => void connect()} disabled={busy}>
+        <svg
+          viewBox="0 0 24 24"
+          width="12"
+          height="12"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M9.785 6l8.215 8.215l-2.054 2.054a5.81 5.81 0 1 1 -8.215 -8.215l2.054 -2.054z" />
+          <path d="M4 20l3.5 -3.5" />
+          <path d="M15 4l-3.5 3.5" />
+          <path d="M20 9l-3.5 3.5" />
+        </svg>
+        {busy ? 'Connecting…' : 'Connect'}
+      </button>
+    </div>
   );
 }

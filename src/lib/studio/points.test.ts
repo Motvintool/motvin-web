@@ -183,4 +183,24 @@ describe('roundedCorners', () => {
     expect(roundedCorners(cases[3])).toHaveLength(4);
     expect(roundedCorners(cases[6])).toHaveLength(0);
   });
+  // Many loops, each tried on its own: rounds in later loops, relative commands, and curves between lines that aren't rounds.
+  const loops = (n: number, roundEvery = 3) =>
+    Array.from({ length: n }, (_, i) => {
+      const x = (i % 20) * 30;
+      const y = Math.floor(i / 20) * 30;
+      if (i % roundEvery === 0) return roundPoint(`M${x} ${y}L${x + 10} ${y}L${x + 10} ${y + 10}L${x} ${y + 10}Z`, 1 + (i % 4), 3)!;
+      if (i % 3 === 1) return `M${x} ${y}l10 0c2 3 2 7 0 10l-10 0z`;
+      return `M${x} ${y}L${x + 10} ${y}C${x + 13} ${y + 2} ${x + 12} ${y + 8} ${x + 10} ${y + 10}L${x} ${y + 10}Z`;
+    }).join(' ');
+  it('finds the same in a path of many loops', () => {
+    const d = loops(40);
+    expect(roundedCorners(d)).toEqual(oneByOne(d));
+    expect(roundedCorners(d).length).toBeGreaterThan(5);
+  });
+  it('stays quick on a big traced shape (it runs on every frame of a point drag)', () => {
+    const d = loops(900, 90);
+    const t = performance.now();
+    roundedCorners(d);
+    expect(performance.now() - t).toBeLessThan(400);
+  });
 });

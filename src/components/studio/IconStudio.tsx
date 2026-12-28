@@ -13,6 +13,7 @@ import {
   createProject,
   listProjects,
   readSettings,
+  vectorLineWidth,
   updateFile,
   type StudioFrame,
   type StudioPage,
@@ -116,7 +117,7 @@ import {
 import { imageAngle, shapeHandles, shapeToPathData } from '@/lib/studio/shapes';
 import { continueFrom, joinEnds, openEnds } from '@/lib/studio/points';
 import { hidePictures, showPictures } from '@/lib/studio/pictureKeys';
-import { CODE_FORMATS, codeFor, componentName, decodeValue, exportSvg, slugName, studioHref, type CodeFormat } from '@/lib/studio/share';
+import { CODE_FORMATS, codeFor, componentName, exportSvg, slugName, studioHref, type CodeFormat } from '@/lib/studio/share';
 import {
   appendToRootEdit,
   insertAfterEdit,
@@ -192,6 +193,7 @@ function cropBase(source: string, id: number, layer: number | null = null): Crop
   return f && box ? { id, layer, box, picture: picturePlacement(f, box) } : null;
 }
 import { roundTraced, traceImage, traceSize, type TraceOptions } from '@/lib/studio/trace';
+import { hasSvgText, textToLayers } from '@/lib/studio/svgText';
 import { addText, circlePath, DEFAULT_TEXT, loadFont, outlineText, setText, TEXT_ATTR, textOf } from '@/lib/studio/text';
 import type { TypingState } from './TextTyping';
 import { AssetsPanel, LayerExport } from './AssetsPanel';
@@ -253,23 +255,11 @@ import { Viewport, type ToolItem } from './Viewport';
 /** What Copy properties carries: fill, line and their settings (opacity is added on its own). */
 const LOOK_ATTRS = ['fill', 'fill-rule', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray'];
 
-const STARTER = `<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="currentColor"
-  stroke-width="2"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <rect x="4" y="4" width="16" height="16" rx="4" />
-  <path d="M12 8v8" />
-  <path d="M8 12h8" />
-</svg>`;
-
 /** A new empty icon at the size and stroke chosen in Settings (read when it is made, not during render). */
+/** The shape at a screen point on the canvas, when the graphics card draws it (its shapes aren't page elements then). */
+const canvasShapeAt = (x: number, y: number): number | null =>
+  (document.querySelector('svg.mvs-canvas') as (SVGSVGElement & { mvsShapeAt?: (x: number, y: number) => number | null }) | null)?.mvsShapeAt?.(x, y) ?? null;
+
 const newBlank = () => {
   const { defaultSize, defaultStroke } = readSettings();
   return blankIcon(defaultSize, defaultStroke);
@@ -386,7 +376,7 @@ const firstPage = (): StudioPage => ({ id: 'page-1', name: 'Page 1', frames: [] 
 
 type SaveState = 'saved' | 'saving' | 'error';
 
-export function IconStudio({ initialValue, initialName, file }: { initialValue: string | null; initialName: string | null; file?: StudioFileRef }) {
+export function IconStudio({ file }: { file: StudioFileRef }) {
   const { theme, resolved: shade, setTheme } = useStudioTheme();
 
   // A clicked tool hides its tip until the pointer leaves it, like Figma.
@@ -404,40 +394,38 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     };
   }, []);
   const [source, setSource] = useState(() => {
-    if (file) return nameLayers(file.frames?.[0]?.source ?? file.source);
-    const decoded = decodeValue(initialValue);
-    return nameLayers(decoded ? prettifySvg(decoded) : STARTER);
+    return nameLayers(file.frames?.[0]?.source ?? file.source);
   });
   const [name, setName] = useState(() => {
-    if (file?.frames?.[0]?.name) return file.frames[0].name;
-    const named = slugName(file?.name || initialName || (initialValue ? 'icon' : 'motvin-icon'));
+    if (file.frames?.[0]?.name) return file.frames[0].name;
+    const named = slugName(file.name || 'motvin-icon');
     // A new, unnamed file's first icon is Icon 1, like Figma's Frame 1.
     return named === 'untitled' ? 'Icon 1' : named;
   });
   // Like Figma frames: one file holds several icons side by side. The one being edited lives in
   // `source`/`name` (with its own undo history); the others wait in `frames` until you pick them.
-  const [fileName, setFileName] = useState(() => file?.name ?? '');
+  const [fileName, setFileName] = useState(() => file.name ?? '');
   // The browser tab follows the file's name as you rename it (the page title only knew the name it opened with).
   useEffect(() => {
-    if (file) document.title = `${fileName.trim() || 'Untitled'} · Motvin Studio`;
+    document.title = `${fileName.trim() || 'Untitled'} · Motvin Studio`;
   }, [file, fileName]);
-  const [projectId, setProjectId] = useState(() => file?.projectId ?? null);
+  const [projectId, setProjectId] = useState(() => file.projectId ?? null);
 
   // Icon or logo: a logo is a free canvas, so nothing snaps to the pixel grid.
-  const [kind, setKind] = useState<StudioTool>(() => file?.tool ?? 'icon');
-  const [swatches, setSwatches] = useState<string[]>(() => file?.swatches ?? []);
+  const [kind, setKind] = useState<StudioTool>(() => file.tool ?? 'icon');
+  const [swatches, setSwatches] = useState<string[]>(() => file.swatches ?? []);
   // Colour styles start from a file's old saved colours (named by their hex) until it has its own.
   const [colourStyles, setColourStyles] = useState<ColourStyle[]>(
-    () => file?.colourStyles ?? (file?.swatches ?? []).map((c) => ({ id: newStyleId(), name: c.toUpperCase(), color: c })),
+    () => file.colourStyles ?? (file.swatches ?? []).map((c) => ({ id: newStyleId(), name: c.toUpperCase(), color: c })),
   );
-  const [textStyles, setTextStyles] = useState<TextStyle[]>(() => file?.textStyles ?? []);
-  const [effectStyles, setEffectStyles] = useState<EffectStyle[]>(() => file?.effectStyles ?? []);
+  const [textStyles, setTextStyles] = useState<TextStyle[]>(() => file.textStyles ?? []);
+  const [effectStyles, setEffectStyles] = useState<EffectStyle[]>(() => file.effectStyles ?? []);
   // Colour variables (Figma's): kept with the file, and part of undo like any edit.
-  const [variables, setVariablesState] = useState<Variables>(() => file?.variables ?? emptyVariables());
+  const [variables, setVariablesState] = useState<Variables>(() => file.variables ?? emptyVariables());
   const varsRef = useRef(variables);
   const [varsOpen, setVarsOpen] = useState(false);
   /** A placed picture to draw or trace over (never in the SVG). */
-  const [reference, setReferenceState] = useState<Reference | null>(() => file?.reference ?? null);
+  const [reference, setReferenceState] = useState<Reference | null>(() => file.reference ?? null);
   const [tracing, setTracing] = useState(false);
   /** Outline view (⌘Y), like Illustrator's: every path as a thin line, to see what's really there. */
   const [outlineView, setOutlineView] = useState(false);
@@ -478,11 +466,11 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       window.removeEventListener('keydown', close, true);
     };
   }, [logoPop]);
-  const [frames, setFrames] = useState<StudioFrame[]>(() => (file?.frames?.length ? file.frames : [{ id: newFrameId(), name, source, x: 0, y: 0 }]));
+  const [frames, setFrames] = useState<StudioFrame[]>(() => (file.frames?.length ? file.frames : [{ id: newFrameId(), name, source, x: 0, y: 0 }]));
   const [activeId, setActiveId] = useState(() => frames[0].id);
   // Figma's pages: the open one's artboards are `frames`; the others keep theirs in `pages`.
-  const [pages, setPagesState] = useState<StudioPage[]>(() => (file?.pages?.length ? file.pages : [firstPage()]));
-  const [pageId, setPageIdState] = useState(() => (file?.pageId && pages.some((p) => p.id === file.pageId) ? file.pageId : pages[0].id));
+  const [pages, setPagesState] = useState<StudioPage[]>(() => (file.pages?.length ? file.pages : [firstPage()]));
+  const [pageId, setPageIdState] = useState(() => (file.pageId && pages.some((p) => p.id === file.pageId) ? file.pageId : pages[0].id));
   const pagesRef = useRef(pages);
   const pageRef = useRef(pageId);
   const [saveState, setSaveState] = useState<SaveState>('saved');
@@ -525,8 +513,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   const [mode, setMode] = useState<PanelMode>('edit');
   const [zoomSlot, setZoomSlot] = useState<HTMLElement | null>(null);
   const [copyFormat, setCopyFormat] = useState<CodeFormat>('svg');
-  const [showGrid, setShowGrid] = useState(file?.showGrid ?? true);
-  const [showPoints, setShowPoints] = useState(file?.showPoints ?? true);
+  const [showGrid, setShowGrid] = useState(file.showGrid ?? true);
+  const [showPoints, setShowPoints] = useState(file.showPoints ?? true);
   const [fitSignal, setFitSignal] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const [counts, setCounts] = useState({ past: 0, future: 0 });
@@ -943,22 +931,10 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     setCounts({ past: h.past.length, future: h.future.length });
   }, [snapshot, restore]);
 
-  /* ---------------------------------------------------- share address */
-
-  // Without a file, the address carries the icon, so a copied URL reopens it as it is now.
-  useEffect(() => {
-    if (file) return;
-    const id = window.setTimeout(() => {
-      window.history.replaceState(window.history.state, '', studioHref(source, name));
-    }, 400);
-    return () => window.clearTimeout(id);
-  }, [source, name, file]);
-
   // With a file, every change is saved to it shortly after you stop.
   const [savedKey] = useState(() => saveKey(fileName, allFrames, pages, pageId));
   const savedRef = useRef(savedKey);
   useEffect(() => {
-    if (!file) return;
     const key = saveKey(fileName, allFrames, pages, pageId);
     if (key === savedRef.current) return;
     const id = window.setTimeout(() => {
@@ -987,7 +963,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   }, [pages, pageId, allFrames]);
   const saveNamedVersion = useCallback(
     async (name: string) => {
-      if (!file) return;
       await saveVersion({ fileId: file.id, name, ...snapshotNow() });
       flash('Saved to version history');
     },
@@ -996,7 +971,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   // Autosave, like Figma's: a version every 10 minutes while the file is being changed.
   const lastVersionKey = useRef(savedKey);
   useEffect(() => {
-    if (!file) return;
     const id = window.setInterval(
       () => {
         const key = saveKey(fileName, allFrames, pages, pageId);
@@ -1010,7 +984,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   }, [file, fileName, allFrames, pages, pageId, snapshotNow]);
   const restoreVersion = useCallback(
     async (v: FileVersion) => {
-      if (!file) return;
       // The work as it is now becomes a version first, so a restore can be undone from the list.
       await saveVersion({ fileId: file.id, name: 'Before restore', ...snapshotNow() });
       const first = v.pages?.find((p) => p.id === v.pageId)?.frames[0] ?? v.frames[0];
@@ -1025,7 +998,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
 
   // Don't lose the last half second of work when the tab closes.
   useEffect(() => {
-    if (!file) return;
     const warn = (e: BeforeUnloadEvent) => {
       if (saveKey(fileName, allFrames, pages, pageId) !== savedRef.current) e.preventDefault();
     };
@@ -1036,7 +1008,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   // Folders for the title card's Folder menu (files only).
   const [folders, setFolders] = useState<StudioProject[] | null>(null);
   useEffect(() => {
-    if (!file) return;
     let alive = true;
     void listProjects(file.owner).then((list) => alive && setFolders(list));
     return () => {
@@ -1045,7 +1016,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   }, [file]);
   const moveToFolder = useCallback(
     (id: string | null) => {
-      if (!file) return;
       setProjectId(id);
       void updateFile(file.owner, file.id, { projectId: id }, { touch: false });
     },
@@ -1053,7 +1023,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   );
   const newFolder = useCallback(
     async (folderName: string) => {
-      if (!file) return;
       const made = await createProject(file.owner, folderName);
       setFolders((list) => [...(list ?? []), made].sort((a, b) => a.name.localeCompare(b.name)));
       moveToFolder(made.id);
@@ -1062,8 +1031,9 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     [file, moveToFolder, flash],
   );
   const changeKind = (k: StudioTool) => {
-    if (!file || k === kind) return;
+    if (k === kind) return;
     setKind(k);
+    // A saved file keeps the choice; an icon opened from the library uses it till the page closes.
     void updateFile(file.owner, file.id, { tool: k }, { touch: false });
     flash(k === 'logo' ? 'Logo: free canvas, no pixel snapping' : 'Icon: snaps to the pixel grid');
   };
@@ -2095,7 +2065,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   const saveReference = useCallback(
     (next: Reference | null) => {
       setReferenceState(next);
-      if (file) void updateFile(file.owner, file.id, { reference: next }, { touch: false });
+      void updateFile(file.owner, file.id, { reference: next }, { touch: false });
     },
     [file],
   );
@@ -2348,21 +2318,21 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   const saveColourStyles = useCallback(
     (list: ColourStyle[]) => {
       setColourStyles(list);
-      if (file) void updateFile(file.owner, file.id, { colourStyles: list }, { touch: false });
+      void updateFile(file.owner, file.id, { colourStyles: list }, { touch: false });
     },
     [file],
   );
   const saveTextStyles = useCallback(
     (list: TextStyle[]) => {
       setTextStyles(list);
-      if (file) void updateFile(file.owner, file.id, { textStyles: list }, { touch: false });
+      void updateFile(file.owner, file.id, { textStyles: list }, { touch: false });
     },
     [file],
   );
   const saveEffectStyles = useCallback(
     (list: EffectStyle[]) => {
       setEffectStyles(list);
-      if (file) void updateFile(file.owner, file.id, { effectStyles: list }, { touch: false });
+      void updateFile(file.owner, file.id, { effectStyles: list }, { touch: false });
     },
     [file],
   );
@@ -2607,7 +2577,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   // Saved with the file whenever they change (an undo too).
   const savedVars = useRef(variables);
   useEffect(() => {
-    if (variables === savedVars.current || !file) return;
+    if (variables === savedVars.current) return;
     savedVars.current = variables;
     void updateFile(file.owner, file.id, { variables }, { touch: false });
   }, [variables, file]);
@@ -2859,7 +2829,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       swatches,
       onSwatches: (list) => {
         setSwatches(list);
-        if (file) void updateFile(file.owner, file.id, { swatches: list }, { touch: false });
+        void updateFile(file.owner, file.id, { swatches: list }, { touch: false });
       },
       onText: (id, t) =>
         void loadFont(t.font)
@@ -3373,7 +3343,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       // `unit`: the width to size the stroke by (a free layer's own box is just the stroke, so the default artboard's).
       const vw = unit ?? boxW;
       const runs = symmetry && unit === undefined ? [pts, mirrorPoints(pts, vx + vw / 2)] : [pts];
-      const width = fk === 'pencil' ? Math.max(1, vw / 128) : Math.max(2, vw / 40);
+      const width = fk === 'pencil' ? vectorLineWidth(vw) : Math.max(2, vw / 40);
       const markups = runs
         .map((run) => freehandD(run, vw / 300))
         .filter((r) => r.d)
@@ -3405,7 +3375,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       const vw = free ? (kind === 'logo' ? 512 : readSettings().defaultSize) : boxW;
       const sym = symmetry && !free;
       const cur = curveRef.current && curveRef.current.ids.every((id) => d0.nodes[id]?.tag === 'path') ? curveRef.current : null;
-      const look = `fill="none" stroke="currentColor" stroke-width="${fmt(Math.max(1, vw / 128))}" stroke-linecap="round" stroke-linejoin="round"`;
+      const look = `fill="none" stroke="currentColor" stroke-width="${fmt(vectorLineWidth(vw))}" stroke-linecap="round" stroke-linejoin="round"`;
       if (!cur) {
         const runs = sym ? [[at], mirrorPoints([at], vx + vw / 2)] : [[at]];
         const added = appendShapes(
@@ -3542,7 +3512,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   );
 
   const newFile = () => {
-    if (!file) return;
     void createFile(file.owner, { name: 'Untitled', source: newBlank() }).then((f) => router.push(`/studio/icon/${f.id}`));
   };
 
@@ -3553,10 +3522,15 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         return;
       }
       const start = text.search(/<svg[\s>]/i);
-      commit(prettifySvg(text.slice(start)));
-      if (fileName) setName(slugName(fileName.replace(/\.svg$/i, '')));
-      setSelection(EMPTY_SELECTION);
-      flash('Opened');
+      const done = (svg: string) => {
+        commit(prettifySvg(svg));
+        if (fileName) setName(slugName(fileName.replace(/\.svg$/i, '')));
+        setSelection(EMPTY_SELECTION);
+        flash('Opened');
+      };
+      // Text from another app becomes Motvin text (once its fonts are in).
+      if (hasSvgText(text)) void textToLayers(text.slice(start)).then(done);
+      else done(text.slice(start));
     },
     [commit, flash],
   );
@@ -3692,7 +3666,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         if (shapes.length && images.length === 1) return fillShapesWith(images[0], shapes);
         return placeImageLayer(images);
       }
-      pasteText(e.clipboardData.getData('text/plain'));
+      // Text from another app's SVG becomes Motvin text first (its fonts load), then it's pasted.
+      void textToLayers(e.clipboardData.getData('text/plain')).then(pasteText);
     };
     document.addEventListener('copy', onCopy);
     document.addEventListener('cut', onCopy);
@@ -3727,7 +3702,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
 
   const pasteSvg = async () => {
     try {
-      pasteText(await navigator.clipboard.readText());
+      pasteText(await textToLayers(await navigator.clipboard.readText()));
     } catch {
       flash('Paste blocked — use ⌘V instead');
     }
@@ -3735,7 +3710,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
   /** What's on the clipboard: this editor's own copy when it is there, else the system's (may ask for access). */
   const clipText = async (): Promise<string | null> => {
     try {
-      return (await navigator.clipboard.readText()).trim();
+      return (await textToLayers(await navigator.clipboard.readText())).trim();
     } catch {
       return clip.current?.text.trim() ?? null;
     }
@@ -4049,7 +4024,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       } else if (mod && e.altKey && !e.shiftKey && e.code === 'KeyS') {
         // ⌥⌘S: save a named version, like Figma's Save to version history.
         e.preventDefault();
-        if (file) void saveNamedVersion('Saved version');
+        void saveNamedVersion('Saved version');
       } else if (!mod && e.altKey && e.shiftKey && ['KeyU', 'KeyS', 'KeyI', 'KeyE'].includes(e.code)) {
         // Figma's boolean keys: ⌥⇧U union, ⌥⇧S subtract, ⌥⇧I intersect, ⌥⇧E exclude.
         e.preventDefault();
@@ -4291,26 +4266,20 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
     : [{ label: 'Create component', shortcut: `⌥${mod}K`, onSelect: createComponent, disabled: !sel.ids.length }];
   const hasSel = sel.ids.length > 0;
   const quickItems: MenuItem[] = [
-    file
-      ? {
-          label: 'Go to My files',
-          icon: <MenuGlyph d="M3.5 7.5a2 2 0 012-2h3.6c.5 0 1 .2 1.4.6l1.4 1.4h6.6a2 2 0 012 2V17a2 2 0 01-2 2h-13a2 2 0 01-2-2z" />,
-          onSelect: () => router.push('/studio'),
-        }
-      : { label: 'Back to icons', icon: <MenuGlyph d="M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM14 14h5v5h-5z" />, onSelect: () => router.push('/icons') },
-    ...(file
-      ? [
-          {
-            label: 'Settings',
-            icon: (
-              <MenuGlyph d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z">
-                <circle cx="12" cy="12" r="3" />
-              </MenuGlyph>
-            ),
-            onSelect: () => router.push('/studio/settings'),
-          },
-        ]
-      : []),
+    {
+      label: 'Go to My files',
+      icon: <MenuGlyph d="M3.5 7.5a2 2 0 012-2h3.6c.5 0 1 .2 1.4.6l1.4 1.4h6.6a2 2 0 012 2V17a2 2 0 01-2 2h-13a2 2 0 01-2-2z" />,
+      onSelect: () => router.push('/studio'),
+    },
+    {
+      label: 'Settings',
+      icon: (
+        <MenuGlyph d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z">
+          <circle cx="12" cy="12" r="3" />
+        </MenuGlyph>
+      ),
+      onSelect: () => router.push('/studio/settings'),
+    },
     {
       label: 'New icon',
       icon: (
@@ -4327,7 +4296,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
       label: 'File',
       items: [
         { label: 'New icon', onSelect: () => addFrame(false) },
-        ...(file ? [{ label: 'New file', onSelect: newFile }] : []),
+        { label: 'New file', onSelect: newFile },
         { label: 'Open SVG file…', onSelect: () => fileRef.current?.click() },
         { label: 'Place image…', shortcut: `⇧${mod}K`, onSelect: () => layerImageRef.current?.click() },
         { label: 'Place picture…', shortcut: `⇧${mod}P`, onSelect: () => imageRef.current?.click() },
@@ -4919,7 +4888,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         if (!(e.target as HTMLElement).closest('input, textarea, [contenteditable="true"]')) e.preventDefault();
       }}
     >
-      {versionsOpen && file && (
+      {versionsOpen && (
         <VersionHistory fileId={file.id} onSave={saveNamedVersion} onRestore={(v) => void restoreVersion(v)} onClose={() => setVersionsOpen(false)} />
       )}
       {perfAt && (
@@ -4966,7 +4935,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
             {/* eslint-disable-next-line @next/next/no-img-element -- the icon itself, as an SVG data URI */}
             {onPhone && <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgOut.replace(/currentColor/g, iconInk(shade)))}`} alt="" />}
           </div>
-          <strong>{file ? fileName || name : name}</strong>
+          <strong>{fileName || name}</strong>
           <p>Editing works on a computer or tablet. Open this link on a bigger screen to keep designing.</p>
           <div className="mvs-phone-actions">
             <button type="button" className="mvs-phone-btn is-primary" onClick={() => copy(svgOut, 'SVG copied')}>
@@ -4975,8 +4944,8 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
             <button type="button" className="mvs-phone-btn" onClick={downloadSvg}>
               Download SVG
             </button>
-            <button type="button" className="mvs-phone-btn is-ghost" onClick={() => router.push(file ? '/studio' : '/icons')}>
-              {file ? 'Go to My files' : 'Back to icons'}
+            <button type="button" className="mvs-phone-btn is-ghost" onClick={() => router.push('/studio')}>
+              Go to My files
             </button>
           </div>
         </div>
@@ -4991,7 +4960,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
             menus={menus}
           />
           {/* Folded panels: the pill names the file, like Figma's. */}
-          <span className="mvs-collapsed-name">{file ? fileName : name}</span>
+          <span className="mvs-collapsed-name">{fileName}</span>
           <button
             type="button"
             className="mvs-icon-btn mvs-panels-btn"
@@ -5044,29 +5013,23 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
         </div>
 
         <div className="mvs-top-center">
-          {file ? (
-            <TitlePopover
-              title={fileName}
-              onRename={setFileName}
-              folders={folders ?? []}
-              folderId={projectId}
-              onFolder={moveToFolder}
-              onCreateFolder={newFolder}
-            />
-          ) : (
-            <TitlePopover title={name} onRename={renameIcon} />
-          )}
+          <TitlePopover
+            title={fileName}
+            onRename={setFileName}
+            folders={folders ?? []}
+            folderId={projectId}
+            onFolder={moveToFolder}
+            onCreateFolder={newFolder}
+          />
           {/* An artboard's size; the open canvas and its free layers have none (Figma's title shows none either). */}
           {!emptyBoard && !activeFrame.free && (
             <span className="mvs-title-chip">
               {iconW} × {iconH}
             </span>
           )}
-          {file && (
-            <span className={`mvs-save mvs-save--${saveState}`} role="status">
-              {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Not saved' : 'Saved'}
-            </span>
-          )}
+          <span className={`mvs-save mvs-save--${saveState}`} role="status">
+            {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Not saved' : 'Saved'}
+          </span>
         </div>
 
         <div className="mvs-top-right">
@@ -5079,7 +5042,16 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
             title="Performance"
             onClick={(e) => setPerfAt(perfAt ? null : e.currentTarget.getBoundingClientRect())}
           >
-            <svg style={{ width: 16, height: 16, flex: "none" }} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg
+              style={{ width: 16, height: 16, flex: 'none' }}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
               <path d="M3 12h3.5l2.5-6.5 4.5 13 3-8.5 1.5 2H21" />
             </svg>
           </button>
@@ -5176,7 +5148,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
               .elementsFromPoint(e.clientX, e.clientY)
               .map((el) => el.getAttribute('data-shape-id'))
               .find((v) => v !== null);
-            placeImageLayer(pictures, toCanvasRef.current?.(e.clientX, e.clientY), hit ? Number(hit) : null);
+            placeImageLayer(pictures, toCanvasRef.current?.(e.clientX, e.clientY), hit ? Number(hit) : canvasShapeAt(e.clientX, e.clientY));
           }
         }}
         onContextMenu={(e) => {
@@ -5186,7 +5158,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           e.preventDefault();
           // Right-clicking a shape that isn't selected selects it first, like Figma.
           const hit = target.closest<SVGElement>('[data-shape-id]');
-          const id = hit ? Number(hit.dataset.shapeId) : NaN;
+          const id = hit ? Number(hit.dataset.shapeId) : target.closest('svg.mvs-canvas') ? (canvasShapeAt(e.clientX, e.clientY) ?? NaN) : NaN;
           if (Number.isFinite(id) && !sel.ids.includes(id)) setSelection({ ids: [id], point: null });
           setContextAt({ x: e.clientX, y: e.clientY });
         }}
@@ -5258,7 +5230,6 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           doc={doc}
           name={name}
           onRename={renameIcon}
-          home={file ? null : { href: '/icons', label: 'Icons' }}
           frameAt={{ id: activeFrame.id, x: activeFrame.x, y: activeFrame.y }}
           others={otherFrames}
           activeFree={!!activeFrame.free}
@@ -5310,7 +5281,7 @@ export function IconStudio({ initialValue, initialName, file }: { initialValue: 
           penFrom={penFrom}
           fitSignal={fitSignal}
           onGuides={(g) => commit(setRootAttr(sourceRef.current, GUIDES_ATTR, guidesValue(g)), 'guides')}
-          modes={<ModeSwitch kind={kind} mode={mode} onKind={file ? changeKind : undefined} onMode={setMode} />}
+          modes={<ModeSwitch kind={kind} mode={mode} onKind={changeKind} onMode={setMode} />}
           pixelSnap={kind === 'icon'}
           vectorTool={vectorOn ? vector : null}
           onEnterVector={enterVector}

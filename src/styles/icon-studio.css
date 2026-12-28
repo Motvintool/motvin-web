@@ -343,37 +343,6 @@ body .mvs-app .mvs-resizer { cursor: col-resize; }
 
 /* ------------------------------------------------------------------ stage */
 .mvs-stage { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--mvs-stage); }
-/* Breadcrumb floats over the canvas (no band, no line), so the canvas and its grid show behind it. */
-.mvs-crumbs {
-  position: absolute;
-  top: 0;
-  left: 0;
-  z-index: 6;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 44px;
-  padding: 0 12px;
-  pointer-events: none;
-}
-.mvs-crumbs > * { pointer-events: auto; }
-.mvs-crumb {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 8px;
-  background: rgba(var(--st-surface-rgb), 0.7);
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--mvs-muted);
-  text-decoration: none;
-  transition: background var(--mvs-ease), color var(--mvs-ease);
-}
-a.mvs-crumb:hover { background: var(--st-surface); color: var(--mvs-ink); }
-.mvs-crumb.is-current { background: var(--st-surface); color: var(--mvs-ink); }
-.mvs-crumb-sep { color: var(--st-placeholder); font-size: 14px; }
 .mvs-viewport { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; }
 /* Canvas pixel grid (outside the icon too): one square per icon pixel, aligned to the frame. Its own layer holds the
    zoom and pan values (see Viewport), so they don't restyle the whole canvas. */
@@ -403,6 +372,14 @@ a.mvs-crumb:hover { background: var(--st-surface); color: var(--mvs-ink); }
   user-select: none;
 }
 .mvs-frame-label.is-on { color: var(--mvs-accent); }
+/* The picked artboard's buttons, right-aligned on its name row (Figma's frame actions). */
+.mvs-frame-actions { position: absolute; z-index: 3; display: flex; gap: 2px; height: 18px; transform: translateX(-100%); }
+/* White on a dark chip, in both themes. */
+.mvs-frame-action { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; background: var(--st-solid); color: #fff; cursor: default; transition: background var(--mvs-ease); }
+.mvs-frame-action:hover { background: var(--st-solid-hover); }
+.mvs-frame-action svg { width: 12px; height: 12px; }
+.mvs-frame-action::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); padding: 5px 8px; border-radius: 6px; background: var(--st-solid); color: #fff; font-size: 12px; font-weight: 500; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity var(--mvs-ease); z-index: 40; }
+.mvs-frame-action:hover::after { opacity: 1; }
 .mvs-frame-outline { position: absolute; border: 1px solid var(--mvs-accent); pointer-events: none; }
 .mvs-frame-handle {
   position: absolute;
@@ -2582,3 +2559,16 @@ html[data-studio-theme='dark'] .mvs-app .mvs-perf-pop { --perf-warn: #fbbf24; }
 .mvs-app .mvs-perf-improve li { min-height: 36px; padding: 6px 6px 6px 10px; border-radius: 10px; background: var(--mvs-field); display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 1.4; color: var(--mvs-ink); }
 .mvs-app .mvs-perf-improve li > span:not(.mvs-perf-mark) { flex: 1 1 auto; min-width: 0; }
 .mvs-app .mvs-perf-improve .mvs-perf-fix { flex: none; height: 26px; padding: 0 12px; }
+
+/* Point editing drawn by the graphics card (GlHandles): a canvas over the view, below the panels and toolbars. Its dots
+   aren't elements, so the pointer's hand over one comes from a class on the canvas (only the hit areas restyle). */
+.mvs-app .mvs-gl-handles { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+.mvs-canvas.is-gl-hover,
+.mvs-canvas.is-gl-hover .mvs-hit { cursor: grab; }
+/* The drawing on the graphics card (GlArt): the board and grids under it in their own SVG, the card's canvas over
+   them, the editor's SVG (outlines, boxes, handles) on top (.mvs-world > .mvs-canvas is z-index 1). */
+.mvs-app .mvs-canvas-under { position: absolute; left: 0; top: 0; display: block; overflow: visible; pointer-events: none; color: var(--mvs-ink); }
+.mvs-app .mvs-gl-art { position: absolute; left: 0; top: 0; pointer-events: none; }
+/* Both art layers sit under the editor's SVG; the rule above (`.mvs-world > :not(…)` z-index 2) would lift them over it. */
+.mvs-app .mvs-world > .mvs-canvas-under,
+.mvs-app .mvs-world > .mvs-gl-art { z-index: 0; }

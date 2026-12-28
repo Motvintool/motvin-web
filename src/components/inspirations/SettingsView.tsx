@@ -349,6 +349,8 @@ function AccountSection() {
       await Promise.all(mine.map((r) => deleteMyRequest(r.id)));
       // Then their AI tools lose access and their usage history is erased, before the account itself goes.
       await forgetMcpData();
+      // Studio's Google Drive, if connected once through Motvin: Google cancels the access, the server keeps nothing.
+      await import('@/lib/studio/driveServer').then((m) => m.driveServerDisconnect()).catch(() => undefined);
       await deleteUser(auth.currentUser);
       show('Your account was deleted');
       router.replace(INSPIRATIONS_ROUTES.explore);

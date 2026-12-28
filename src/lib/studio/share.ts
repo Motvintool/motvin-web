@@ -50,9 +50,49 @@ export function decodeValue(value: string | null | undefined): string | null {
   }
 }
 
-export function studioHref(svg: string, name: string): string {
-  const params = new URLSearchParams({ value: encodeValue(svg), name: slugName(name) });
+export function studioHref(svg: string, name: string, tool?: 'logo'): string {
+  // A logo or illustration opens on a free canvas (Logo mode); an icon on its pixel grid.
+  const params = new URLSearchParams({ value: encodeValue(svg), name: slugName(name), ...(tool ? { tool } : {}) });
   return `${STUDIO_PATH}?${params.toString()}`;
+}
+
+/** Longest link the Studio button puts the drawing in; servers refuse much longer addresses (HTTP 431). */
+const MAX_LINK = 6000;
+const HANDOFF = 'motvin-studio-handoff:';
+
+/**
+ * The Studio button's link. A small drawing travels in the address like a shared link; a big one (an illustration
+ * can be hundreds of KB) is handed over through this site's storage, so the address stays short: `?key=…`.
+ * Call it on click, since it may write to storage.
+ */
+export function studioOpenHref(svg: string, name: string, tool?: 'logo'): string {
+  const href = studioHref(svg, name, tool);
+  if (href.length <= MAX_LINK) return href;
+  try {
+    // Leftovers from links never opened go first.
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(HANDOFF)) localStorage.removeItem(k);
+    }
+    const key = Math.random().toString(36).slice(2, 10);
+    localStorage.setItem(HANDOFF + key, svg);
+    const params = new URLSearchParams({ key, name: slugName(name), ...(tool ? { tool } : {}) });
+    return `${STUDIO_PATH}?${params.toString()}`;
+  } catch {
+    return href;
+  }
+}
+
+/** The drawing a Studio button handed over by `key`, read once (it is removed). */
+export function takeHandoff(key: string | null): string | null {
+  if (!key) return null;
+  try {
+    const svg = localStorage.getItem(HANDOFF + key);
+    localStorage.removeItem(HANDOFF + key);
+    return svg;
+  } catch {
+    return null;
+  }
 }
 
 /** "Arrow Right" → "arrow-right". */

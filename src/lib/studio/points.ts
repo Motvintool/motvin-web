@@ -445,8 +445,14 @@ export function roundedCorners(d: string): { index: number; rounded: NonNullable
       const near = (x: number, y: number) => Math.abs(x - y) <= 3e-3 * Math.max(1, y);
       return near(ta, tb) && near(h1, h) && near(h2, h);
     };
+    // A round lies inside one loop, so each curve is tried on its own loop first, and only a real round reads the
+    // whole path for its result: a traced shape with hundreds of loops and curves read it hundreds of times on every
+    // frame of a point drag.
+    let loop: string | null = null;
     for (let k = m + 1; k <= lastDraw; k++) {
       if (segs[k].cmd !== 'C' || !(may(k) || may(next(k)))) continue;
+      loop ??= m === 0 && e === segs.length ? d : serializePath(segs.slice(m, e));
+      if (loop !== d && !roundedCorner(loop, k - m)) continue;
       const rounded = roundedCorner(d, k);
       if (rounded) out.push({ index: k, rounded });
     }

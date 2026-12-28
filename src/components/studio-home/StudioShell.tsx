@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useAuth } from '@/components/shared/AuthProvider';
 import { countFiles, createProject, deleteProject, listProjects, onFilesChange, renameProject, type StudioProject, type StudioTool } from '@/lib/studio/files';
-import { ConfirmDialog, I, Popover, type ConfirmRequest } from './common';
+import { ConfirmDialog, I, Popover, timeAgo, useDriveState, useNow, type ConfirmRequest } from './common';
 
 /**
  * The Studio's frame: the left sidebar (account, places, projects, storage)
@@ -45,6 +45,21 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   // Phones: the sidebar slides in from the left, like Framer's.
   const [drawer, setDrawer] = useState(false);
+  const drive = useDriveState(owner);
+  const now = useNow();
+  const backup = !drive.account
+    ? { title: 'Saved in this browser', note: 'Back up to Google Drive.' }
+    : drive.phase === 'saving'
+      ? { title: 'Syncing with Drive…', note: drive.account }
+      : drive.phase === 'paused'
+        ? { title: 'Drive sync paused', note: 'Sign in again to keep syncing.' }
+        : drive.phase === 'error'
+          ? { title: 'Drive sync failed', note: 'Open to try again.' }
+          : !drive.auto
+            ? { title: 'Saved in this browser', note: drive.last ? `Drive backup ${timeAgo(drive.last, now)}` : 'Drive sync is off.' }
+            : drive.pending
+              ? { title: 'Synced to Google Drive', note: 'New changes sync in a moment.' }
+              : { title: 'Synced to Google Drive', note: drive.last ? timeAgo(drive.last, now) : drive.account };
 
   const load = useCallback(async () => {
     const [p, c] = await Promise.all([listProjects(owner), countFiles(owner, tool)]);
@@ -218,8 +233,8 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
           <Link href="/studio/settings#storage" className={`sth-storage${active === 'settings' ? ' is-on' : ''}`}>
             <I.cloud />
             <span>
-              <strong>Saved in this browser</strong>
-              <small>Back up to Google Drive.</small>
+              <strong>{backup.title}</strong>
+              <small>{backup.note}</small>
             </span>
           </Link>
           <Link href="/studio/settings" className={`sth-nav-item${active === 'settings' ? ' is-on' : ''}`}>

@@ -423,6 +423,11 @@ export async function importBackup(owner: string, data: unknown): Promise<{ file
   return { files, projects };
 }
 
+/** The ids of every file this account keeps in this browser, Trash included (for Drive sync). */
+export async function fileIds(owner: string): Promise<Set<string>> {
+  return new Set((await allOf<StudioFile>(FILES, owner)).map((f) => f.id));
+}
+
 /** Deletes every file and project this account keeps in this browser. */
 export async function deleteAllLocal(owner: string): Promise<void> {
   const [files, projects] = await Promise.all([allOf<StudioFile>(FILES, owner), allOf<StudioProject>(PROJECTS, owner)]);
@@ -446,6 +451,8 @@ export type StudioSettings = {
   /** Size new icons start at (px; the grid matches). */
   defaultSize: number;
   defaultStroke: number;
+  /** Line width new vectors (free canvas, 512 wide) start with; lines on other sizes scale with it. */
+  vectorStroke: number;
   showGrid: boolean;
   showPoints: boolean;
   view: 'grid' | 'list';
@@ -458,7 +465,8 @@ export type StudioSettings = {
 
 export const DEFAULT_SETTINGS: StudioSettings = {
   defaultSize: 24,
-  defaultStroke: 2,
+  defaultStroke: 1,
+  vectorStroke: 4,
   showGrid: true,
   showPoints: true,
   view: 'grid',
@@ -493,7 +501,17 @@ export function blankLogo(size = LOGO_SIZE): string {
 }
 
 /** The starting line width on a free (logo) canvas of this size. */
-export const logoStroke = (size: number) => Math.max(2, Math.round(size / 128));
+export const logoStroke = (size: number) => vectorLineWidth(size);
+
+/**
+ * The line width a new line starts with on a free canvas `vw` wide: the "Vector line width" setting on 512, in
+ * proportion elsewhere (4 on 512 by default, as size ÷ 128). Never under 1, so small icons keep their 1 px lines.
+ */
+export function vectorLineWidth(vw: number): number {
+  const set = readSettings().vectorStroke;
+  const per512 = set > 0 ? set : DEFAULT_SETTINGS.vectorStroke;
+  return Math.max(1, Math.round((vw / 512) * per512 * 100) / 100);
+}
 
 /** A blank icon document at the given size and stroke. */
 export function blankIcon(size: number, stroke: number): string {

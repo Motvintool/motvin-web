@@ -368,7 +368,7 @@ const KIND_ICONS: Record<StudioTool, ReactNode> = {
 /**
  * Icon / Logo / Code, like Figma's Design / Dev buttons, in the bottom tool bar. Icon and Logo show the design panel
  * and say what the open file is (a logo is a free canvas, no pixel snapping); Code shows the code panel.
- * `onKind` is left out when the kind can't change (no saved file): then only Icon and Code show.
+ * `onKind` is left out when the kind can't change: then only the open kind and Code show.
  */
 export function ModeSwitch({
   kind,

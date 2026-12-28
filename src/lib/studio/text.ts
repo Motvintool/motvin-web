@@ -455,7 +455,15 @@ export function circlePath(cx: number, cy: number, r: number): string {
 /* ------------------------------------------------------------------ notes */
 
 const encode = (s: string) => s.replace(/\\/g, '\\\\').replace(/\n/g, '\\n');
-const decode = (s: string) => s.replace(/\\(n|\\)/g, (_m, c: string) => (c === 'n' ? '\n' : '\\'));
+/** The note's text: its XML escapes undone (as the file stores it), then its line breaks. */
+const decode = (s: string) =>
+  s
+    .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_m, e: string) =>
+      e[0] === '#'
+        ? String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10))
+        : ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" } as Record<string, string>)[e.toLowerCase()],
+    )
+    .replace(/\\(n|\\)/g, (_m, c: string) => (c === 'n' ? '\n' : '\\'));
 const nums = (v: string | undefined) => (v ?? '').split(/\s+/).map(Number);
 
 function notes(t: LogoText, frame: Point, width: number, ink: Point | null, height = 0): Record<string, string> {
@@ -547,15 +555,25 @@ export function textBox(node: SvgNode): [number, number, number, number] | null 
 
 /* ------------------------------------------------------------------ edits */
 
+/**
+ * Editable text as a path (its letters, and its settings in notes), with its box's top-left at `at` and `paint` as
+ * its own attributes (fill, stroke…). Null when there's nothing to draw.
+ */
+export function textMarkup(font: Font, t: LogoText, at: Point, paint: Record<string, string>): string | null {
+  const lay = layoutText(font, t, at);
+  if (!lay.d) return null;
+  const extra = Object.entries({ ...paint, ...notes(t, at, lay.width, lay.ink, lay.height) })
+    .map(([k, v]) => ` ${k}="${escapeAttr(v)}"`)
+    .join('');
+  return `<path d="${lay.d}"${extra} />`;
+}
+
 /** Adds text with its box's top-left at `at`, filled with the current colour. */
 export function addText(source: string, font: Font, t: LogoText, at: Point): EditResult {
   const doc = parseSvg(source);
-  const lay = layoutText(font, t, at);
-  if (!lay.d) return { source };
-  const extra = Object.entries(notes(t, at, lay.width, lay.ink, lay.height))
-    .map(([k, v]) => ` ${k}="${escapeAttr(v)}"`)
-    .join('');
-  const edit = appendToRootEdit(doc, `<path d="${lay.d}" fill="currentColor" stroke="none"${extra} />`);
+  const markup = textMarkup(font, t, at, { fill: 'currentColor', stroke: 'none' });
+  if (!markup) return { source };
+  const edit = appendToRootEdit(doc, markup);
   if (!edit) return { source };
   const next = applyEdits(source, [edit]);
   const added = [...parseSvg(next).shapes].reverse().find((n) => n.start >= edit.start);

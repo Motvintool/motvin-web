@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -63,6 +64,8 @@ import {
   type SvgNode,
 } from '@/lib/studio/svgDoc';
 import type { Guides } from '@/lib/studio/guides';
+import { handleSize, handleView } from '@/lib/studio/handleView';
+import { GlHandles, type GlHandlesApi } from './GlHandles';
 import { placedTransform, renderChildren, rootLook, ShapeGeometry } from './renderTree';
 import type { splitPreview } from '@/lib/studio/edit';
 import { CutMark, VectorLayer, type VectorTool } from './VectorLayer';
@@ -73,6 +76,12 @@ import { fontNow, loadFont, TEXT_ATTR, textOf, wrapTextTo } from '@/lib/studio/t
 import { TextTyping, type TypingState } from './TextTyping';
 import type { Reference } from '@/lib/studio/reference';
 import { boolOf } from '@/lib/studio/boolLive';
+import { parseTransform } from '@/lib/studio/transform';
+import { GlArt, type GlArtHub, type GlArtScene } from './GlArt';
+import { GlOutlines, type GlOutlineItem } from './GlOutlines';
+import { cutLayers, planLayers, type Area, type SceneOptions } from '@/lib/studio/gl/scene';
+import { pickAt, type Pickable } from '@/lib/studio/picker';
+import { cssColor } from '@/lib/studio/gl/cssColor';
 
 /** `frame` = the icon's frame itself is selected (no shapes), like a Figma frame. */
 export type Selection = {
@@ -396,7 +405,7 @@ export function StudioCanvas({
    * frame made a big selection lag. Shapes drawn from others (symbol copies, boolean results, live effects) still
    * move the old way, so what they're made from follows them.
    */
-  const gliding = useRef<{ els: { el: Element; was: string | null }[]; done: boolean } | null>(null);
+  const gliding = useRef<{ els: { el: Element; was: string | null }[]; done: boolean; gl?: boolean } | null>(null);
   const canGlide = (ids: number[]): boolean => {
     if (pixelImage || !doc.root || !svgRef.current) return false;
     const moved = new Set<number>();
@@ -430,18 +439,40 @@ export function StudioCanvas({
       const picked = new Set(ids.map(String));
       const els: { el: Element; was: string | null }[] = [];
       // Only the outermost drawn element of each picked one (a picked group's shapes slide with it).
-      svg.querySelectorAll('[data-mvs-node]').forEach((el) => {
+      // The drawn shapes: in this SVG, or in the SVG layers between the card's (see glPlan).
+      (svg.parentElement ?? svg).querySelectorAll('[data-mvs-node]').forEach((el) => {
         if (picked.has(el.getAttribute('data-mvs-node') ?? '') && !el.parentElement?.closest('[data-mvs-node].mvs-gliding')) {
           el.classList.add('mvs-gliding');
           els.push({ el, was: el.getAttribute('transform') });
         }
       });
-      if (follow) svg.querySelectorAll('.mvs-follow').forEach((el) => els.push({ el, was: el.getAttribute('transform') }));
-      g = gliding.current = { els, done: false };
+      // Many shapes (Select all on a huge file): where every drawing in a group slides, the group slides instead, up to
+      // the art layer itself. One transform a frame instead of 15,000, which each made the browser restyle the shape.
+      let moving = els.map((e) => e.el);
+      for (let changed = true; changed && moving.length > 1;) {
+        changed = false;
+        const set = new Set(moving);
+        const byParent = new Map<Element, number>();
+        for (const el of moving) if (el.parentElement) byParent.set(el.parentElement, (byParent.get(el.parentElement) ?? 0) + 1);
+        for (const [parent, count] of byParent) {
+          const drawn = [...parent.children].filter((c) => c.hasAttribute('data-mvs-node'));
+          const climb = parent.hasAttribute('data-mvs-node') || parent.classList.contains('mvs-art') || parent.classList.contains('mvs-art-outside');
+          if (!climb || count < 2 || count !== drawn.length || !drawn.every((c) => set.has(c))) continue;
+          moving = moving.filter((el) => el.parentElement !== parent).concat(parent);
+          changed = true;
+        }
+      }
+      const glideEls = moving.length < els.length ? moving.map((el) => ({ el, was: el.getAttribute('transform') })) : els;
+      if (follow) svg.querySelectorAll('.mvs-follow').forEach((el) => glideEls.push({ el, was: el.getAttribute('transform') }));
+      if (glideEls !== els) for (const e of els) e.el.classList.remove('mvs-gliding');
+      for (const e of glideEls) e.el.classList.add('mvs-gliding');
+      g = gliding.current = { els: glideEls, done: false, gl: glHub.size > 0 && !!glPlan };
       svg.classList.add('is-gliding');
       if (!follow) svg.classList.add('is-stretching');
     }
     for (const { el, was } of g.els) el.setAttribute('transform', was ? `${slide} ${was}` : slide);
+    // The drawing on the graphics card slides by the same transform (one matrix, whatever the number of shapes).
+    if (g.gl) for (const a of glHub) a.slide(ids, parseTransform(slide));
   };
   /** The selection box while a stretch glides: one outline at the new size (the real box hides till release). */
   const stretchBox = (b: { x: number; y: number; w: number; h: number }) => {
@@ -462,11 +493,19 @@ export function StudioCanvas({
   };
   /**
    * Whether a resize can stretch the drawn shapes on screen and look just as the file will after release: filled
-   * shapes only (a stretched stroke, rounded corner, text, picture or effect would look different from the real
-   * resize), not turned, and nothing else that follows them.
+   * shapes (a rounded corner, text, picture or effect would look different from the real resize), and lines too
+   * where the graphics card draws them (it keeps their width while stretching, as the real resize does); not turned,
+   * and nothing else that follows them.
    */
   const canStretch = (ids: number[]): boolean => {
     if (!canGlide(ids)) return false;
+    // Lines on the card: their top layer isn't one the SVG draws between the card's.
+    const onCard = (n: SvgNode): boolean => {
+      if (!glPlan || !doc.root) return false;
+      let top = n;
+      while (top.parent !== null && doc.nodes[top.parent] !== doc.root) top = doc.nodes[top.parent];
+      return !glPlan.some((p) => 'svg' in p && p.svg.has(top.id));
+    };
     const plain = new Set(['path', 'polygon', 'circle', 'ellipse', 'rect', 'g']);
     const seen = new Set<number>();
     const ok = (id: number): boolean => {
@@ -475,7 +514,7 @@ export function StudioCanvas({
       seen.add(id);
       if (!plain.has(n.tag)) return false;
       if (n.tag === 'rect' && (parseFloat(attr(n, 'rx') ?? '0') || parseFloat(attr(n, 'ry') ?? '0'))) return false;
-      if (n.tag !== 'g' && (inherited(doc, n, 'stroke') ?? 'none') !== 'none') return false;
+      if (n.tag !== 'g' && (inherited(doc, n, 'stroke') ?? 'none') !== 'none' && !onCard(n)) return false;
       for (const a of ['filter', 'mask', 'clip-path', 'transform', 'data-mvs-rot']) if (attr(n, a) !== undefined) return false;
       if (attr(n, 'fill')?.startsWith('url(')) return false;
       return n.children.every(ok);
@@ -486,6 +525,7 @@ export function StudioCanvas({
     const g = gliding.current;
     if (!g) return;
     gliding.current = null;
+    if (g.gl) for (const a of glHub) a.slide(null);
     for (const { el, was } of g.els) {
       el.classList.remove('mvs-gliding');
       if (was === null) el.removeAttribute('transform');
@@ -499,6 +539,19 @@ export function StudioCanvas({
     if (gliding.current?.done) endGlide();
   });
   const [pxWidth, setPxWidth] = useState(440);
+  // Zooming a big file, like Figma: the graphics card scales the last picture of the drawing while you zoom, and the
+  // drawing is redrawn sharp at the new size once you stop. Redrawing 15,000 shapes at every step of a pinch was what
+  // made zooming lag. Small files redraw sharp every step (it's cheap); a change of shape (a new frame size) at once.
+  const heavy = doc.shapes.length > 400;
+  const [settledSize, setSettledSize] = useState({ w: width, h: height });
+  const sameShape = Math.abs(width * settledSize.h - height * settledSize.w) < 1e-6 * Math.max(1, width * settledSize.h);
+  const shownSize = heavy && sameShape && settledSize.w > 0 ? settledSize : { w: width, h: height };
+  const zoomK = shownSize.w > 0 ? width / shownSize.w : 1;
+  useEffect(() => {
+    if (settledSize.w === width && settledSize.h === height) return;
+    const t = setTimeout(() => setSettledSize({ w: width, h: height }), heavy && sameShape ? 160 : 0);
+    return () => clearTimeout(t);
+  }, [width, height, settledSize, heavy, sameShape]);
   const [vx, vy, vw, vh] = viewBoxOf(doc);
   const pad = Math.max(vw, vh) * PAD_FRAC;
   const unit = (vw + pad * 2) / pxWidth; // viewBox units per screen pixel
@@ -525,6 +578,29 @@ export function StudioCanvas({
   }, []);
 
   const selected = useMemo(() => new Set(selection.ids), [selection.ids]);
+  const [glOk, setGlOk] = useState(true);
+  const glLost = useCallback(() => setGlOk(false), []);
+  const glApi = useRef<GlHandlesApi | null>(null);
+  // The drawing itself on the graphics card (see GlArt); the SVG draws it again if the card can't.
+  // `mvs-gl-art` = off in this browser's storage keeps the SVG drawing (to compare, or if a card draws wrongly).
+  const [glArtOk, setGlArtOk] = useState(() => typeof localStorage === 'undefined' || localStorage.getItem('mvs-gl-art') !== 'off');
+  const glArtLost = useCallback(() => setGlArtOk(false), []);
+  // The card layers on screen, slid together while shapes are dragged.
+  const [glHub] = useState<GlArtHub>(() => new Set());
+  // What currentColor means on the canvas (the theme's ink), read from the page; again when the theme changes.
+  const [ink, setInk] = useState<string | null>(null);
+  // False on the server and while the page hydrates, so both draw the same first frame (then the card takes over).
+  const inBrowser = useSyncExternalStore(noSubscribe, isBrowser, isServer);
+  useLayoutEffect(() => {
+    const read = () => {
+      const svg = svgRef.current;
+      if (svg) setInk(getComputedStyle(svg).color);
+    };
+    read();
+    const watch = new MutationObserver(read);
+    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
+    return () => watch.disconnect();
+  }, []);
   const ctmCache = useRef<{ drag: unknown; inv: DOMMatrix } | null>(null);
   // A wheel zoom or pan mid-drag moves the view: the next point is read afresh.
   useEffect(() => {
@@ -1363,7 +1439,7 @@ export function StudioCanvas({
    * inside a rectangle's corners to round them. Points drawn on top still win where they sit on the box.
    */
   let transformBox: React.ReactNode = null;
-  const boxIds = selection.ids.filter((id) => doc.nodes[id] && !locked.has(id));
+  const boxIds = useMemo(() => selection.ids.filter((id) => doc.nodes[id] && !locked.has(id)), [selection.ids, doc, locked]);
   const onlyLine = boxIds.length === 1 && doc.nodes[boxIds[0]].tag === 'line';
   // Several picked points get a box of their own in point editing, like Figma: resize or turn just those points.
   const boxPoints = tool === 'select' && vt === 'move' && (selection.points?.length ?? 0) > 1 ? selection.points! : null;
@@ -1379,8 +1455,7 @@ export function StudioCanvas({
     return b[2] - b[0] > 1e-9 || b[3] - b[1] > 1e-9 ? b : null;
   })();
   const bb =
-    pointsBox ??
-    (tool === 'select' && !vt && boxIds.length && !onlyLine && !selection.point && !selection.points?.length ? selectionBounds(doc, boxIds) : null);
+    pointsBox ?? (tool === 'select' && !vt && boxIds.length && !onlyLine && !selection.point && !selection.points?.length ? sameBounds(doc, boxIds) : null);
   const boxPts = pointsBox ? (boxPoints ?? undefined) : undefined;
   // A lone line has no box, but still gets its W × H under it (Figma shows e.g. "12 × 0" for a flat line).
   const lineBox = !bb && onlyLine && tool === 'select' && !vt && !selection.point && !selection.points?.length ? selectionBounds(doc, boxIds) : null;
@@ -1409,7 +1484,7 @@ export function StudioCanvas({
     const hs = unit * 7;
     const tiny = w / unit < 24 || h / unit < 24;
     // Evenly spaced layers (2 or more, side by side): their gaps get handles, like Figma's smart selection.
-    const spacing = !turnedBox && boxIds.length > 1 ? smartSpacing(doc, boxIds, unit * 1.5) : null;
+    const spacing = !turnedBox && boxIds.length > 1 ? sameSpacing(doc, boxIds, unit * 1.5) : null;
     const begin = (e: ReactPointerEvent, drag: Drag) => {
       if (e.button !== 0) return;
       e.stopPropagation();
@@ -1765,11 +1840,6 @@ export function StudioCanvas({
     ));
   }, [showGrid, vx, vy, vw, vh, iconPx]);
 
-  const strokeOf = (node: SvgNode) => {
-    const sw = parseFloat(inherited(doc, node, 'stroke-width') ?? '1');
-    return Number.isFinite(sw) ? sw : 1;
-  };
-
   const look = rootLook(doc);
   // The frame clips its art like Figma's Clip content (the exported SVG crops to its box the same way).
   const frameClip = `mvs-frame-clip-${clipKey.replace(/:/g, '')}`;
@@ -1794,57 +1864,247 @@ export function StudioCanvas({
     }
     return out;
   }, [doc, clipOn, vx, vy, vw, vh]);
+  // The drawing for the graphics card, like Figma's canvas: built when the file changes (only changed shapes are cut
+  // into triangles again) or the zoom needs finer curves. Null when the file uses something only the SVG draws (a
+  // gradient, a picture, text, a mask, an effect…): then the SVG draws it as before.
+  // The curves' detail follows the zoom in steps of two, a step behind (or two ahead) before it's cut again: each cut
+  // redoes every shape, which on a heavy drawing is a pause, so zooming in and out doesn't cut it at every step.
+  const wantTol = 2 ** Math.floor(Math.log2(Math.max(1e-9, hitUnit * 0.25)));
+  const [glTol, setGlTol] = useState(wantTol);
+  if (glTol > wantTol * 2 || glTol < wantTol / 4) setGlTol(wantTol);
+  // Around what's on screen (three screens wide and high), for a heavy drawing's full detail (see SceneOptions.near):
+  // moved once the view settles outside it.
+  const [glNear, setGlNear] = useState<Area | null>(null);
+  const onGlSettle = useCallback((a: Area) => {
+    setGlNear((n) => {
+      if (n) {
+        const mx = (a[2] - a[0]) / 4;
+        const my = (a[3] - a[1]) / 4;
+        // Still well inside: the same.
+        if (a[0] - mx >= n[0] && a[1] - my >= n[1] && a[2] + mx <= n[2] && a[3] + my <= n[3] && n[2] - n[0] <= 4 * (a[2] - a[0])) return n;
+      }
+      const w = a[2] - a[0];
+      const h = a[3] - a[1];
+      return [a[0] - w, a[1] - h, a[2] + w, a[3] + h];
+    });
+  }, []);
+  // The shapes that can be clicked on the canvas, in paint order. Locked layers can't be picked on the canvas.
+  const hitShapes = useMemo(
+    (): Pickable[] =>
+      doc.shapes
+        // A boolean group's own shapes aren't drawn, so they can't be clicked (the result can), unless one is picked alone.
+        .filter((n) => !locked.has(n.id) && !(isBoolSource(doc, n) && !insideBool(doc, n, selected)))
+        // A hidden layer (a traced picture, say) can't be hovered or clicked on the canvas, like Figma: it's picked in
+        // Layers. Before, its invisible box lit up and took clicks in the gaps between the shapes over it.
+        .filter(
+          (n) => selected.has(n.id) || (inherited(doc, n, 'display') !== 'none' && (isBoolSource(doc, n) || inherited(doc, n, 'visibility') !== 'hidden')),
+        )
+        .map((n) => ({
+          node: n,
+          sig: doc.source.slice(n.start, n.end),
+          placed: placedTransform(doc, n),
+          width: (() => {
+            const sw = parseFloat(inherited(doc, n, 'stroke-width') ?? '1');
+            return Number.isFinite(sw) ? sw : 1;
+          })(),
+          inside: selected.has(n.id) || n.tag === 'image' || inherited(doc, n, 'fill') !== 'none',
+        })),
+    [doc, locked, selected],
+  );
+  const hitsRef = useRef<SVGGElement | null>(null);
+  // The drawing in full detail, built when the file changes or the zoom needs finer curves.
+  // The detail the card draws now. A new one (zoomed, or moved round a heavy drawing zoomed in) is cut in the
+  // background a few milliseconds a frame, like Figma's tiles, while this one shows; then taken up at once.
+  const [glCut, setGlCut] = useState<GlCut>(() => ({ tol: wantTol, near: null, forTol: wantTol, forNear: null }));
+  const cutOpts = (c: Pick<GlCut, 'tol' | 'near'>): SceneOptions => ({
+    tol: c.tol,
+    color: cssColor,
+    currentColor: ink ?? '#000',
+    ...(c.near ? { near: c.near, farTol: c.tol * 16 } : {}),
+  });
+  // The drawing at that detail, built when the file changes (only changed shapes are cut again) or the detail does.
+  const glFull = useMemo((): ReturnType<typeof planParts> => {
+    if (!glArtOk) return { off: 'switched off' };
+    if (!doc.root) return { off: 'empty' };
+    if (pixelImage) return { off: 'pixel preview' };
+    if (outlineView) return { off: 'outline view' };
+    if (!inBrowser) return { off: 'server' };
+    if (ink === null && doc.source.includes('currentColor')) return { off: 'reading colours' };
+    return planParts(doc, doc.root, cutOpts(glCut), offFrame, clipOn);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cutOpts reads only glCut and ink
+  }, [doc, glArtOk, pixelImage, outlineView, ink, glCut, offFrame, clipOn, inBrowser]);
+  // The next detail, cut in the background: all of it in full; too much for the card, full detail only around the
+  // view (like Figma; the rest, off screen, coarser); still too much, coarser all round. A heavy drawing that fits
+  // isn't cut again when it's panned.
+  useEffect(() => {
+    if ('off' in glFull || !doc.root) return;
+    // Already cut for this zoom: in full (the view doesn't matter then), or for this view.
+    const full = glCut.near === null && glCut.tol === glCut.forTol;
+    if (glCut.forTol === glTol && (full || glCut.forNear === glNear)) return;
+    const tries: GlCut[] = [];
+    const ask = { forTol: glTol, forNear: glNear };
+    // Full detail, unless it was just found too much at this zoom.
+    if (!(glCut.forTol === glTol && !full)) tries.push({ tol: glTol, near: null, ...ask });
+    for (let t = glTol, k = 0; k < 12; t *= 2, k++) tries.push({ tol: t, near: glNear, ...ask });
+    const ids = doc.root.children;
+    let at = 0;
+    let job = cutLayers(doc, cutOpts(tries[0]), ids);
+    let triangles = 0;
+    let frame = 0;
+    const step = () => {
+      const end = performance.now() + 6;
+      while (performance.now() < end) {
+        const r = job.next();
+        if (r.done) {
+          setGlCut(tries[at]);
+          return;
+        }
+        triangles += r.value;
+        if (triangles > GL_ART_MAX_TRIANGLES && at < tries.length - 1) {
+          at++;
+          triangles = 0;
+          job = cutLayers(doc, cutOpts(tries[at]), ids);
+        }
+      }
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cutOpts reads only its argument and ink
+  }, [glFull, doc, glTol, glNear, glCut, ink]);
+  // The file grew past what the card holds at this detail (an edit, before the next cut): coarser all round.
+  const glArtState = useMemo((): { parts: ArtPart[] } | { off: string } => {
+    if ('off' in glFull) return glFull;
+    if (glFull.triangles <= GL_ART_MAX_TRIANGLES) return { parts: glFull.parts };
+    let plan: ReturnType<typeof planParts> = glFull;
+    for (let tol = glCut.tol * 2, tries = 0; 'triangles' in plan && plan.triangles > GL_ART_MAX_TRIANGLES && tries < 12; tol *= 2, tries++)
+      plan = planParts(doc, doc.root!, cutOpts({ tol, near: glCut.near }), offFrame, clipOn);
+    if ('off' in plan) return plan;
+    if (plan.triangles > GL_ART_MAX_TRIANGLES) return { off: 'too many triangles' };
+    return { parts: plan.parts };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cutOpts reads only its argument and ink
+  }, [glFull, doc, glCut, ink, offFrame, clipOn]);
+  const glPlan = 'parts' in glArtState ? glArtState.parts : null;
+  // While the card draws, shapes are picked from their geometry (see picker), not by an invisible outline each.
+  const cardPick = !!glPlan;
+  /** The shape under a pointer event, unless something drawn over the shapes (a handle, a box) is under it. */
+  const shapeUnder = (e: { clientX: number; clientY: number; target: EventTarget }): number | null => {
+    const marker = hitsRef.current;
+    const t = e.target as Node;
+    if (marker && t instanceof Node && marker.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) return null;
+    return pickAt(hitShapes, toSvg(e), hitUnit * 12);
+  };
+  // Pages around the canvas (a right-click, a dropped picture) ask it which shape is at a point.
+  const shapeAtRef = useRef<(x: number, y: number) => number | null>(() => null);
+  shapeAtRef.current = (x, y) => {
+    if (!cardPick) return null;
+    return pickAt(hitShapes, toSvg({ clientX: x, clientY: y }), hitUnit * 12);
+  };
+  useEffect(() => {
+    const svg = svgRef.current as (SVGSVGElement & { mvsShapeAt?: (x: number, y: number) => number | null }) | null;
+    if (svg) svg.mvsShapeAt = (x, y) => shapeAtRef.current(x, y);
+  }, []);
+  // The layers the SVG draws between the card's: built when the file changes, like `art`.
+  const islands = useMemo(
+    () =>
+      glPlan && doc.root
+        ? glPlan.map((p) => ('svg' in p ? renderChildren(doc, doc.root!, `i${p.key}`, (id) => p.svg.has(id) || ART_DEFS.has(doc.nodes[id].tag), true) : null))
+        : [],
+    [doc, glPlan],
+  );
   // The drawing only changes with the file: built once, so zooming and panning a 15,000-shape file skip it.
   const art = useMemo(
-    () => (doc.root ? renderChildren(doc, doc.root, 'n', clipOn && offFrame.size ? (id) => !offFrame.has(id) : undefined, true) : null),
-    [doc, clipOn, offFrame],
+    () => (doc.root && !glPlan ? renderChildren(doc, doc.root, 'n', clipOn && offFrame.size ? (id) => !offFrame.has(id) : undefined, true) : null),
+    [doc, clipOn, offFrame, glPlan],
   );
   const artOutside = useMemo(
-    () => (doc.root && clipOn && offFrame.size ? renderChildren(doc, doc.root, 'o', (id) => offFrame.has(id), true) : null),
-    [doc, clipOn, offFrame],
+    () => (doc.root && clipOn && offFrame.size && !glPlan ? renderChildren(doc, doc.root, 'o', (id) => offFrame.has(id), true) : null),
+    [doc, clipOn, offFrame, glPlan],
   );
   // A fresh key per selection: React then builds the picked outlines off-page and adds them in one go. Adding thousands
   // into a live group one by one (Select all on a huge file) costs React a walk over the rest for each one.
   const selKey = selectionKey(selected);
 
-  return (
-    <svg
-      ref={svgRef}
-      className={`mvs-canvas${tool === 'pen' ? ' is-pen' : ''}${tool === 'text' ? ' is-text' : ''}${isFree(tool) || tool === 'curve' ? ' is-pen' : ''}${outlineView ? ' is-outline' : ''}${isDraw(tool) ? ' is-draw' : ''}${vt ? ` is-v-${vt}` : ''}`}
-      style={{ width, height, overflow: freeLayer ? 'visible' : undefined }}
-      viewBox={`${vx - pad} ${vy - pad} ${vw + pad * 2} ${vh + pad * 2}`}
-      onPointerDown={onBackgroundDown}
-      onPointerMove={onPointerMove}
-      onPointerLeave={() => setPenAim(null)}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
-      onDoubleClick={(e) => {
-        if (vt === 'move' && pointDoubleClick(e)) return;
-        // Double-click a shape to edit its points, like Figma's vector edit mode. On a picked group it first goes
-        // inside, picking just the shape clicked.
-        // The press's drag holds the pointer, so the event may land on the canvas: look for the shape under it.
-        const hit =
-          (e.target as Element).closest<SVGElement>('[data-shape-id]') ??
-          document
-            .elementsFromPoint(e.clientX, e.clientY)
-            .map((el) => el.closest<SVGElement>('[data-shape-id]'))
-            .find((el): el is SVGElement => !!el);
-        if (tool !== 'select' || !hit) return;
-        let id = Number(hit.dataset.shapeId);
-        // A boolean group's result stands for the shapes it's made from: go for the one under the pointer, like Figma.
-        if (attr(doc.nodes[id], 'data-mvs-made') === 'bool') id = boolSourceAt(doc, doc.nodes[id], toSvg(e)) ?? id;
-        // Point editing, like Figma: a double-click picks just the path under the pointer (even inside a group).
-        if (vt) {
-          if (doc.nodes[id] && !isLocked(doc, doc.nodes[id])) onSelect({ ids: [id], point: null });
-          return;
-        }
-        const deeper = drillPick(doc, selection.ids, id);
-        if (deeper) onSelect({ ids: deeper, point: null });
-        else onEnterVector?.();
-      }}
-      role="application"
-      aria-label="Icon canvas"
-    >
+  // Points show inside a shape (double-click or Enter, like Figma's edit mode) and while drawing with the Pen or
+  // Curvature tool. A shape that's only picked shows its box: hundreds of dots on a traced logo hid the drawing.
+  const pointShapes =
+    !!vt || tool === 'pen' || tool === 'curve'
+      ? // A selected rectangle, circle or ellipse is changed with the box, like Figma, so its points step aside.
+        doc.shapes
+          // A variable-width line's points are its outline's: it's changed with the Variable width tool instead.
+          .filter(
+            (n) =>
+              !(bb && selected.has(n.id) && (BOXED_TAGS.has(n.tag) || attr(n, 'data-mvs-box') !== undefined)) &&
+              !grouped.has(n.id) &&
+              attr(n, 'data-vw-d') === undefined,
+          )
+          // Logos are busy (text, many curves): points show on the picked shape only, like Illustrator. Editable
+          // text shows none: it's changed in the Text section until Create outlines.
+          // "Show points" off (Settings, View menu): the picked shape only, so it can still be edited.
+          .filter((n) => ((pixelSnap && showPoints) || selected.has(n.id)) && attr(n, TEXT_ATTR) === undefined)
+          // A boolean group's result is drawn from its shapes (no points of its own), and its hidden shapes show
+          // their points only once you're inside it, like Figma.
+          .filter((n) => attr(n, 'data-mvs-made') === undefined && !unseen(n) && !hiddenSource(doc, n, selected))
+          // An instance's shapes are drawn from its main: their points are edited there, like Figma.
+          .filter((n) => !instanceOf(doc, n.id))
+          // A layer hidden with the eye shows no points, like Figma.
+          .filter(
+            (n) => selected.has(n.id) || (inherited(doc, n, 'display') !== 'none' && (isBoolSource(doc, n) || inherited(doc, n, 'visibility') !== 'hidden')),
+          )
+      : [];
+  const handlesPassive = tool === 'hand' || isDraw(tool) || isFree(tool) || tool === 'curve' || !picking;
+  // Like Figma, points are drawn by the graphics card (GlHandles) when the browser can; the SVG dots otherwise.
+  const glOn = glOk && pointShapes.length > 0;
+
+  // While the card draws the art, it draws the picked shapes' path lines too (GlOutlines); the SVG's otherwise.
+  const outlineItems = useMemo((): GlOutlineItem[] => {
+    if (!cardPick) return [];
+    const rootT = doc.root ? attr(doc.root, 'transform') : undefined;
+    const at = (n: SvgNode) => [rootT, placedTransform(doc, n)].filter(Boolean).join(' ');
+    return doc.shapes
+      .filter(
+        (n) =>
+          selected.has(n.id) &&
+          ((!grouped.has(n.id) && !hiddenSource(doc, n, selected)) || (grouped.has(n.id) && inBoolGroup(doc, n) && attr(n, 'data-mvs-made') === 'bool')),
+      )
+      .map((n) => ({ node: n, sig: doc.source.slice(n.start, n.end), placed: at(n), thin: grouped.has(n.id) }));
+  }, [cardPick, doc, selected, grouped]);
+  // The picked shapes' path lines change with the file and the selection only, not as you zoom or pan.
+  const followLines = useMemo(
+    () => (
+      <g className="mvs-follow">
+        {!cardPick && (
+          <g key={selKey} {...look} pointerEvents="none">
+            {doc.shapes
+              .filter((n) => selected.has(n.id) && !grouped.has(n.id) && !hiddenSource(doc, n, selected))
+              .map((n) => (
+                <PathLine key={`pl${n.id}`} node={n} doc={doc} sig={doc.source.slice(n.start, n.end)} placed={placedTransform(doc, n)} width={1.25} />
+              ))}
+            {/* A picked boolean group, like Figma: its result's outline (the shapes it's made from stay out of sight). */}
+            {doc.shapes
+              .filter((n) => selected.has(n.id) && grouped.has(n.id) && inBoolGroup(doc, n) && attr(n, 'data-mvs-made') === 'bool')
+              .map((n) => (
+                <PathLine key={`bl${n.id}`} node={n} doc={doc} sig={doc.source.slice(n.start, n.end)} placed={placedTransform(doc, n)} width={1} />
+              ))}
+          </g>
+        )}
+      </g>
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [doc, selected, grouped, selKey, cardPick],
+  );
+
+  const svgStyle: CSSProperties = {
+    width: shownSize.w,
+    height: shownSize.h,
+    overflow: freeLayer ? 'visible' : undefined,
+    ...(zoomK !== 1 ? { transform: `scale(${zoomK})`, transformOrigin: '0 0', willChange: 'transform' } : null),
+  };
+  const svgViewBox = `${vx - pad} ${vy - pad} ${vw + pad * 2} ${vh + pad * 2}`;
+  // What sits under the drawing: the board, its fills, the grids and keylines, the crop's faint picture, a reference.
+  // With the drawing on the graphics card these go in an SVG of their own under it (the card's canvas sits between).
+  const underArt = (
+    <>
       {!freeLayer && <rect x={vx} y={vy} width={vw} height={vh} className="mvs-canvas-board" />}
       {/* A background to judge the logo on (editor only: the export stays transparent). */}
       {previewBg && !freeLayer && <rect x={vx} y={vy} width={vw} height={vh} fill={previewBg} pointerEvents="none" />}
@@ -1907,293 +2167,321 @@ export function StudioCanvas({
           pointerEvents="none"
         />
       )}
-      {doc.root && (
-        <>
-          <clipPath id={frameClip}>
-            <rect x={vx} y={vy} width={vw} height={vh} />
-          </clipPath>
-          <g clipPath={clipOn ? `url(#${frameClip})` : undefined} pointerEvents="none">
-            {pixelImage ? (
-              <image href={pixelImage} x={vx} y={vy} width={vw} height={vh} preserveAspectRatio="none" className="mvs-pixel-preview" />
-            ) : (
+    </>
+  );
+
+  return (
+    <>
+      {glPlan && (
+        <svg className="mvs-canvas-under" style={svgStyle} viewBox={svgViewBox} aria-hidden="true">
+          {underArt}
+        </svg>
+      )}
+      {glPlan?.map((p, i) =>
+        'gpu' in p ? (
+          <GlArt key={p.key} svgRef={svgRef} scene={p.gpu} clip={clipOn ? [vx, vy, vw, vh] : null} hub={glHub} onLost={glArtLost} onSettle={onGlSettle} />
+        ) : (
+          // A layer the card can't draw (an effect, a mask…), drawn by the SVG in its place.
+          <svg key={p.key} className="mvs-canvas-under mvs-canvas-island" style={svgStyle} viewBox={svgViewBox} aria-hidden="true">
+            {p.clip && (
+              <clipPath id={`${frameClip}-${p.key}`}>
+                <rect x={vx} y={vy} width={vw} height={vh} />
+              </clipPath>
+            )}
+            <g clipPath={p.clip ? `url(#${frameClip}-${p.key})` : undefined} pointerEvents="none">
               <g {...look} className="mvs-art" pointerEvents="none">
-                {art}
+                {islands[i]}
+              </g>
+            </g>
+          </svg>
+        ),
+      )}
+      {glPlan && outlineItems.length > 0 && <GlOutlines svgRef={svgRef} items={outlineItems} unit={hitUnit} hub={glHub} onLost={glArtLost} />}
+      <svg
+        ref={svgRef}
+        // Who draws the art: "gpu", or why the SVG does (for the Performance panel and tests).
+        data-gl-art={'off' in glArtState ? glArtState.off : glArtState.parts.length > 1 ? `gpu+svg ${glArtState.parts.length}` : 'gpu'}
+        className={`mvs-canvas${tool === 'pen' ? ' is-pen' : ''}${tool === 'text' ? ' is-text' : ''}${isFree(tool) || tool === 'curve' ? ' is-pen' : ''}${outlineView ? ' is-outline' : ''}${isDraw(tool) ? ' is-draw' : ''}${vt ? ` is-v-${vt}` : ''}`}
+        style={svgStyle}
+        viewBox={svgViewBox}
+        onPointerDownCapture={(e) => {
+          if (tool !== 'select' || e.button !== 0) return;
+          // The graphics card's dots aren't page elements: a press on one is found here, before the shapes under it.
+          if (glOn) {
+            const hit = glApi.current?.pick(e.clientX, e.clientY);
+            const node = hit && !locked.has(hit.id) ? doc.nodes[hit.id] : undefined;
+            if (hit && node) {
+              onHandleDown(e, node, hit.key);
+              return;
+            }
+          }
+          // Nor are the shapes the card draws: the one under the press, unless a handle or box over them is.
+          if (!cardPick || !picking) return;
+          const id = shapeUnder(e);
+          if (id !== null) shapeDown(e, doc.nodes[id]);
+        }}
+        onPointerMoveCapture={(e) => {
+          if (!cardPick || !picking || tool !== 'select' || e.buttons) return;
+          setHover(shapeUnder(e));
+        }}
+        onPointerDown={onBackgroundDown}
+        onPointerMove={onPointerMove}
+        onPointerLeave={() => {
+          setPenAim(null);
+          if (cardPick) setHover(null);
+        }}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onDoubleClick={(e) => {
+          if (vt === 'move' && pointDoubleClick(e)) return;
+          // Double-click a shape to edit its points, like Figma's vector edit mode. On a picked group it first goes
+          // inside, picking just the shape clicked.
+          // The press's drag holds the pointer, so the event may land on the canvas: look for the shape under it.
+          const hit =
+            (e.target as Element).closest<SVGElement>('[data-shape-id]') ??
+            document
+              .elementsFromPoint(e.clientX, e.clientY)
+              .map((el) => el.closest<SVGElement>('[data-shape-id]'))
+              .find((el): el is SVGElement => !!el);
+          const picked = hit ? Number(hit.dataset.shapeId) : shapeAtRef.current(e.clientX, e.clientY);
+          if (tool !== 'select' || picked === null) return;
+          let id = picked;
+          // A boolean group's result stands for the shapes it's made from: go for the one under the pointer, like Figma.
+          if (attr(doc.nodes[id], 'data-mvs-made') === 'bool') id = boolSourceAt(doc, doc.nodes[id], toSvg(e)) ?? id;
+          // Point editing, like Figma: a double-click picks just the path under the pointer (even inside a group).
+          if (vt) {
+            if (doc.nodes[id] && !isLocked(doc, doc.nodes[id])) onSelect({ ids: [id], point: null });
+            return;
+          }
+          const deeper = drillPick(doc, selection.ids, id);
+          if (deeper) onSelect({ ids: deeper, point: null });
+          else onEnterVector?.();
+        }}
+        role="application"
+        aria-label="Icon canvas"
+      >
+        {!glPlan && underArt}
+        {doc.root && (
+          <>
+            <clipPath id={frameClip}>
+              <rect x={vx} y={vy} width={vw} height={vh} />
+            </clipPath>
+            <g clipPath={clipOn ? `url(#${frameClip})` : undefined} pointerEvents="none">
+              {pixelImage ? (
+                <image href={pixelImage} x={vx} y={vy} width={vw} height={vh} preserveAspectRatio="none" className="mvs-pixel-preview" />
+              ) : (
+                <g {...look} className="mvs-art" pointerEvents="none">
+                  {art}
+                </g>
+              )}
+            </g>
+            {clipOn && offFrame.size > 0 && (
+              // Layers wholly off the artboard sit on the canvas, like a Figma layer dragged out of its frame: shown
+              // in full, never clipped (the exported SVG still crops to the artboard).
+              <g {...look} className="mvs-art-outside" pointerEvents="none">
+                {artOutside}
               </g>
             )}
-          </g>
-          {clipOn && offFrame.size > 0 && (
-            // Layers wholly off the artboard sit on the canvas, like a Figma layer dragged out of its frame: shown
-            // in full, never clipped (the exported SVG still crops to the artboard).
-            <g {...look} className="mvs-art-outside" pointerEvents="none">
-              {artOutside}
-            </g>
-          )}
-        </>
-      )}
-      {previewMask && (
-        // The app icon mask (iOS rounded square or a circle), dimming what the store would cut off: editor only.
-        <>
-          <path className="mvs-mask-preview" d={previewMask.cut} fillRule="evenodd" pointerEvents="none" />
-          {previewMask.safe && <path className="mvs-mask-safe" d={previewMask.safe} fill="none" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
-        </>
-      )}
-      {freeLine && freeLine.length > 1 && (
-        <polyline
-          className="mvs-free-line"
-          points={(tool === 'knife' ? [freeLine[0], freeLine[freeLine.length - 1]] : freeLine).map((p) => p.join(',')).join(' ')}
-          fill="none"
-          stroke="var(--mvs-accent)"
-          strokeWidth={unit * (tool === 'pencil' || tool === 'knife' ? 1.5 : 6)}
-          strokeDasharray={tool === 'knife' ? `${unit * 4} ${unit * 3}` : undefined}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          pointerEvents="none"
-        />
-      )}
-      {typing && doc.nodes[typing.id] && (
-        <TextTyping key={typing.id} node={doc.nodes[typing.id]} fresh={typing.fresh} onChange={typing.onChange} onDone={typing.onDone} />
-      )}
-
-      {/* Path line, like Figma: a thin accent line along each picked shape, drawn over the ink. */}
-      <g className="mvs-follow">
-        <g key={selKey} {...look} pointerEvents="none">
-          {doc.shapes
-            .filter((n) => selected.has(n.id) && !grouped.has(n.id) && !hiddenSource(doc, n, selected))
-            .map((n) => (
-              <ShapeGeometry key={`pl${n.id}`} node={n} doc={doc} className="mvs-path-line" fill="none" strokeWidth={1.25} vectorEffect="non-scaling-stroke" />
-            ))}
-          {/* A picked boolean group, like Figma: its result's outline (the shapes it's made from stay out of sight). */}
-          {doc.shapes
-            .filter((n) => selected.has(n.id) && grouped.has(n.id) && inBoolGroup(doc, n) && attr(n, 'data-mvs-made') === 'bool')
-            .map((n) => (
-              <ShapeGeometry key={`bl${n.id}`} node={n} doc={doc} className="mvs-path-line" fill="none" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-            ))}
-        </g>
-      </g>
-
-      {/* Inside the selection's box, like Figma: a press in a gap between its shapes (a traced logo) keeps the selection
-          and drags it, instead of dropping it. Shapes on top still take their own clicks. */}
-      {tool === 'select' && picking && bb && !pointsBox && (
-        <g className="mvs-follow">
-          <rect
-            x={bb[0]}
-            y={bb[1]}
-            width={bb[2] - bb[0]}
-            height={bb[3] - bb[1]}
-            fill="transparent"
-            className="mvs-sel-area"
-            onPointerDown={(e) => {
-              if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey) return;
-              e.stopPropagation();
-              startDrag(e, { mode: 'move', base: doc.source, ids: boxIds, started: false, from: toSvg(e) });
-            }}
+          </>
+        )}
+        {previewMask && (
+          // The app icon mask (iOS rounded square or a circle), dimming what the store would cut off: editor only.
+          <>
+            <path className="mvs-mask-preview" d={previewMask.cut} fillRule="evenodd" pointerEvents="none" />
+            {previewMask.safe && <path className="mvs-mask-safe" d={previewMask.safe} fill="none" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+          </>
+        )}
+        {freeLine && freeLine.length > 1 && (
+          <polyline
+            className="mvs-free-line"
+            points={(tool === 'knife' ? [freeLine[0], freeLine[freeLine.length - 1]] : freeLine).map((p) => p.join(',')).join(' ')}
+            fill="none"
+            stroke="var(--mvs-accent)"
+            strokeWidth={unit * (tool === 'pencil' || tool === 'knife' ? 1.5 : 6)}
+            strokeDasharray={tool === 'knife' ? `${unit * 4} ${unit * 3}` : undefined}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            pointerEvents="none"
           />
-        </g>
-      )}
-      {/* Hit areas: a wide invisible stroke per element. Locked layers can't be picked on the canvas. */}
-      {tool === 'select' && picking && (
-        // The zoom part of the hit width is one CSS variable here, so zooming doesn't rewrite every hit area.
-        <g className="mvs-hits" style={{ '--mvs-hit-w': `${hitUnit * 12}px` } as CSSProperties}>
-          {doc.shapes
-            // A boolean group's own shapes aren't drawn, so they can't be clicked (the result can), unless one is picked alone.
-            .filter((n) => !locked.has(n.id) && !(isBoolSource(doc, n) && !insideBool(doc, n, selected)))
-            // A hidden layer (a traced picture, say) can't be hovered or clicked on the canvas, like Figma: it's picked in
-            // Layers. Before, its invisible box lit up and took clicks in the gaps between the shapes over it.
-            .filter(
-              (n) => selected.has(n.id) || (inherited(doc, n, 'display') !== 'none' && (isBoolSource(doc, n) || inherited(doc, n, 'visibility') !== 'hidden')),
-            )
-            .map((n) => (
+        )}
+        {typing && doc.nodes[typing.id] && (
+          <TextTyping key={typing.id} node={doc.nodes[typing.id]} fresh={typing.fresh} onChange={typing.onChange} onDone={typing.onDone} />
+        )}
+
+        {/* Path line, like Figma: a thin accent line along each picked shape, drawn over the ink. */}
+        {followLines}
+
+        {/* Inside the selection's box, like Figma: a press in a gap between its shapes (a traced logo) keeps the selection
+          and drags it, instead of dropping it. Shapes on top still take their own clicks. */}
+        {tool === 'select' && picking && bb && !pointsBox && (
+          <g className="mvs-follow">
+            <rect
+              x={bb[0]}
+              y={bb[1]}
+              width={bb[2] - bb[0]}
+              height={bb[3] - bb[1]}
+              fill="transparent"
+              className="mvs-sel-area"
+              onPointerDown={(e) => {
+                if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey) return;
+                e.stopPropagation();
+                startDrag(e, { mode: 'move', base: doc.source, ids: boxIds, started: false, from: toSvg(e) });
+              }}
+            />
+          </g>
+        )}
+        {/* Hit areas: a wide invisible stroke per element. Locked layers can't be picked on the canvas. */}
+        {tool === 'select' && picking && cardPick && <g className="mvs-hits" ref={hitsRef} data-pick="card" />}
+        {tool === 'select' && picking && !cardPick && (
+          // The zoom part of the hit width is one CSS variable here, so zooming doesn't rewrite every hit area.
+          <g className="mvs-hits" ref={hitsRef} style={{ '--mvs-hit-w': `${hitUnit * 12}px` } as CSSProperties}>
+            {hitShapes.map((h) => (
               <HitArea
-                key={`hit${n.id}`}
-                sig={doc.source.slice(n.start, n.end)}
-                placed={placedTransform(doc, n)}
-                node={n}
-                isSel={selected.has(n.id)}
-                width={strokeOf(n)}
-                inside={selected.has(n.id) || n.tag === 'image' || inherited(doc, n, 'fill') !== 'none'}
+                key={`hit${h.node.id}`}
+                sig={h.sig}
+                placed={h.placed}
+                node={h.node}
+                isSel={selected.has(h.node.id)}
+                width={h.width}
+                inside={h.inside}
                 onDown={shapeDown}
                 onHover={setHover}
               />
             ))}
-        </g>
-      )}
-      {/* The pen's next piece, from the last point to the pointer, and the points it lines up with. Like Figma. */}
-      {tool === 'pen' && penAim && !penHandle && (
-        <g pointerEvents="none">
-          {penFrom && <line x1={penFrom[0]} y1={penFrom[1]} x2={penAim.at[0]} y2={penAim.at[1]} className="mvs-pen-next" vectorEffect="non-scaling-stroke" />}
-          {penAim.guides.map((g, i) => (
-            <line key={i} {...g} className="mvs-guide" vectorEffect="non-scaling-stroke" />
+          </g>
+        )}
+        {/* The pen's next piece, from the last point to the pointer, and the points it lines up with. Like Figma. */}
+        {tool === 'pen' && penAim && !penHandle && (
+          <g pointerEvents="none">
+            {penFrom && <line x1={penFrom[0]} y1={penFrom[1]} x2={penAim.at[0]} y2={penAim.at[1]} className="mvs-pen-next" vectorEffect="non-scaling-stroke" />}
+            {penAim.guides.map((g, i) => (
+              <line key={i} {...g} className="mvs-guide" vectorEffect="non-scaling-stroke" />
+            ))}
+          </g>
+        )}
+        {/* The pen's curve handles while you drag them out: the out handle and its mirror, through the point. */}
+        {penHandle && (
+          <g className="mvs-handles is-selected" pointerEvents="none">
+            <line
+              x1={2 * penHandle.anchor[0] - penHandle.out[0]}
+              y1={2 * penHandle.anchor[1] - penHandle.out[1]}
+              x2={penHandle.out[0]}
+              y2={penHandle.out[1]}
+              className="mvs-handle-line is-active"
+              vectorEffect="non-scaling-stroke"
+            />
+            {[penHandle.out, [2 * penHandle.anchor[0] - penHandle.out[0], 2 * penHandle.anchor[1] - penHandle.out[1]] as Point].map((p, i) => (
+              <circle key={i} cx={p[0]} cy={p[1]} r={unit * 4} className="mvs-handle is-control" vectorEffect="non-scaling-stroke" />
+            ))}
+          </g>
+        )}
+        {/* Each main component's name above it, purple with Figma's ❖, like a frame's label. */}
+        {!vt &&
+          componentLabels.map((l) => (
+            <text key={`cl${l.id}`} x={l.box[0]} y={l.box[1] - unit * 6} fontSize={unit * 11} className="mvs-comp-label" pointerEvents="none">
+              ❖ {l.name}
+            </text>
           ))}
-        </g>
-      )}
-      {/* The pen's curve handles while you drag them out: the out handle and its mirror, through the point. */}
-      {penHandle && (
-        <g className="mvs-handles is-selected" pointerEvents="none">
-          <line
-            x1={2 * penHandle.anchor[0] - penHandle.out[0]}
-            y1={2 * penHandle.anchor[1] - penHandle.out[1]}
-            x2={penHandle.out[0]}
-            y2={penHandle.out[1]}
-            className="mvs-handle-line is-active"
-            vectorEffect="non-scaling-stroke"
-          />
-          {[penHandle.out, [2 * penHandle.anchor[0] - penHandle.out[0], 2 * penHandle.anchor[1] - penHandle.out[1]] as Point].map((p, i) => (
-            <circle key={i} cx={p[0]} cy={p[1]} r={unit * 4} className="mvs-handle is-control" vectorEffect="non-scaling-stroke" />
+        {/* The ✧ button by a selection that isn't a component yet: one click makes it one, like Figma's. */}
+        {!vt &&
+          tool === 'select' &&
+          onMakeComponent &&
+          selection.ids.length > 0 &&
+          !selComponent &&
+          (() => {
+            const b = selectionBounds(doc, selection.ids);
+            if (!b) return null;
+            const s = unit * 14;
+            const [cx, cy] = [b[2] - s * 0.4, b[1] - unit * 16];
+            return (
+              <g
+                className="mvs-comp-quick"
+                transform={`translate(${cx - s / 2} ${cy - s / 2}) scale(${s / 24})`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMakeComponent();
+                }}
+                role="button"
+                aria-label="Create component"
+              >
+                <rect width="24" height="24" fill="transparent" />
+                <path
+                  d="M12 2.5c.7 4.6 2.9 6.8 7.5 7.5v0-.1V10c-4.6.7-6.8 2.9-7.5 7.5h0C11.3 12.9 9.1 10.7 4.5 10c4.6-.7 6.8-2.9 7.5-7.5z"
+                  transform="translate(0 2)"
+                />
+              </g>
+            );
+          })()}
+        {/* Hover outline, like Figma: a thin accent line round the shape under the pointer. */}
+        {/* Over a shape in a group, the whole group lights up with a box round it: a click picks the group. */}
+        {tool === 'select' &&
+          hoverLines.length > 0 &&
+          hoverLines.map((id) => (
+            <ShapeGeometry
+              key={`hv${id}`}
+              node={doc.nodes[id]}
+              doc={doc}
+              className={`mvs-hover${hoverComponent ? ' is-component' : ''}`}
+              fill="none"
+              strokeWidth={1.5}
+              vectorEffect="non-scaling-stroke"
+              pointerEvents="none"
+            />
           ))}
-        </g>
-      )}
-      {/* Each main component's name above it, purple with Figma's ❖, like a frame's label. */}
-      {!vt &&
-        componentLabels.map((l) => (
-          <text key={`cl${l.id}`} x={l.box[0]} y={l.box[1] - unit * 6} fontSize={unit * 11} className="mvs-comp-label" pointerEvents="none">
-            ❖ {l.name}
-          </text>
-        ))}
-      {/* The ✧ button by a selection that isn't a component yet: one click makes it one, like Figma's. */}
-      {!vt &&
-        tool === 'select' &&
-        onMakeComponent &&
-        selection.ids.length > 0 &&
-        !selComponent &&
-        (() => {
-          const b = selectionBounds(doc, selection.ids);
-          if (!b) return null;
-          const s = unit * 14;
-          const [cx, cy] = [b[2] - s * 0.4, b[1] - unit * 16];
-          return (
-            <g
-              className="mvs-comp-quick"
-              transform={`translate(${cx - s / 2} ${cy - s / 2}) scale(${s / 24})`}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onMakeComponent();
-              }}
-              role="button"
-              aria-label="Create component"
-            >
-              <rect width="24" height="24" fill="transparent" />
-              <path
-                d="M12 2.5c.7 4.6 2.9 6.8 7.5 7.5v0-.1V10c-4.6.7-6.8 2.9-7.5 7.5h0C11.3 12.9 9.1 10.7 4.5 10c4.6-.7 6.8-2.9 7.5-7.5z"
-                transform="translate(0 2)"
-              />
-            </g>
-          );
-        })()}
-      {/* Hover outline, like Figma: a thin accent line round the shape under the pointer. */}
-      {/* Over a shape in a group, the whole group lights up with a box round it: a click picks the group. */}
-      {tool === 'select' &&
-        hoverLines.length > 0 &&
-        hoverLines.map((id) => (
-          <ShapeGeometry
-            key={`hv${id}`}
-            node={doc.nodes[id]}
-            doc={doc}
-            className={`mvs-hover${hoverComponent ? ' is-component' : ''}`}
-            fill="none"
-            strokeWidth={1.5}
+        {tool === 'select' && hoverBox && (
+          <rect
+            x={hoverBox[0]}
+            y={hoverBox[1]}
+            width={hoverBox[2] - hoverBox[0]}
+            height={hoverBox[3] - hoverBox[1]}
+            className={`mvs-hover-box${hoverComponent ? ' is-component' : ''}`}
             vectorEffect="non-scaling-stroke"
             pointerEvents="none"
           />
-        ))}
-      {tool === 'select' && hoverBox && (
-        <rect
-          x={hoverBox[0]}
-          y={hoverBox[1]}
-          width={hoverBox[2] - hoverBox[0]}
-          height={hoverBox[3] - hoverBox[1]}
-          className={`mvs-hover-box${hoverComponent ? ' is-component' : ''}`}
-          vectorEffect="non-scaling-stroke"
-          pointerEvents="none"
-        />
-      )}
+        )}
 
-      {vt && vt !== 'move' && (
-        <VectorLayer
-          doc={doc}
-          selection={selection}
-          tool={vt}
-          unit={unit}
-          step={step}
-          area={[vx - pad, vy - pad, vw + pad * 2, vh + pad * 2]}
-          toSvg={toSvg}
-          onSelect={onSelect}
-          onBeginEdit={onBeginEdit}
-          onLive={onLive}
-        />
-      )}
+        {vt && vt !== 'move' && (
+          <VectorLayer
+            doc={doc}
+            selection={selection}
+            tool={vt}
+            unit={unit}
+            step={step}
+            area={[vx - pad, vy - pad, vw + pad * 2, vh + pad * 2]}
+            toSvg={toSvg}
+            onSelect={onSelect}
+            onBeginEdit={onBeginEdit}
+            onLive={onLive}
+          />
+        )}
 
-      {transformBox && <g className="mvs-follow">{transformBox}</g>}
-      {gradHandles && <GradientHandles g={gradHandles} unit={unit} toSvg={toSvg} />}
-      {cropGhost && onCropScale && (
-        // Figma's crop mode: the picture's own corners scale it, keeping its shape, the far corner staying put.
-        <g
-          className="mvs-crop-handles"
-          transform={cropGhost.angle && cropGhost.center ? `rotate(${cropGhost.angle} ${cropGhost.center[0]} ${cropGhost.center[1]})` : undefined}
-        >
-          {cropGhost.pan && (
-            <rect
-              x={cropGhost.box[0]}
-              y={cropGhost.box[1]}
-              width={cropGhost.box[2]}
-              height={cropGhost.box[3]}
-              fill="transparent"
-              style={{ cursor: 'move' }}
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                const el = e.currentTarget;
-                el.setPointerCapture(e.pointerId);
-                const [x0, y0] = toSvg(e);
-                const [bx, by, bw, bh] = cropGhost.box;
-                const boxAt = (ev: { clientX: number; clientY: number }): [number, number, number, number] => {
-                  const [x1, y1] = toSvg(ev);
-                  return [bx + x1 - x0, by + y1 - y0, bw, bh];
-                };
-                const move = (ev: PointerEvent) => onCropScale(boxAt(ev), false);
-                const up = (ev: PointerEvent) => {
-                  el.removeEventListener('pointermove', move);
-                  el.removeEventListener('pointerup', up);
-                  el.removeEventListener('pointercancel', up);
-                  onCropScale(boxAt(ev), true);
-                };
-                el.addEventListener('pointermove', move);
-                el.addEventListener('pointerup', up);
-                el.addEventListener('pointercancel', up);
-              }}
-            />
-          )}
-          {[0, 1, 2, 3].map((i) => {
-            const [bx, by, bw, bh] = cropGhost.box;
-            const cx = i % 3 === 0 ? bx : bx + bw;
-            const cy = i < 2 ? by : by + bh;
-            const ox = i % 3 === 0 ? bx + bw : bx;
-            const oy = i < 2 ? by + bh : by;
-            return (
+        {transformBox && <g className="mvs-follow">{transformBox}</g>}
+        {gradHandles && <GradientHandles g={gradHandles} unit={unit} toSvg={toSvg} />}
+        {cropGhost && onCropScale && (
+          // Figma's crop mode: the picture's own corners scale it, keeping its shape, the far corner staying put.
+          <g
+            className="mvs-crop-handles"
+            transform={cropGhost.angle && cropGhost.center ? `rotate(${cropGhost.angle} ${cropGhost.center[0]} ${cropGhost.center[1]})` : undefined}
+          >
+            {cropGhost.pan && (
               <rect
-                key={i}
-                x={cx - unit * 4}
-                y={cy - unit * 4}
-                width={unit * 8}
-                height={unit * 8}
-                className="mvs-crop-handle"
-                style={{ cursor: i % 2 === 0 ? 'nwse-resize' : 'nesw-resize' }}
+                x={cropGhost.box[0]}
+                y={cropGhost.box[1]}
+                width={cropGhost.box[2]}
+                height={cropGhost.box[3]}
+                fill="transparent"
+                style={{ cursor: 'move' }}
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
                   const el = e.currentTarget;
                   el.setPointerCapture(e.pointerId);
+                  const [x0, y0] = toSvg(e);
+                  const [bx, by, bw, bh] = cropGhost.box;
                   const boxAt = (ev: { clientX: number; clientY: number }): [number, number, number, number] => {
-                    // In the picture's own (unturned) units.
-                    let [px, py] = toSvg(ev);
-                    if (cropGhost.angle && cropGhost.center) {
-                      const r = (-cropGhost.angle * Math.PI) / 180;
-                      const [qx, qy] = [px - cropGhost.center[0], py - cropGhost.center[1]];
-                      [px, py] = [cropGhost.center[0] + qx * Math.cos(r) - qy * Math.sin(r), cropGhost.center[1] + qx * Math.sin(r) + qy * Math.cos(r)];
-                    }
-                    const k = Math.max(Math.abs(px - ox) / bw, Math.abs(py - oy) / bh, 0.02);
-                    const [nw, nh] = [bw * k, bh * k];
-                    return [ox < cx ? ox : ox - nw, oy < cy ? oy : oy - nh, nw, nh];
+                    const [x1, y1] = toSvg(ev);
+                    return [bx + x1 - x0, by + y1 - y0, bw, bh];
                   };
                   const move = (ev: PointerEvent) => onCropScale(boxAt(ev), false);
                   const up = (ev: PointerEvent) => {
@@ -2207,42 +2495,75 @@ export function StudioCanvas({
                   el.addEventListener('pointercancel', up);
                 }}
               />
-            );
-          })}
-        </g>
-      )}
-      {measure}
+            )}
+            {[0, 1, 2, 3].map((i) => {
+              const [bx, by, bw, bh] = cropGhost.box;
+              const cx = i % 3 === 0 ? bx : bx + bw;
+              const cy = i < 2 ? by : by + bh;
+              const ox = i % 3 === 0 ? bx + bw : bx;
+              const oy = i < 2 ? by + bh : by;
+              return (
+                <rect
+                  key={i}
+                  x={cx - unit * 4}
+                  y={cy - unit * 4}
+                  width={unit * 8}
+                  height={unit * 8}
+                  className="mvs-crop-handle"
+                  style={{ cursor: i % 2 === 0 ? 'nwse-resize' : 'nesw-resize' }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    const el = e.currentTarget;
+                    el.setPointerCapture(e.pointerId);
+                    const boxAt = (ev: { clientX: number; clientY: number }): [number, number, number, number] => {
+                      // In the picture's own (unturned) units.
+                      let [px, py] = toSvg(ev);
+                      if (cropGhost.angle && cropGhost.center) {
+                        const r = (-cropGhost.angle * Math.PI) / 180;
+                        const [qx, qy] = [px - cropGhost.center[0], py - cropGhost.center[1]];
+                        [px, py] = [cropGhost.center[0] + qx * Math.cos(r) - qy * Math.sin(r), cropGhost.center[1] + qx * Math.sin(r) + qy * Math.cos(r)];
+                      }
+                      const k = Math.max(Math.abs(px - ox) / bw, Math.abs(py - oy) / bh, 0.02);
+                      const [nw, nh] = [bw * k, bh * k];
+                      return [ox < cx ? ox : ox - nw, oy < cy ? oy : oy - nh, nw, nh];
+                    };
+                    const move = (ev: PointerEvent) => onCropScale(boxAt(ev), false);
+                    const up = (ev: PointerEvent) => {
+                      el.removeEventListener('pointermove', move);
+                      el.removeEventListener('pointerup', up);
+                      el.removeEventListener('pointercancel', up);
+                      onCropScale(boxAt(ev), true);
+                    };
+                    el.addEventListener('pointermove', move);
+                    el.addEventListener('pointerup', up);
+                    el.addEventListener('pointercancel', up);
+                  }}
+                />
+              );
+            })}
+          </g>
+        )}
+        {measure}
 
-      {/* Hidden while picked shapes slide (they'd stay behind); back on release. */}
-      <g className="mvs-glide-hide">
-        {cornerDot}
-        {showComb && selection.ids.length > 0 && <CurvatureComb doc={doc} ids={selection.ids} unit={unit} reach={Math.max(vw, vh) / 8} />}
-        {/* Points show inside a shape (double-click or Enter, like Figma's edit mode) and while drawing with the Pen or
+        {/* Hidden while picked shapes slide (they'd stay behind); back on release. */}
+        <g className="mvs-glide-hide">
+          {cornerDot}
+          {showComb && selection.ids.length > 0 && <CurvatureComb doc={doc} ids={selection.ids} unit={unit} reach={Math.max(vw, vh) / 8} />}
+          {/* Points show inside a shape (double-click or Enter, like Figma's edit mode) and while drawing with the Pen or
             Curvature tool. A shape that's only picked shows its box: hundreds of dots on a traced logo hid the drawing. */}
-        {showPoints &&
-          (!!vt || tool === 'pen' || tool === 'curve') &&
-          // A selected rectangle, circle or ellipse is changed with the box, like Figma, so its points step aside.
-          doc.shapes
-            // A variable-width line's points are its outline's: it's changed with the Variable width tool instead.
-            .filter(
-              (n) =>
-                !(bb && selected.has(n.id) && (BOXED_TAGS.has(n.tag) || attr(n, 'data-mvs-box') !== undefined)) &&
-                !grouped.has(n.id) &&
-                attr(n, 'data-vw-d') === undefined,
-            )
-            // Logos are busy (text, many curves): points show on the picked shape only, like Illustrator. Editable
-            // text shows none: it's changed in the Text section until Create outlines.
-            .filter((n) => (pixelSnap || selected.has(n.id)) && attr(n, TEXT_ATTR) === undefined)
-            // A boolean group's result is drawn from its shapes (no points of its own), and its hidden shapes show
-            // their points only once you're inside it, like Figma.
-            .filter((n) => attr(n, 'data-mvs-made') === undefined && !unseen(n) && !hiddenSource(doc, n, selected))
-            // An instance's shapes are drawn from its main: their points are edited there, like Figma.
-            .filter((n) => !instanceOf(doc, n.id))
-            // A layer hidden with the eye shows no points, like Figma.
-            .filter(
-              (n) => selected.has(n.id) || (inherited(doc, n, 'display') !== 'none' && (isBoolSource(doc, n) || inherited(doc, n, 'visibility') !== 'hidden')),
-            )
-            .map((n) => (
+          {glOn ? (
+            <GlHandles
+              svgRef={svgRef}
+              items={pointShapes.map((n) => ({ node: n, sig: doc.source.slice(n.start, n.end), isSel: selected.has(n.id), activeKey: activeKeysFor(n.id) }))}
+              r={hitUnit * 5.5}
+              unit={hitUnit}
+              passive={handlesPassive}
+              apiRef={glApi}
+              onLost={glLost}
+            />
+          ) : (
+            pointShapes.map((n) => (
               <NodeHandles
                 key={`h${n.id}`}
                 sig={doc.source.slice(n.start, n.end)}
@@ -2251,22 +2572,24 @@ export function StudioCanvas({
                 pack={selected.size > PACK_SHAPES}
                 activeKey={activeKeysFor(n.id)}
                 r={hitUnit * 5.5}
-                passive={tool === 'hand' || isDraw(tool) || isFree(tool) || tool === 'curve' || locked.has(n.id) || !picking}
+                passive={handlesPassive || locked.has(n.id)}
                 onDown={handleDown}
               />
-            ))}
-      </g>
-      {/* Smart guides while dragging, like Figma. */}
-      {guides.map((g, i) => (
-        <line key={i} {...g} className="mvs-guide" vectorEffect="non-scaling-stroke" pointerEvents="none" />
-      ))}
-      {/* Equal spacing marks while moving, like Figma: each equal gap with its size. */}
-      {gaps.length > 0 && <GapMarks gaps={gaps} unit={unit} per={((doc.root && parseFloat(attr(doc.root, 'width') ?? '')) || vw) / vw} />}
-      {/* A dragged point stuck to a path line. */}
-      {onLine && <circle cx={onLine[0]} cy={onLine[1]} r={unit * 5} className="mvs-on-line" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
-      {/* Split's preview sits on top of everything, so every piece and its number can be seen. */}
-      {splitGuide && <SplitGuide guide={splitGuide} unit={unit} step={step} />}
-    </svg>
+            ))
+          )}
+        </g>
+        {/* Smart guides while dragging, like Figma. */}
+        {guides.map((g, i) => (
+          <line key={i} {...g} className="mvs-guide" vectorEffect="non-scaling-stroke" pointerEvents="none" />
+        ))}
+        {/* Equal spacing marks while moving, like Figma: each equal gap with its size. */}
+        {gaps.length > 0 && <GapMarks gaps={gaps} unit={unit} per={((doc.root && parseFloat(attr(doc.root, 'width') ?? '')) || vw) / vw} />}
+        {/* A dragged point stuck to a path line. */}
+        {onLine && <circle cx={onLine[0]} cy={onLine[1]} r={unit * 5} className="mvs-on-line" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+        {/* Split's preview sits on top of everything, so every piece and its number can be seen. */}
+        {splitGuide && <SplitGuide guide={splitGuide} unit={unit} step={step} />}
+      </svg>
+    </>
   );
 }
 
@@ -2332,6 +2655,94 @@ function insideBool(doc: SvgDoc, n: SvgNode, selected: Set<number>): boolean {
   return false;
 }
 
+/** Bounds and spacing of a selection, kept while the file, the picked ids and the zoom stay the same (pan, hover). */
+let boundsMemo: { doc: SvgDoc; ids: number[]; out: ReturnType<typeof selectionBounds> } | null = null;
+function sameBounds(doc: SvgDoc, ids: number[]) {
+  if (boundsMemo?.doc !== doc || boundsMemo.ids !== ids) boundsMemo = { doc, ids, out: selectionBounds(doc, ids) };
+  return boundsMemo.out;
+}
+let spacingMemo: { doc: SvgDoc; ids: number[]; tol: number; out: ReturnType<typeof smartSpacing> } | null = null;
+function sameSpacing(doc: SvgDoc, ids: number[], tol: number) {
+  if (spacingMemo?.doc !== doc || spacingMemo.ids !== ids || spacingMemo.tol !== tol) spacingMemo = { doc, ids, tol, out: smartSpacing(doc, ids, tol) };
+  return spacingMemo.out;
+}
+
+/** A run of top-level layers: drawn by one card layer, or by an SVG layer between them (see glArtState). */
+type ArtPart = { gpu: GlArtScene; key: string } | { svg: Set<number>; clip: boolean; key: string };
+/** Most card layers on screen at once (each is a canvas and a WebGL context of its own). */
+const GL_ART_MAX_CARDS = 4;
+/** What the SVG layers between the card's need from the top of the file: its paints, clips and effects. */
+const ART_DEFS = new Set(['defs', 'linearGradient', 'radialGradient', 'pattern', 'clipPath', 'mask', 'filter']);
+/** Above this many triangles the drawing stays on the SVG (see glArtState). */
+const noSubscribe = () => () => {};
+const isBrowser = () => true;
+const isServer = () => false;
+
+/** The detail the card's curves are cut to: how finely, and (zoomed into a heavy drawing) around where. */
+type GlCut = {
+  tol: number;
+  near: Area | null;
+  /** The detail asked for when it was cut (it may have come out coarser, to fit the card). */
+  forTol: number;
+  forNear: Area | null;
+};
+
+/**
+ * A heavy drawing keeps its drawn pictures on the card (see ArtLayer.draw); past this many triangles even uploading
+ * it is too much for the card's memory (its curves are cut coarser, else the SVG draws it).
+ */
+const GL_ART_MAX_TRIANGLES = 1_500_000;
+
+/**
+ * The drawing's layers as runs for the card and the SVG (see planLayers), with how many triangles the card's hold;
+ * `off` says why the SVG draws it all.
+ */
+function planParts(
+  doc: SvgDoc,
+  root: SvgNode,
+  opts: SceneOptions,
+  offFrame: Set<number>,
+  clipOn: boolean,
+): { parts: ArtPart[]; triangles: number } | { off: string } {
+  const inside = planLayers(doc, opts, offFrame.size ? root.children.filter((id) => !offFrame.has(id)) : root.children);
+  if ('reason' in inside) return { off: inside.reason };
+  const outside = offFrame.size
+    ? planLayers(
+        doc,
+        opts,
+        root.children.filter((id) => offFrame.has(id)),
+      )
+    : { layers: [] };
+  if ('reason' in outside) return { off: outside.reason };
+  // Runs of layers in paint order: the card's, and the SVG's between them. Layers off the artboard come last,
+  // never cut to it.
+  const parts: ArtPart[] = [];
+  let triangles = 0;
+  let firstSvg: string | null = null;
+  for (const [list, inFrame] of [
+    [inside.layers, true],
+    [outside.layers, false],
+  ] as const) {
+    for (const l of list) {
+      const last = parts[parts.length - 1];
+      if ('svg' in l) {
+        firstSvg ??= l.reason;
+        parts.push({ svg: new Set(l.svg), clip: inFrame && clipOn, key: `s${l.svg[0]}` });
+        continue;
+      }
+      triangles += l.gpu.triangles;
+      if (last && 'gpu' in last) last.gpu = { paints: [...last.gpu.paints, ...l.gpu.paints], clipped: last.gpu.clipped + (inFrame ? l.gpu.paints.length : 0) };
+      else parts.push({ gpu: { paints: l.gpu.paints, clipped: inFrame ? l.gpu.paints.length : 0 }, key: `g${parts.length}` });
+    }
+  }
+  const cards = parts.filter((p) => 'gpu' in p).length;
+  // Nothing for the card: the SVG draws it all, as before.
+  if (!cards) return { off: firstSvg ?? 'empty' };
+  // Each card layer is a canvas of its own: past a few, the SVG draws it all.
+  if (cards > GL_ART_MAX_CARDS) return { off: `${firstSvg} (too many mixed layers)` };
+  return { parts, triangles };
+}
+
 const selectionKeys = new WeakMap<Set<number>, number>();
 let selectionCount = 0;
 /** A number per selection set, new each time the selection changes. */
@@ -2347,6 +2758,17 @@ function inBoolGroup(doc: SvgDoc, n: SvgNode): boolean {
   for (let p = n.parent; p !== null; p = doc.nodes[p].parent) if (boolOf(doc.nodes[p])) return true;
   return false;
 }
+
+/**
+ * A picked shape's path line. Redrawn only when that shape (or where its groups place it) changes: dragging one point
+ * of 167 picked paths redrew all 167 lines on every move.
+ */
+const PathLine = memo(
+  function PathLine({ node, doc, width }: { node: SvgNode; doc: SvgDoc; sig: string; placed: string; width: number }) {
+    return <ShapeGeometry node={node} doc={doc} className="mvs-path-line" fill="none" strokeWidth={width} vectorEffect="non-scaling-stroke" />;
+  },
+  (a, b) => a.sig === b.sig && a.placed === b.placed && a.width === b.width,
+);
 
 const HitArea = memo(
   function HitArea({ node, placed, isSel, width, inside, onDown, onHover }: HitProps) {
@@ -2394,24 +2816,7 @@ type HandlesProps = {
 
 const NodeHandles = memo(
   function NodeHandles({ node, isSel, pack, activeKey, r, passive, onDown }: HandlesProps) {
-    const all = shapeHandles(node);
-    const points = all.filter((h) => h.kind === 'point');
-    // How far apart the points sit (the middle gap between neighbours). Where that's less than a few dots across (a
-    // traced logo, or zoomed far out), the dots get smaller and a point's curve handles show only once it's picked,
-    // like Figma: drawn full size with every handle, the dots covered the shape.
-    const gaps = points
-      .slice(1)
-      .map((p, i) => Math.hypot(p.at[0] - points[i].at[0], p.at[1] - points[i].at[1]))
-      .sort((a, b) => a - b);
-    const gap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : Infinity;
-    const dense = gap < r * 4;
-    const dot = dense ? Math.max(r * 0.4, gap / 3) : r;
-    const picked = points.filter((p) => activeKey?.includes(`|${p.key}|`)).map((p) => p.at);
-    const handles = all.filter(
-      (h) =>
-        h.kind === 'point' ||
-        (isSel && (!dense || activeKey?.includes(`|${h.key}|`) || (!!h.anchor && picked.some((a) => a[0] === h.anchor![0] && a[1] === h.anchor![1])))),
-    );
+    const { handles, dot } = handleView(shapeHandles(node), isSel, activeKey, r);
     if (pack || handles.length > PACK_HANDLES)
       return <PackedHandles node={node} handles={handles} isSel={isSel} activeKey={activeKey} dot={dot} passive={passive} onDown={onDown} />;
     return (
@@ -2436,7 +2841,7 @@ const NodeHandles = memo(
             .filter((h) => activeKey?.includes(`|${h.key}|`))
             .map((h) => <circle key={`ring${h.key}`} cx={h.at[0]} cy={h.at[1]} r={dot * 2} className="mvs-handle-ring" pointerEvents="none" />)}
         {handles.map((h) => {
-          const size = isSel ? (h.kind === 'control' ? dot * 0.8 : dot) : dot * 0.6;
+          const size = handleSize(h, isSel, dot);
           return (
             <circle
               key={h.key}
@@ -2497,7 +2902,7 @@ function PackedHandles({
 }) {
   const hoverRef = useRef<SVGCircleElement | null>(null);
   const active = (h: ShapeHandle) => !!activeKey?.includes(`|${h.key}|`);
-  const size = (h: ShapeHandle) => (isSel ? (h.kind === 'control' ? dot * 0.8 : dot) : dot * 0.6);
+  const size = (h: ShapeHandle) => handleSize(h, isSel, dot);
   const f = (n: number) => Number(n.toFixed(3));
   const points = handles.filter((h) => h.kind === 'point' && !active(h));
   const controls = handles.filter((h) => h.kind === 'control' && !active(h));
