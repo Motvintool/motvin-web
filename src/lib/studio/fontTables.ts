@@ -228,8 +228,28 @@ export function capitalSpacing(font: Font): ((glyph: number) => number) | null {
 
 export type FontAxis = { tag: string; name: string; min: number; max: number; def: number };
 
+/** Where a font starts on its axes, when that isn't where its file does. */
+const starts = new WeakMap<Font, Record<string, number>>();
+/** A variable font installed on the computer comes as one file for all its styles: this one starts at the style named. */
+export function startAtStyle(font: Font, style: string) {
+  const v = tables(font).get('fvar');
+  const axes = fileAxes(font);
+  if (!v || !axes.length) return;
+  const plain = (s: string | undefined) => (s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const at = safely<Record<string, number> | null>(() => {
+    const first = v.getUint16(4) + axes.length * v.getUint16(10);
+    for (let i = 0; i < v.getUint16(12); i++) {
+      const p = first + i * v.getUint16(14);
+      if (plain(nameOf(font, v.getUint16(p))) === plain(style)) return Object.fromEntries(axes.map((a, k) => [a.tag, v.getInt32(p + 4 + k * 4) / 65536]));
+    }
+    return null;
+  }, null);
+  if (at && axes.some((a) => Math.abs(at[a.tag] - a.def) > 0.01)) starts.set(font, at);
+}
+
 /** The axes a variable font can be set along (hidden ones left out). Empty for a font with one fixed shape. */
-export const fontAxes = cached((font): FontAxis[] => {
+export const fontAxes = cached((font): FontAxis[] => fileAxes(font).map((a) => ({ ...a, def: starts.get(font)?.[a.tag] ?? a.def })));
+const fileAxes = cached((font): FontAxis[] => {
   const t = tables(font);
   const v = t.get('fvar');
   if (!v || !t.has('gvar') || !t.has('glyf')) return [];
@@ -263,9 +283,9 @@ export const writeAxes = (axes: Record<string, number>): string | undefined =>
     .join(',') || undefined;
 
 /** Where a setting sits along each axis, from -1 to 1 (0 is the font as it comes), through the font's own avar map. */
-function normalized(font: Font, note: string): number[] | null {
-  const axes = fontAxes(font);
-  const set = readAxes(note);
+function normalized(font: Font, note: string | undefined): number[] | null {
+  const axes = fileAxes(font);
+  const set = { ...starts.get(font), ...readAxes(note) };
   const at = axes.map((a) => {
     const v = Math.max(a.min, Math.min(a.max, set[a.tag] ?? a.def));
     return v < a.def ? (v - a.def) / (a.def - a.min) : v > a.def ? (v - a.def) / (a.max - a.def) : 0;
@@ -506,10 +526,10 @@ const varied = new WeakMap<Font, Map<string, Shape>>();
 
 /** A glyph along the axes in `note`, or null when the font (as it comes, or without axes) already draws it right. */
 export function variedGlyph(font: Font, id: number, note: string | undefined): Shape | null {
-  if (!note || !fontAxes(font).length) return null;
+  if ((!note && !starts.has(font)) || !fontAxes(font).length) return null;
   let map = varied.get(font);
   if (!map) varied.set(font, (map = new Map()));
-  const key = `${note}|${id}`;
+  const key = `${note ?? ''}|${id}`;
   let hit = map.get(key);
   if (!hit) {
     const at = normalized(font, note);

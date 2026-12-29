@@ -49,7 +49,9 @@ import {
   extraPath,
   gridArea,
   gridCircles,
+  isHalfPixel,
   LAYOUT_ATTR,
+  keylineSizes,
   layoutSnapLines,
   parseLayout,
   slantedLines,
@@ -89,7 +91,7 @@ import { insertPointAt, nearestOn, pathSegs, piecesOf, pointOn, setPathSegs, typ
 import { cornerWidget, isSmoothPoint, roundedCorner, roundedCorners, openEnds, roundPoints, setPointSmooth, transformPointsIn } from '@/lib/studio/points';
 import { paintStop, setPaintStop, subscribePaintOpen } from './paintEditing';
 import { stopColourAt, stopOpacityAt, type GradientStop } from '@/lib/studio/logo';
-import { fontNow, loadTextFonts, setText, TEXT_ATTR, textOf, wrapTextTo } from '@/lib/studio/text';
+import { loadTextFonts, setText, textFontNow, TEXT_ATTR, textOf, wrapTextTo } from '@/lib/studio/text';
 import { useHoverGuard } from './useHoverGuard';
 import { fitLabel } from './labelTap';
 import { TextLines, TextTyping, type TypingState } from './TextTyping';
@@ -102,6 +104,7 @@ import { cutLayers, planLayers, type Area, type SceneOptions } from '@/lib/studi
 import { maskLayersIn } from '@/lib/studio/warp';
 import { flushSync } from 'react-dom';
 import { setDragShift } from './dragShift';
+import { gridPreview, noGridPreview, subscribeGridPreview } from './gridPreview';
 import { pickAt, type Pickable } from '@/lib/studio/picker';
 import { cssColor } from '@/lib/studio/gl/cssColor';
 
@@ -351,7 +354,6 @@ type Props = {
   /** Esc during a drag: forgets the step it began. */
   onCancelEdit?: () => void;
   penFrom?: Point | null;
-  /** Icons snap to the pixel grid; a logo's free canvas doesn't. */
   /** What's drawn, moved and resized lands on whole pixels (Figma's Snap to pixel grid). */
   pixelSnap?: boolean;
   /** Layers were copied by ⌥-dragging; `from` is the originals' top-left corner. */
@@ -702,6 +704,9 @@ export function StudioCanvas({
   }, [unit, hitUnit]);
   // The artboard's layout grids (Figma's columns, rows and grid), read from its notes.
   const layouts = doc.root ? parseLayout(attr(doc.root, LAYOUT_ATTR)) : [];
+  // A grid the pointer is over in the picker, drawn before it's picked (also with layout grids hidden).
+  const gridsTried = useSyncExternalStore(subscribeGridPreview, gridPreview, noGridPreview);
+  const gridsShown = gridsTried ?? (showLayout ? layouts : []);
   const step = snapStep(doc);
   // ⌘ (Ctrl) skips snapping, to the pixel grid and to other layers.
   const free = freeKey;
@@ -1027,10 +1032,12 @@ export function StudioCanvas({
     return [p.x, p.y];
   };
   // Snaps to the pixel grid, which starts at the frame's corner (a free layer's is the canvas's own). ⌘ (Ctrl) skips
-  // snapping. With the pixel grid off, positions keep two decimals and only line up with other layers.
+  // snapping. With the pixel grid off, positions keep two decimals and only line up with other layers. A half-pixel
+  // grid that shows moves it between the pixels.
+  const between = showLayout && !freeLayer && layouts.some((g) => !g.off && g.snap && isHalfPixel(g, step)) ? step / 2 : 0;
   const snapTo = (v: number, corner: number) => {
     if (!pixelSnap) return Number(v.toFixed(2));
-    const origin = freeLayer ? 0 : corner;
+    const origin = freeLayer ? 0 : corner + between;
     return Math.round((v - origin) / step) * step + origin;
   };
   const snap = (p: Point, free: boolean): Point =>
@@ -1261,7 +1268,7 @@ export function StudioCanvas({
       // change their size with Size.
       const textNode = drag.ids.length === 1 ? doc.nodes[drag.ids[0]] : null;
       const t = textNode ? textOf(textNode) : null;
-      const font = t && !t.onPath && !attr(textNode!, 'transform') ? fontNow(t.font) : null;
+      const font = t && !t.onPath && !attr(textNode!, 'transform') ? textFontNow(t) : null;
       if (t && font && !scaleTool) {
         const vert = h.includes('n') || h.includes('s');
         let [l, r] = [x1, x1 + w];
@@ -1426,7 +1433,8 @@ export function StudioCanvas({
       let d: Point;
       const next: Guide[] = [];
       const even: Gap[] = [];
-      if (free(event) || !drag.anchor) d = snap(raw, free(event));
+      // (With nothing to place, the distance itself is snapped, never by the half-pixel grid's half.)
+      if (free(event) || !drag.anchor) d = free(event) ? snap(raw, true) : [fx(snapTo(raw[0], vx) - between), fx(snapTo(raw[1], vy) - between)];
       else {
         const [ax, ay] = drag.anchor;
         d = [fx(snapTo(ax + raw[0], vx) - ax), fx(snapTo(ay + raw[1], vy) - ay)];
@@ -1887,7 +1895,7 @@ export function StudioCanvas({
     const last = sideTap.current;
     sideTap.current = { id: node.id, side, at: e.timeStamp };
     if (!last || last.id !== node.id || last.side !== side || e.timeStamp - last.at > 400 || !t.wrap) return false;
-    const font = fontNow(t.font);
+    const font = textFontNow(t);
     if (!font) return false;
     e.stopPropagation();
     sideTap.current = null;
@@ -2714,8 +2722,8 @@ export function StudioCanvas({
             ),
         )}
       {!freeLayer && grid}
-      {showLayout && layouts.length > 0 && !freeLayer && <LayoutGrids list={layouts} x={vx} y={vy} w={vw} h={vh} unit={unit} />}
-      {showKeylines && !freeLayer && (!vectorFile ? <Keylines x={vx} y={vy} w={vw} h={vh} /> : <LogoGrid x={vx} y={vy} w={vw} h={vh} />)}
+      {gridsShown.length > 0 && !freeLayer && <LayoutGrids list={gridsShown} x={vx} y={vy} w={vw} h={vh} unit={unit} />}
+      {showKeylines && !freeLayer && (!vectorFile ? <Keylines x={vx} y={vy} w={vw} h={vh} px={step} /> : <LogoGrid x={vx} y={vy} w={vw} h={vh} />)}
 
       {/* Behind the drawing: only what the crop cuts off shows faint. */}
       {cropGhost && (
@@ -3755,18 +3763,23 @@ function LogoGrid({ x, y, w, h }: { x: number; y: number; w: number; h: number }
   );
 }
 
-function Keylines({ x, y, w, h }: { x: number; y: number; w: number; h: number }) {
-  const u = w / 24;
-  const v = h / 24;
+function Keylines({ x, y, w, h, px }: { x: number; y: number; w: number; h: number; px: number }) {
+  // The same sizes as the Keylines layout grid: on whole pixels on small artboards too.
+  const side = Math.min(w, h);
+  const k = keylineSizes(side, px);
   const cx = x + w / 2;
   const cy = y + h / 2;
+  const box = (bw: number, bh: number, rx: number) => {
+    const [ww, hh] = [(bw / 24) * side, (bh / 24) * side];
+    return <rect x={cx - ww / 2} y={cy - hh / 2} width={ww} height={hh} rx={rx} vectorEffect="non-scaling-stroke" />;
+  };
   return (
     <g className="mvs-keylines" pointerEvents="none" fill="none">
-      <rect x={x + 2 * u} y={y + 2 * v} width={20 * u} height={20 * v} vectorEffect="non-scaling-stroke" className="is-safe" />
-      <circle cx={cx} cy={cy} r={10 * Math.min(u, v)} vectorEffect="non-scaling-stroke" />
-      <rect x={cx - 9 * u} y={cy - 9 * v} width={18 * u} height={18 * v} rx={2 * u} vectorEffect="non-scaling-stroke" />
-      <rect x={cx - 8 * u} y={cy - 10 * v} width={16 * u} height={20 * v} rx={2 * u} vectorEffect="non-scaling-stroke" />
-      <rect x={cx - 10 * u} y={cy - 8 * v} width={20 * u} height={16 * v} rx={2 * u} vectorEffect="non-scaling-stroke" />
+      <g className="is-safe">{box(k.long, k.long, 0)}</g>
+      <circle cx={cx} cy={cy} r={(k.circle / 48) * side} vectorEffect="non-scaling-stroke" />
+      {box(k.square, k.square, k.corner)}
+      {box(k.short, k.long, k.corner)}
+      {box(k.long, k.short, k.corner)}
       <path d={`M${x} ${y}L${x + w} ${y + h}M${x + w} ${y}L${x} ${y + h}M${cx} ${y}V${y + h}M${x} ${cy}H${x + w}`} vectorEffect="non-scaling-stroke" />
     </g>
   );

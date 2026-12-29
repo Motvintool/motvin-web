@@ -394,7 +394,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                     void newVector();
                   }}
                 >
-                  <ToolTile tool="logo" />
+                  <ToolTile tool="icon" />
                   <span className="sth-create-text">
                     <strong>Vector</strong>
                     <small>Icons and logos on a free canvas</small>
@@ -501,7 +501,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                   </button>
                 )}
                 <div className="sth-card-meta">
-                  <ToolTile tool="logo" size={24} />
+                  <ToolTile tool="icon" size={24} />
                   <div className="sth-card-text">
                     {renaming === f.id ? (
                       <NameInput
@@ -580,7 +580,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                     {/* eslint-disable-next-line @next/next/no-img-element -- local SVG preview (data URL) */}
                     {thumbs.get(f.id)?.url && <img src={thumbs.get(f.id)!.url!} alt="" />}
                   </span>
-                  <ToolTile tool="logo" size={20} />
+                  <ToolTile tool="icon" size={20} />
                   {renaming === f.id ? (
                     <NameInput
                       initial={f.name}

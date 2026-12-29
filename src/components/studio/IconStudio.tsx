@@ -222,10 +222,10 @@ import {
   type LogoAction,
   type LogoOpts,
   type PanelMode,
-  type GridStyleTools,
   type SetTools,
   Section,
 } from './EditPanel';
+import type { GridStyleTools } from './LayoutGridPanel';
 import { gradientHandles, gradientOf, mirrorCopy, repeatAround, setGradient, withHandles, type Gradient, type GradientStop } from '@/lib/studio/logo';
 import { imageLayerData, isImageFile, layerPixels, placeImage, referencePixels, type Reference } from '@/lib/studio/reference';
 import {
@@ -279,7 +279,10 @@ import {
   lettersStyle,
   listAt,
   listKey,
+  fontProblem,
   loadFont,
+  MissingFontError,
+  textFontNow,
   loadTextFonts,
   outlineText,
   retext,
@@ -296,7 +299,6 @@ import {
   textOf,
   type LogoText,
   type RunStyle,
-  fontNow,
   textFrame,
   wrapTextTo,
 } from '@/lib/studio/text';
@@ -305,6 +307,8 @@ import { downloadMot } from '@/lib/studio/mot';
 import { useOnline } from '@/lib/studio/online';
 import { textKey, turnFont, type TextKey } from '@/lib/studio/textKeys';
 import type { TypingState } from './TextTyping';
+import { MissingFonts, useMissingFonts } from './MissingFonts';
+import { countUsing, loadSwaps, replaceFonts, type FontSwaps } from '@/lib/studio/replaceFonts';
 import { AssetsPanel, LayerExport } from './AssetsPanel';
 import { refreshEnds } from '@/lib/studio/ends';
 import { keepRatio } from '@/lib/studio/ratio';
@@ -623,12 +627,13 @@ async function textRestyler(style: TextStyle, frames: { source: string }[]): Pro
     const d = parseSvg(f.source);
     return textsWithStyle(d, style.id).flatMap((id) => textOf(d.nodes[id]) ?? []);
   });
-  const [font] = await Promise.all([loadFont(style.font), ...linked.map((t) => loadTextFonts(restyled(t)))]);
+  // (A text with a letter whose font isn't on this computer stays as it is.)
+  const [font] = await Promise.all([loadFont(style.font), ...linked.map((t) => loadTextFonts(restyled(t)).catch(() => null))]);
   return (src) => {
     let out = src;
     for (const id of textsWithStyle(parseSvg(src), style.id).reverse()) {
       const t = textOf(parseSvg(out).nodes[id]);
-      if (t) out = setText(out, id, font, restyled(t));
+      if (t && textFontNow(restyled(t))) out = setText(out, id, font, restyled(t));
     }
     return out;
   };
@@ -787,7 +792,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   }, [file, fileName]);
   const [projectId, setProjectId] = useState(() => file.projectId ?? null);
 
-  // Icon or logo: a logo is a free canvas, so nothing snaps to the pixel grid.
+  // Icon or logo: the same canvas with its own tools, artboard size and new-shape look. Snapping is one setting for both.
   const [kind, setKind] = useState<StudioTool>(() => file.tool ?? 'icon');
   const [swatches, setSwatches] = useState<string[]>(() => file.swatches ?? []);
   // Colour styles start from a file's old saved colours (named by their hex) until it has its own.
@@ -1084,6 +1089,40 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     setToast(message);
     window.setTimeout(() => setToast((t) => (t === message ? null : t)), 1800);
   }, []);
+  // Fonts the file uses that aren't on this computer, on any page or in its own text styles.
+  const missing = useMissingFonts(
+    useMemo(
+      () => [
+        ...frames.map((f) => (f.id === activeId ? { id: f.id, source } : f)),
+        ...pages.filter((p) => p.id !== pageId).flatMap((p) => p.frames),
+        {
+          id: 'styles',
+          source: styles.text
+            .filter((s) => !s.lib)
+            .map((s) => `font=${s.font}`)
+            .join(';'),
+        },
+      ],
+      [frames, activeId, source, pages, pageId, styles.text],
+    ),
+  );
+  const [fontAsked, setFontAsked] = useState(0);
+  const missingRef = useRef(missing);
+  useEffect(() => {
+    missingRef.current = missing;
+  });
+  /** A text whose font isn't here can't be typed in: says so (true). Its words keep their look, as shapes. */
+  const needsFont = useCallback(
+    (id: number) => {
+      const t = textOf(parseSvg(sourceRef.current).nodes[id]);
+      const font = t && [t.font, ...(t.runs ?? []).map((r) => r.font)].find((f) => missingRef.current.some((m) => m.id === f));
+      if (!font) return false;
+      setFontAsked((n) => n + 1);
+      flash(fontProblem(new MissingFontError(font)));
+      return true;
+    },
+    [flash],
+  );
   /* ---------------------------------------------------------- history */
 
   /** The file as it is now, for the undo history. */
@@ -1175,7 +1214,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const widthOf = (src: string) => Number(/viewBox="[^"]*?([\d.]+)\s+[\d.]+"/.exec(src)?.[1]) || width;
       const put = (f: StudioFrame) => ({
         ...f,
-        source: withLayout(f.source, grids.length ? layoutValue(scaleLayout(grids, widthOf(f.source) / width)) : null),
+        source: withLayout(f.source, grids.length ? layoutValue(scaleLayout(grids, widthOf(f.source) / width, widthOf(f.source))) : null),
       });
       if (here.length) {
         const list = framesRef.current.map((f) => (here.includes(f) ? put(f) : f));
@@ -1679,7 +1718,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     setKind(k);
     // A saved file keeps the choice; an icon opened from the library uses it till the page closes.
     void updateFile(file.owner, file.id, { tool: k }, { touch: false });
-    flash(k === 'logo' ? 'Logo: free canvas, no pixel snapping' : 'Icon: snaps to the pixel grid');
+    flash(k === 'logo' ? 'Logo' : 'Icon');
   };
 
   /* ----------------------------------------------------------- frames */
@@ -3859,7 +3898,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     setGridStyles(list);
     void updateFile(file.owner, file.id, { gridStyles: list }, { touch: false });
   };
-  const gridsFor = (style: GridStyle, src: string) => layoutValue(scaleLayout(parseLayout(style.value), viewBoxOf(parseSvg(src))[2] / style.w));
+  const gridsFor = (style: GridStyle, src: string) => {
+    const w = viewBoxOf(parseSvg(src))[2];
+    return layoutValue(scaleLayout(parseLayout(style.value), w / style.w, w));
+  };
   const putGridStyle = (style: GridStyle) => commit(setRootAttr(withLayout(sourceRef.current, gridsFor(style, sourceRef.current)), GRID_STYLE_ATTR, style.id));
   const linkedGrid = doc.root ? attr(doc.root, GRID_STYLE_ATTR) : undefined;
   const gridStyleTools: GridStyleTools = {
@@ -3899,7 +3941,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const textsIn = (d: SvgDoc) => ids.filter((id) => d.nodes[id] && textOf(d.nodes[id]));
     const texts = textsIn(doc);
     const textLinks = new Set(texts.map((id) => attr(doc.nodes[id], TEXT_STYLE_ATTR) ?? ''));
-    const noFont = () => flash('Could not load that font');
+    const noFont = (e: unknown) => flash(fontProblem(e));
     /** The picked layers using a style (a text style's font is loaded first). */
     const used = (source: string, kind: StyleKind, style: AnyStyle, paint: Paint, font?: Awaited<ReturnType<typeof loadFont>>) => {
       if (kind === 'effect') return applyEffectStyle(source, ids, style as EffectStyle);
@@ -4108,8 +4150,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
             if (!old || JSON.stringify(old) === JSON.stringify(s)) continue;
             redraws.push(kind === 'text' ? await textRestyler(s as TextStyle, everywhere) : restyler(kind, old, s));
           }
-      } catch {
-        return flash('Could not load that font');
+      } catch (e) {
+        return flash(fontProblem(e));
       }
       record();
       libsRef.current = next;
@@ -4394,13 +4436,16 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     async (found: FoundText[], rules: FindRules) => {
       try {
         const list = syncedFrames();
+        let left = 0; // (their font isn't on this computer)
         const next = await Promise.all(
           list.map(async (f) => {
             let source = f.source;
             // Last first: a changed text can add or drop nodes after it.
             for (const hit of found.filter((x) => x.frame === f.id).sort((a, b) => b.id - a.id)) {
               const t = textOf(parseSvg(source).nodes[hit.id]);
-              if (t) source = setText(source, hit.id, await loadTextFonts(t), retext(t, replaceIn(t.text, rules)));
+              const font = t && (await loadTextFonts(t).catch((e) => (e instanceof MissingFontError ? null : Promise.reject(e))));
+              if (font) source = setText(source, hit.id, font, retext(t, replaceIn(t.text, rules)));
+              else if (t) left++;
             }
             return source === f.source ? f : { ...f, source };
           }),
@@ -4411,12 +4456,52 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         // What's picked stays picked: the changed text itself, or a layer the change didn't touch.
         const here = found.filter((x) => x.frame === active.id);
         loadFrame(active, next, here.length === 1 ? { ids: [here[0].id], point: null } : here.length ? undefined : sel);
-        flash(found.length === 1 ? '1 text changed' : `${found.length} texts changed`);
-      } catch {
-        flash('Could not load that font');
+        const done = found.length - left;
+        flash(`${done} text${done === 1 ? '' : 's'} changed${left ? `. ${left} left as ${left === 1 ? 'it was' : 'they were'}: missing font` : ''}`);
+      } catch (e) {
+        flash(fontProblem(e));
       }
     },
     [syncedFrames, record, loadFrame, flash, sel],
+  );
+  /** Figma's Replace fonts: missing fonts give way to others in the whole file (every page, and its text styles), one undo step. */
+  const swapFonts = useCallback(
+    async (swaps: FontSwaps): Promise<boolean> => {
+      const everywhere = () => pagesWithOpen().flatMap((p) => p.frames.map((f) => f.source));
+      try {
+        await loadSwaps(everywhere(), swaps);
+      } catch (e) {
+        flash(fontProblem(e));
+        return false;
+      }
+      const all = pagesWithOpen();
+      const sources = everywhere();
+      const before = countUsing(sources, swaps);
+      const own = new Set(stylesRef.current.text.filter((s) => !s.lib).map((s) => s.id));
+      const made = replaceFonts(sources, swaps, (id) => own.has(id), libraryMasters(libsRef.current, new Map()));
+      const left = countUsing(made, swaps);
+      record();
+      const text = stylesRef.current.text.map((s) => (!s.lib && Object.hasOwn(swaps, s.font) ? { ...s, font: swaps[s.font] } : s));
+      stylesRef.current = { ...stylesRef.current, text };
+      setStylesState(stylesRef.current);
+      let i = 0;
+      const next = all.map((p) => ({
+        ...p,
+        frames: p.frames.map((f) => {
+          const source = made[i++];
+          return source === f.source ? f : hugged({ ...f, source });
+        }),
+      }));
+      const list = next.find((p) => p.id === pageRef.current)!.frames;
+      setPages(next.map((p) => (p.id === pageRef.current ? { ...p, frames: [] } : p)));
+      const active = list.find((f) => f.id === activeRef.current)!;
+      const same = parseSvg(active.source).nodes.length === parseSvg(sourceRef.current).nodes.length;
+      loadFrame(active, list, same ? selectionRef.current : undefined);
+      const done = before - left;
+      flash(`${done} text${done === 1 ? '' : 's'} changed${left ? `. ${left} still need${left === 1 ? 's' : ''} another missing font` : ''}`);
+      return true;
+    },
+    [pagesWithOpen, setPages, loadFrame, record, flash],
   );
   /**
    * A change to a component set (its names, values, properties): made on every artboard, as one step, and every instance
@@ -4807,7 +4892,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       lastText.current = { ...lastText.current, ...own, ...keep, color: undefined };
       if (range && range.from === range.to && now.text && Object.keys(own).length) {
         setTextRange({ ...range, next: { ...range.next, ...own } });
-        if (own.font) void loadFont(own.font).catch(() => flash('Could not load that font'));
+        if (own.font) void loadFont(own.font).catch((e) => flash(fontProblem(e)));
         if (!Object.keys(whole).length && !('list' in patch)) return;
       }
       const next = (t: LogoText): LogoText => {
@@ -4832,7 +4917,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           );
           joinStep.current = false;
         })
-        .catch(() => flash('Could not load that font'));
+        .catch((e) => flash(fontProblem(e)));
     },
     [typingText, textRange, commit, flash],
   );
@@ -5334,6 +5419,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       if (sel.ids.length === 1 && textOf(d.nodes[sel.ids[0]])) {
         // Enter picks all the words; a double-click puts the caret where it was clicked, like Figma.
         setTextRange(null);
+        if (needsFont(sel.ids[0])) return;
         return setTypingText({ id: sel.ids[0], fresh: byKey === true, at: byKey === true ? undefined : lastPress.current });
       }
       // Point tools work on paths, so rectangles, circles and lines become paths (Figma does the same).
@@ -5342,7 +5428,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       setTool('select');
       setVector('move');
     },
-    [noImages, sel, commit, cropImage],
+    [noImages, sel, commit, cropImage, needsFont],
   );
   /** Icon tools: points onto the pixel grid, and fewer points with the same shape. */
   const fitPixels = useCallback(() => {
@@ -5414,7 +5500,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const only = free.length === 1 ? d.nodes[free[0]] : null;
       const t = only ? textOf(only) : null;
       if (only && t) {
-        const font = fontNow(t.font);
+        const font = textFontNow(t);
         if (!font || t.onPath || attr(only, 'transform')) return;
         const f = textFrame(only);
         const size = { top: f.y, height: Math.max(min, f.height + dh) };
@@ -5611,10 +5697,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         }
       }
       openFree(view);
-      // Icons sit on the pixel grid, as clicks in an artboard do.
-      const p: Point = kind === 'icon' ? [Math.round(at[0]), Math.round(at[1])] : at;
       const unit = kind === 'logo' ? 512 : readSettings().defaultSize;
-      setTimeout(() => (t === 'text' ? freeTools.current.text(p, unit, box) : freeTools.current[t](p)), 0);
+      setTimeout(() => (t === 'text' ? freeTools.current.text(at, unit, box) : freeTools.current[t](at)), 0);
     },
     [openFree, kind, loadFrame, syncedFrames, holdKeys, penPath, growOpen],
   );
@@ -5664,10 +5748,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
             hugHold.current = false;
           }
         })
-        .catch(() => {
+        .catch((e) => {
           takeKeys();
           hugHold.current = false;
-          flash('Could not load the font');
+          flash(fontProblem(e));
         });
     },
     [doc, commit, chooseTool, flash, kind, holdKeys, takeKeys],
@@ -5678,9 +5762,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       chooseTool('select');
       setSelection({ ids: [id], point: null });
       setTextRange(null);
-      setTypingText({ id, fresh: false, at: lastPress.current });
+      if (!needsFont(id)) setTypingText({ id, fresh: false, at: lastPress.current });
     },
-    [chooseTool],
+    [chooseTool, needsFont],
   );
   // Typing ends when that text is no longer the one picked (another pick, undo, delete).
   const typingHere = !!typingText && sel.ids.length === 1 && sel.ids[0] === typingText.id && !!textOf(doc.nodes[typingText.id]);
@@ -5705,7 +5789,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
             const src = style?.color && textRange?.made ? bringPaint(sourceRef.current, style.color, textRange.made) : sourceRef.current;
             if (now) commit(setText(src, id, font, retext(now, text, style)), `text:${id}`);
           })
-          .catch(() => flash('Could not load that font'));
+          .catch((e) => flash(fontProblem(e)));
       },
       onRange: (from, to) => setTextRange({ id, from, to }),
       onKey: (key) => textKeyRun(id, key),
@@ -5722,7 +5806,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
             const next = listKey(words, from, to, key);
             if (next) commit(setText(sourceRef.current, id, font, next));
           })
-          .catch(() => flash('Could not load that font'));
+          .catch((e) => flash(fontProblem(e)));
       },
       onUndo: (again) => (again ? redo() : undo()),
       onDone: (text) => {
@@ -6157,7 +6241,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
             source: setAttrsOn(translateNodes(added.source, added.select!, dx, dy), added.select!, { [NAME_ATTR]: textLayerName(words) }),
           });
         })
-        .catch(() => flash('Could not load the font'));
+        .catch((e) => flash(fontProblem(e)));
     };
   });
   const pasteText = useCallback(
@@ -8853,6 +8937,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
               <EditPanel
                 onFit={fitFrame}
                 gridStyles={gridStyleTools}
+                onGridPicked={() => setShowLayout(true)}
+                kind={kind}
                 onLayoutToAll={
                   frames.filter((f) => !f.free).length > 1 || pages.some((p) => p.id !== pageId && p.frames.some((f) => !f.free)) ? layoutToAll : undefined
                 }
@@ -9068,6 +9154,20 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 onCopy={copy}
               />
             )}
+            <MissingFonts
+              missing={missing}
+              asked={fontAsked}
+              used={() => [
+                ...new Set(
+                  pagesWithOpen()
+                    .flatMap((p) => p.frames)
+                    .filter((f) => f.source.includes(TEXT_ATTR))
+                    .flatMap((f) => parseSvg(f.source).nodes.flatMap((n) => textOf(n)?.font ?? [])),
+                ),
+              ]}
+              onReplace={swapFonts}
+              onDone={flash}
+            />
             {toast && (
               <div className="mvs-toast" role="status">
                 {toast}

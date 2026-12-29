@@ -69,8 +69,8 @@ export default function PrivacyPage() {
             <>
               <p>
                 What you draw in Motvin Studio is saved in your own browser. Connecting Google Drive is your choice. If you do, Studio saves your files,
-                projects, Trash, added fonts and Studio settings in a &ldquo;Motvin Studio&rdquo; folder in your own Drive and brings them to the other
-                computers you log in from.
+                projects and Trash in a &ldquo;Motvin Studio&rdquo; folder in your own Drive and brings them to the other computers you log
+                in from.
               </p>
               <ul>
                 <li>
@@ -80,6 +80,14 @@ export default function PrivacyPage() {
                 <li>
                   <strong>What we keep.</strong> The email of the Google account you connected, when you connected it, and an encrypted key from Google so you
                   stay connected.
+                </li>
+                <li>
+                  <strong>Your own fonts.</strong> If you let Studio use the fonts on your computer, or add a font file, the fonts stay on that computer. A file
+                  only keeps the font&rsquo;s name. Fonts are never sent to Motvin or to Google Drive.
+                </li>
+                <li>
+                  <strong>Your Studio settings.</strong> Choices like dark mode and icon size stay in your browser. They are not sent to Motvin or to Google
+                  Drive.
                 </li>
                 <li>
                   <strong>How to stop.</strong> Disconnect in Studio&rsquo;s Settings, or delete your Motvin account: we erase that key and ask Google to cancel

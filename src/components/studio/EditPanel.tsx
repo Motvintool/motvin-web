@@ -35,19 +35,8 @@ import { layerPicking, setLayerPicking, type PaintTarget } from './paintEditing'
 import { asFill, paintPicture } from '@/lib/studio/letterPaint';
 import { typedNumber } from '@/lib/studio/typedNumber';
 import { mirroringOf, setMirroring, type Mirroring } from '@/lib/studio/mirroring';
-import {
-  defaultLayout,
-  evenSizes,
-  gridArea,
-  gridFits,
-  GRID_KINDS,
-  LAYOUT_ATTR,
-  layoutPresets,
-  layoutValue,
-  parseLayout,
-  RATIOS,
-  type LayoutGrid,
-} from '@/lib/studio/layoutGrid';
+import { LAYOUT_ATTR, layoutValue, parseLayout, type LayoutGrid } from '@/lib/studio/layoutGrid';
+import { LayoutGridSection, type GridStyleTools } from './LayoutGridPanel';
 import {
   attr,
   inherited,
@@ -100,16 +89,13 @@ import {
 } from '@/lib/studio/imageFill';
 import { addFillLayer, BLEND_ATTR, fillLayers, moveFillLayer, moveFillTo, removeFillLayer, setFillLayer, type FillLayer } from '@/lib/studio/fills';
 import { gradientOf, setGradient, setSpiky, spikyOf, type Gradient } from '@/lib/studio/logo';
-import { FontPicker, localFamilies } from './FontPicker';
+import { FontPicker, useFamily, useFonts } from './FontPicker';
 import { ALIGN_GLYPHS, Choices, LineHeight, SLIDERS, TypeSettings, type FamilyWeights } from './TypeSettings';
 import { FontVarButton, LinkedStyle, StyleForm, StylesButton, StylesSection, styleSwatch, type StyleTools } from './StylesUI';
 import { readStyle } from '@/lib/studio/fontNames';
 import { ARTBOARD_GROUPS } from './ArtboardPresets';
-import { familyGuess, fontsByIds, knownFont, parseWebFont, styleName, webFontId, type WebFont } from '@/lib/studio/fonts';
 import {
   addFontFile,
-  FONTS_CAME,
-  listFonts,
   listAt,
   LOGO_FONTS,
   removeFont,
@@ -119,7 +105,6 @@ import {
   oneColour,
   type RunKey,
   type RunStyle,
-  type LogoFont,
   type LogoText,
   type TextAlign,
   type TextVAlign,
@@ -165,18 +150,17 @@ import { setFxOpen, setPaintOpen } from './paintEditing';
 import { ContextMenu, type MenuItem } from './MenuBar';
 import { pickRows } from './MenuBar';
 import { ComponentsList, SortList, type ComponentRow } from './ComponentPicker';
+import { KIND_ICONS } from './kindIcons';
 import type { Slot } from '@/lib/studio/instanceEdits';
 import { turnPoint } from '@/lib/studio/setBox';
 import type { SetLook } from '@/lib/studio/variants';
 import { QuickActions, type QuickTools } from './QuickActions';
-import type { GridStyle } from '@/lib/studio/files';
 import {
   ApplyVarButton,
   CreateVarPop,
   DETACH,
   IconBtn,
   LayerModesSection,
-  VAR_ICON,
   VarChip,
   VariablesSection,
   VarLibrary,
@@ -245,6 +229,9 @@ export type ImageTools = {
 type Props = {
   /** Gives every other artboard on the page this artboard's layout grids (one undo step); absent with one artboard. */
   onLayoutToAll?: (grids: LayoutGrid[], width: number) => void;
+  /** Icon or Logo: whose ready-made grids come first. */
+  kind?: StudioTool;
+  onGridPicked?: () => void;
   gridStyles?: GridStyleTools;
   /** Resize to fit: the artboard wraps its drawing (one undo step). */
   onFit?: () => void;
@@ -439,8 +426,8 @@ export type IconsGroup = {
 };
 
 const MIXED = 'Mixed';
-const HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
-const toHex6 = (v: string) => (v.length === 4 ? `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}` : v);
+export const HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+export const toHex6 = (v: string) => (v.length === 4 ? `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}` : v);
 
 export type PanelMode = 'edit' | 'code';
 
@@ -489,27 +476,9 @@ export function EditPanel(props: Props) {
   );
 }
 
-/** The same glyphs as the home page's Create menu: a pen nib for icons, a ring and square for logos. */
-const KIND_ICONS: Record<StudioTool, ReactNode> = {
-  icon: (
-    <>
-      <path d="M12 3.5l5.6 6.2c.5.6.6 1.4.2 2.1L14 18.5h-4l-3.8-6.7c-.4-.7-.3-1.5.2-2.1z" />
-      <path d="M12 3.5v7.2" />
-      <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
-      <path d="M9.5 21h5" />
-    </>
-  ),
-  logo: (
-    <>
-      <circle cx="9.5" cy="9.5" r="5.5" />
-      <rect x="10.5" y="10.5" width="9" height="9" rx="2" />
-    </>
-  ),
-};
-
 /**
  * Icon / Logo / Code, like Figma's Design / Dev buttons, in the bottom tool bar. Icon and Logo show the design panel
- * and say what the open file is (a logo is a free canvas, no pixel snapping); Code shows the code panel.
+ * and say what the open file is (a logo has more tools and a bigger artboard); Code shows the code panel.
  * `onKind` is left out when the kind can't change: then only the open kind and Code show.
  */
 export function ModeSwitch({
@@ -540,7 +509,10 @@ export function ModeSwitch({
       label: 'Code',
       on: mode === 'code',
       icon: (
-        <path d="M8.5 7.5c-1.7 1.4-3 2.7-3.8 3.6-.4.5-.4 1.3 0 1.8.8.9 2.1 2.2 3.8 3.6M15.5 7.5c1.7 1.4 3 2.7 3.8 3.6.4.5.4 1.3 0 1.8-.8.9-2.1 2.2-3.8 3.6M13.2 5.5l-2.4 13" />
+        <>
+          <path d="M7.9 5.5 2.6 11a1.4 1.4 0 0 0 0 2l5.3 5.5M16.1 5.5l5.3 5.5a1.4 1.4 0 0 1 0 2l-5.3 5.5" />
+          <path className="mvs-mode-tool" d="M14.2 3.2l-4.4 17.6" stroke="currentColor" />
+        </>
       ),
       pick: () => onMode('code'),
     },
@@ -604,6 +576,8 @@ function EditTab({
   layerExport,
   scaleBy,
   onLayoutToAll,
+  kind = 'icon',
+  onGridPicked,
   gridStyles,
   onFit,
 }: Props) {
@@ -2289,6 +2263,9 @@ function EditTab({
           list={parseLayout(attr(root, LAYOUT_ATTR))}
           width={viewBoxOf(doc)[2]}
           height={viewBoxOf(doc)[3]}
+          px={snapStep(doc)}
+          kind={kind}
+          onPicked={onGridPicked}
           onApplyAll={onLayoutToAll && ((list) => onLayoutToAll(list, viewBoxOf(doc)[2]))}
           onChange={(list, key) => apply((src) => setAttrsOn(src, [root.id], { [LAYOUT_ATTR]: list.length ? layoutValue(list) : null }), key)}
           styles={gridStyles}
@@ -3109,7 +3086,7 @@ function DescriptionField({ value, onKeep }: { value: string; onKeep: (v: string
 /** Only a real web address is made a link. */
 const webLink = (v: string) => (/^https?:\/\/\S+$/i.test(v) ? v : /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(v) ? `https://${v}` : null);
 
-function TypedField({
+export function TypedField({
   label,
   value,
   onKeep,
@@ -4090,46 +4067,14 @@ export function TypeRows({
   /** The family's weights, for Type settings' Variable tab. */
   onWeights?: (list: FamilyWeights) => void;
 }) {
-  const [fonts, setFonts] = useState<LogoFont[]>(LOGO_FONTS);
+  const listed = useFonts();
+  const { fonts } = listed;
   const [picker, setPicker] = useState<{ top: number; left?: number; right?: number } | null>(null);
   const [styleMenu, setStyleMenu] = useState<{ x: number; y: number } | null>(null);
-  const [webMeta, setWebMeta] = useState<WebFont | null>(null);
   const upload = useRef<HTMLInputElement | null>(null);
-  useEffect(() => {
-    let live = true;
-    const read = () => void listFonts().then((list) => live && setFonts(list));
-    read();
-    window.addEventListener(FONTS_CAME, read); // (one added on another computer)
-    return () => {
-      live = false;
-      window.removeEventListener(FONTS_CAME, read);
-    };
-  }, []);
-  const current = fonts.find((f) => f.id === t.font);
-  // A web font: its family's weights and styles (asked for by id once; the picker has usually seen it already).
-  const web = parseWebFont(t.font);
-  const meta = web ? (knownFont(web.id) ?? (webMeta?.id === web.id ? webMeta : null)) : null;
-  useEffect(() => {
-    if (!web || knownFont(web.id)) return;
-    let live = true;
-    void fontsByIds([web.id]).then(([f]) => live && f && setWebMeta(f));
-    return () => {
-      live = false;
-    };
-  }, [web?.id]); // eslint-disable-line react-hooks/exhaustive-deps -- only the family matters
-  // The family and its styles, like Figma's font field and the weight dropdown under it.
-  const local = localFamilies().find((g) => g.fonts.some((f) => f.id === t.font));
-  const family = web ? (meta?.family ?? familyGuess(web.id)) : (local?.family ?? current?.label ?? 'Font not in this browser');
-  const styles: { label: string; id: string }[] = web
-    ? (meta ?? { weights: [web.weight], styles: [web.style], subset: web.subset, id: web.id }).weights.flatMap((w) =>
-        (meta?.styles ?? [web.style]).map((st) => ({ label: styleName(w, st), id: webFontId(meta ?? { id: web.id, subset: web.subset }, w, st) })),
-      )
-    : local
-      ? local.fonts.map((f) => ({ label: f.label.slice(local.family.length).trim() || 'Regular', id: f.id }))
-      : [{ label: 'Regular', id: t.font }];
-  const styleLabel = styles.find((x) => x.id === t.font)?.label ?? (web ? styleName(web.weight, web.style) : 'Regular');
+  const { current, family, styles, styleLabel } = useFamily(t.font, listed);
   const styleItems: MenuItem[] = styles.map((x) => ({ label: x.label, checked: x.id === t.font, onSelect: () => put({ font: x.id }) }));
-  const removable = current?.own ? current : null;
+  const removable = current?.own && !current.installed ? current : null;
   const weightKey = styles.map((x) => x.id).join();
   useEffect(() => {
     if (!onWeights) return;
@@ -4170,10 +4115,7 @@ export function TypeRows({
             e.target.value = '';
             if (!file) return;
             void addFontFile(file)
-              .then((f) => {
-                setFonts((list) => [...list, f]);
-                put({ font: f.id });
-              })
+              .then((f) => put({ font: f.id }))
               .catch((err: Error) => onError(err.message));
           }}
         />
@@ -4218,10 +4160,7 @@ export function TypeRows({
                   {
                     label: `Remove ${removable.label}`,
                     onSelect: () =>
-                      void removeFont(removable.id).then(() => {
-                        setFonts((list) => list.filter((f) => f.id !== removable.id));
-                        put({ font: LOGO_FONTS[1].id });
-                      }),
+                      void removeFont(removable.id).then(() => put({ font: LOGO_FONTS[1].id })),
                   },
                 ]
               : []),
@@ -6456,7 +6395,7 @@ function CodeLines({ lines, wrap }: { lines: string[]; wrap?: boolean }) {
 
 /* --------------------------------------------------------------- helpers */
 
-const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const numOr = (v: string, fallback: number) => {
   const n = parseFloat(v);
@@ -6526,7 +6465,7 @@ function ScaleSection({ onScale }: { onScale: (k: number) => void }) {
 
 /** A pick from a short list, in the app's menu style (like the Mask menu). */
 type PickItem<T extends string> = { value: T; label: string } | { sep: true };
-function PickMenu<T extends string>({ label, value, items, onPick }: { label: string; value: T; items: PickItem<T>[]; onPick: (v: T) => void }) {
+export function PickMenu<T extends string>({ label, value, items, onPick }: { label: string; value: T; items: PickItem<T>[]; onPick: (v: T) => void }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   return (
     <>
@@ -6557,35 +6496,8 @@ function PickMenu<T extends string>({ label, value, items, onPick }: { label: st
   );
 }
 
-/**
- * Under a square grid whose size doesn't split the area evenly: says what's left at the edge and offers the nearest
- * sizes that fit, one click each.
- */
-function GridFitHint({ g, width, height, onPick }: { g: LayoutGrid; width: number; height: number; onPick: (size: number) => void }) {
-  if (g.kind !== 'grid') return null;
-  const area = gridArea(g, [0, 0, width, height]);
-  if (gridFits(g.size, area)) return null;
-  const sizes = evenSizes(Math.round(area[2] * 1000) / 1000, Math.round(area[3] * 1000) / 1000, g.size);
-  const left = Math.round((area[2] % g.size) * 100) / 100;
-  return (
-    <Row label="">
-      <div className="mvs-grid-fit">
-        <span>
-          {left ? `${left} px left over.` : 'Strip left over.'}
-          {sizes.length > 0 && ' Fits:'}
-        </span>
-        {sizes.map((n) => (
-          <button key={n} type="button" className="mvs-var-lib-open" onClick={() => onPick(n)}>
-            {n}
-          </button>
-        ))}
-      </div>
-    </Row>
-  );
-}
-
 /** A labelled checkbox row. */
-function CheckRow({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+export function CheckRow({ label, checked, onChange }: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <Row label="">
       <label className="mvs-check">
@@ -6593,346 +6505,5 @@ function CheckRow({ label, checked, onChange }: { label: string; checked: boolea
         <span>{label}</span>
       </label>
     </Row>
-  );
-}
-
-/**
- * Layout grids on an artboard, for building icons and logos: Grid (modules, every Nth line bold), Divide (columns,
- * rows, diagonals), Golden (ratio lines, circles, spiral), Radial (rings or polygons, spokes), Angled (a 30°, 45° or
- * 60° lattice, with cross lines for triangle and isometric grids) or Type lines (for a wordmark). Each has an inset
- * (live area), colour, weight, solid or dashed line and snapping; + adds one, or a preset.
- */
-/** Layout guide styles (Figma's): sets of grids kept with the file, and the one this artboard uses. */
-export type GridStyleTools = {
-  list: GridStyle[];
-  linked: GridStyle | null;
-  onCreate: () => void;
-  onApply: (id: string) => void;
-  /** This artboard's grids become the style's, in every artboard that uses it. */
-  onUpdate: (id: string) => void;
-  onRename: (id: string, name: string) => void;
-  onDetach: () => void;
-  onDelete: (id: string) => void;
-};
-
-function LayoutGridSection({
-  list,
-  width,
-  height,
-  onApplyAll,
-  onChange,
-  styles,
-}: {
-  styles?: GridStyleTools;
-  list: LayoutGrid[];
-  width: number;
-  height: number;
-  onApplyAll?: (list: LayoutGrid[]) => void;
-  onChange: (list: LayoutGrid[], key: string | null) => void;
-}) {
-  const put = (i: number, next: LayoutGrid, key: string | null = null) =>
-    onChange(
-      list.map((g, k) => (k === i ? next : g)),
-      key,
-    );
-  const num = (i: number, g: LayoutGrid, field: string, v: number) => put(i, { ...g, [field]: Math.max(0, v) } as LayoutGrid, `layout:${i}:${field}`);
-  // + opens a menu: a grid of any type, or a ready-made set (presets add on top of what's there).
-  const [addMenu, setAddMenu] = useState<{ x: number; y: number } | null>(null);
-  const [styleMenu, setStyleMenu] = useState<{ x: number; y: number } | null>(null);
-  const styleItems: MenuItem[] = styles
-    ? [
-        ...styles.list.map((s) => ({ label: s.name, checked: styles.linked?.id === s.id, onSelect: () => styles.onApply(s.id) })),
-        { kind: 'separator' as const },
-        { label: 'Create style', onSelect: styles.onCreate, disabled: !list.length || !!styles.linked },
-        ...(styles.list.length
-          ? [
-              {
-                label: 'Update style',
-                onSelect: () => {},
-                disabled: !list.length || !!styles.linked,
-                items: styles.list.map((s) => ({ label: s.name, onSelect: () => styles.onUpdate(s.id) })),
-              },
-              { label: 'Delete style', onSelect: () => {}, items: styles.list.map((s) => ({ label: s.name, onSelect: () => styles.onDelete(s.id) })) },
-            ]
-          : []),
-      ]
-    : [];
-  const addItems: MenuItem[] = [
-    ...GRID_KINDS.map((k) => ({ label: k.label, onSelect: () => onChange([...list, defaultLayout(k.kind, width)], null) })),
-    { kind: 'separator' as const },
-    {
-      label: 'Presets',
-      onSelect: () => {},
-      items: layoutPresets(width, height).map((p) => ({ label: p.label, onSelect: () => onChange([...list, ...p.grids], null) })),
-    },
-  ];
-  const count = (i: number, g: LayoutGrid, field: string, v: number, lo: number, hi: number) =>
-    put(i, { ...g, [field]: Math.round(clamp(v, lo, hi)) } as LayoutGrid, `layout:${i}:${field}`);
-  return (
-    <Section
-      title="Layout grid"
-      action={
-        <span className="mvs-side-acts">
-          {styles && (list.length > 0 || styles.list.length > 0) && (
-            <IconBtn
-              label="Layout grid styles"
-              d={VAR_ICON}
-              on={!!styleMenu}
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                setStyleMenu(styleMenu ? null : { x: r.right - 200, y: r.bottom + 4 });
-              }}
-            />
-          )}
-          <ContextMenu at={styleMenu} items={styleItems} onClose={() => setStyleMenu(null)} />
-          {!styles?.linked && (
-            <button
-              type="button"
-              className="mvs-icon-btn"
-              aria-label="Add layout grid"
-              aria-haspopup="menu"
-              aria-expanded={!!addMenu}
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                setAddMenu(addMenu ? null : { x: r.right - 200, y: r.bottom + 4 });
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                <path d="M12 6v12M6 12h12" />
-              </svg>
-            </button>
-          )}
-          <ContextMenu at={addMenu} items={addItems} onClose={() => setAddMenu(null)} />
-        </span>
-      }
-    >
-      {styles?.linked && (
-        <div className="mvs-layout-style">
-          <TypedField key={styles.linked.id} label="Layout grid style name" value={styles.linked.name} onKeep={(v) => styles.onRename(styles.linked!.id, v)} />
-          <IconBtn label="Detach style" d={DETACH} onClick={styles.onDetach} />
-        </div>
-      )}
-      {(styles?.linked ? [] : list).map((g, i) => (
-        <div key={i} className={`mvs-layout-item${g.off ? ' is-off' : ''}${i === list.length - 1 ? ' is-last' : ''}`}>
-          <div className="mvs-layout-head">
-            <PickMenu
-              label="Layout grid type"
-              value={g.kind}
-              items={GRID_KINDS.map((k) => ({ value: k.kind, label: k.label }))}
-              onPick={(kind) => put(i, defaultLayout(kind, width, g))}
-            />
-            <button
-              type="button"
-              className="mvs-icon-btn"
-              aria-label={g.off ? 'Show layout grid' : 'Hide layout grid'}
-              aria-pressed={!g.off}
-              onClick={() => put(i, { ...g, off: !g.off })}
-            >
-              <Eye off={!!g.off} />
-            </button>
-            <button
-              type="button"
-              className="mvs-icon-btn"
-              aria-label="Remove layout grid"
-              onClick={() =>
-                onChange(
-                  list.filter((_, k) => k !== i),
-                  null,
-                )
-              }
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                <path d="M6 12h12" />
-              </svg>
-            </button>
-          </div>
-          {g.kind === 'grid' && (
-            <>
-              <Row label="Size">
-                <NumberField value={g.size} min={0.1} onChange={(v) => put(i, { ...g, size: Math.max(0.1, v) }, `layout:${i}:size`)} />
-              </Row>
-              <GridFitHint g={g} width={width} height={height} onPick={(size) => put(i, { ...g, size })} />
-              <CheckRow label="From centre" checked={g.centred} onChange={(centred) => put(i, { ...g, centred })} />
-              <Row label="Bold every">
-                <NumberField value={g.major} min={0} max={100} onChange={(v) => count(i, g, 'major', v, 0, 100)} />
-              </Row>
-            </>
-          )}
-          {g.kind === 'keyline' && (
-            <>
-              <Row label="Circle">
-                <NumberField value={g.circle} suffix="/24" min={0} max={24} onChange={(v) => put(i, { ...g, circle: clamp(v, 0, 24) }, `layout:${i}:circle`)} />
-              </Row>
-              <Row label="Square">
-                <NumberField value={g.square} suffix="/24" min={0} max={24} onChange={(v) => put(i, { ...g, square: clamp(v, 0, 24) }, `layout:${i}:square`)} />
-              </Row>
-              <Row label="Corners">
-                <NumberField value={g.corner} min={0} onChange={(v) => num(i, g, 'corner', v)} />
-              </Row>
-              <CheckRow label="Upright and wide" checked={g.rects} onChange={(rects) => put(i, { ...g, rects })} />
-            </>
-          )}
-          {g.kind === 'divide' && (
-            <>
-              <Row label="Columns">
-                <NumberField value={g.cols} min={1} max={64} onChange={(v) => count(i, g, 'cols', v, 1, 64)} />
-              </Row>
-              <Row label="Rows">
-                <NumberField value={g.rows} min={1} max={64} onChange={(v) => count(i, g, 'rows', v, 1, 64)} />
-              </Row>
-              <CheckRow label="Centre lines" checked={g.center} onChange={(center) => put(i, { ...g, center })} />
-              <CheckRow label="Diagonals" checked={g.diagonals} onChange={(diagonals) => put(i, { ...g, diagonals })} />
-            </>
-          )}
-          {g.kind === 'golden' && (
-            <>
-              <Row label="Ratio">
-                <PickMenu
-                  label="Ratio"
-                  value={g.ratio}
-                  items={RATIOS.map((r) => ({ value: r.ratio, label: r.label }))}
-                  onPick={(ratio) => put(i, { ...g, ratio })}
-                />
-              </Row>
-              <Row label="Circles">
-                <NumberField value={g.circles} min={0} max={12} onChange={(v) => count(i, g, 'circles', v, 0, 12)} />
-              </Row>
-              <CheckRow label="Ratio lines" checked={g.lines} onChange={(lines) => put(i, { ...g, lines })} />
-              <CheckRow label="Spiral and squares" checked={g.spiral} onChange={(spiral) => put(i, { ...g, spiral })} />
-              {g.spiral && (
-                <Row label="Flip">
-                  <div className="mvs-seg" role="group" aria-label="Flip spiral">
-                    <button type="button" aria-pressed={g.flipX} className={g.flipX ? 'is-on' : ''} onClick={() => put(i, { ...g, flipX: !g.flipX })}>
-                      Across
-                    </button>
-                    <button type="button" aria-pressed={g.flipY} className={g.flipY ? 'is-on' : ''} onClick={() => put(i, { ...g, flipY: !g.flipY })}>
-                      Up–down
-                    </button>
-                  </div>
-                </Row>
-              )}
-            </>
-          )}
-          {g.kind === 'radial' && (
-            <>
-              <Row label="Rings">
-                <NumberField value={g.rings} min={0} max={32} onChange={(v) => count(i, g, 'rings', v, 0, 32)} />
-              </Row>
-              <Row label="Spokes">
-                <NumberField value={g.spokes} min={0} max={72} onChange={(v) => count(i, g, 'spokes', v, 0, 72)} />
-              </Row>
-              <Row label="Rotate">
-                <NumberField
-                  value={g.rotate}
-                  suffix="°"
-                  min={-360}
-                  max={360}
-                  onChange={(v) => put(i, { ...g, rotate: clamp(v, -360, 360) }, `layout:${i}:rotate`)}
-                />
-              </Row>
-              {g.spokes >= 3 && <CheckRow label="Polygon rings" checked={g.polygon} onChange={(polygon) => put(i, { ...g, polygon })} />}
-            </>
-          )}
-          {g.kind === 'angled' && (
-            <>
-              <Row label="Angle">
-                <Segmented
-                  value={String(g.angle)}
-                  options={['30', '45', '60']}
-                  labels={['30°', '45°', '60°']}
-                  onChange={(v) => put(i, { ...g, angle: Number(v) })}
-                />
-              </Row>
-              <Row label="Spacing">
-                <NumberField value={g.size} min={0.1} onChange={(v) => put(i, { ...g, size: Math.max(0.1, v) }, `layout:${i}:size`)} />
-              </Row>
-              <Row label="Cross">
-                <PickMenu
-                  label="Cross lines"
-                  value={g.cross}
-                  items={[
-                    { value: 'none', label: 'None' },
-                    { value: 'horizontal', label: 'Horizontal (triangles)' },
-                    { value: 'vertical', label: 'Vertical (isometric)' },
-                  ]}
-                  onPick={(cross) => put(i, { ...g, cross })}
-                />
-              </Row>
-            </>
-          )}
-          {g.kind === 'type' && (
-            <>
-              <Row label="Baseline">
-                <NumberField value={g.baseline} min={0} onChange={(v) => num(i, g, 'baseline', v)} />
-              </Row>
-              <Row label="Ascender">
-                <NumberField value={g.ascender} min={0} onChange={(v) => num(i, g, 'ascender', v)} />
-              </Row>
-              <Row label="Cap height">
-                <NumberField value={g.capHeight} min={0} onChange={(v) => num(i, g, 'capHeight', v)} />
-              </Row>
-              <Row label="x-height">
-                <NumberField value={g.xHeight} min={0} onChange={(v) => num(i, g, 'xHeight', v)} />
-              </Row>
-              <Row label="Descender">
-                <NumberField value={g.descender} min={0} onChange={(v) => num(i, g, 'descender', v)} />
-              </Row>
-              <Row label="Overshoot">
-                <NumberField value={g.overshoot} min={0} onChange={(v) => num(i, g, 'overshoot', v)} />
-              </Row>
-            </>
-          )}
-          <Row label="Inset">
-            <NumberField value={g.inset} min={0} onChange={(v) => put(i, { ...g, inset: Math.max(0, v) }, `layout:${i}:inset`)} />
-          </Row>
-          <Row label="Colour">
-            {/* Colour and opacity side by side, laid out like a shadow's (the hex keeps its room). */}
-            <div className="mvs-shadow-colour">
-              <ColorField bare value={g.color} auto={false} onChange={(v) => HEX.test(v) && put(i, { ...g, color: toHex6(v) }, `layout:${i}:color`)} />
-              <NumberField
-                value={Math.round(g.opacity * 100)}
-                suffix="%"
-                min={0}
-                max={100}
-                onChange={(v) => put(i, { ...g, opacity: clamp(v, 0, 100) / 100 }, `layout:${i}:opacity`)}
-              />
-            </div>
-          </Row>
-          <Row label="Weight">
-            <NumberField
-              value={g.weight}
-              suffix="px"
-              min={0.5}
-              max={8}
-              step={0.5}
-              onChange={(v) => put(i, { ...g, weight: clamp(v, 0.5, 8) }, `layout:${i}:weight`)}
-            />
-          </Row>
-          <Row label="Line">
-            <Segmented
-              value={g.dashed ? 'dashed' : 'solid'}
-              options={['solid', 'dashed']}
-              labels={['Solid', 'Dashed']}
-              onChange={(v) => put(i, { ...g, dashed: v === 'dashed' })}
-            />
-          </Row>
-          <CheckRow label="Snap to grid" checked={g.snap} onChange={(snap) => put(i, { ...g, snap })} />
-        </div>
-      ))}
-      {onApplyAll && list.length > 0 && (
-        // An icon set shares one grid: copy these grids to every other artboard on the page.
-        <div className="mvs-side-actions mvs-layout-all">
-          <button type="button" className="mvs-side-btn" onClick={() => onApplyAll(list)}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="8" height="8" rx="1.5" />
-              <rect x="13" y="3" width="8" height="8" rx="1.5" />
-              <rect x="3" y="13" width="8" height="8" rx="1.5" />
-              <rect x="13" y="13" width="8" height="8" rx="1.5" />
-            </svg>
-            Use on all artboards
-          </button>
-        </div>
-      )}
-    </Section>
   );
 }

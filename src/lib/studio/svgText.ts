@@ -1,5 +1,6 @@
 import type { Font } from 'opentype.js';
 import { applyEdits, attr, keepAttr, parseSvg, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
+import { readStyle } from './fontNames';
 import { DEFAULT_TEXT, LOGO_FONTS, lineMetrics, layoutText, listFonts, loadFont, textMarkup, type LogoFont, type LogoText } from './text';
 import { parseTransform } from './transform';
 
@@ -174,6 +175,11 @@ export function pickFont(face: TextFace, own: LogoFont[]): string {
   const key = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, '');
   for (const f of face.families) {
     const want = key(f);
+    // An installed family: its style nearest to what's asked.
+    const styles = own.filter((o) => o.family && key(o.family) === want).map((o) => ({ id: o.id, ...readStyle(o.style ?? '') }));
+    const lean = styles.filter((o) => o.italic === face.italic);
+    const off = (o: { weight: number | null }) => Math.abs((o.weight ?? 400) - (face.bold ? 700 : 400));
+    if (styles.length) return [...(lean.length ? lean : styles)].sort((a, b) => off(a) - off(b))[0].id;
     const hit = own.find((o) => key(o.label) === want) ?? own.find((o) => key(o.label) === key(f.replace(/[-\s]?(regular|roman|mt|psmt)$/i, '')));
     if (hit) return hit.id;
   }

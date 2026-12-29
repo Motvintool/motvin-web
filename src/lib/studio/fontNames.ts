@@ -1,6 +1,6 @@
 import type { Font } from 'opentype.js';
 import { knownFont, parseWebFont, WEIGHT_NAMES, webFontId } from './fonts';
-import { fontNow, loadTextFonts, LOGO_FONTS, ownFonts, type LogoText } from './text';
+import { fontNow, isOwnFont, loadTextFonts, LOGO_FONTS, ownFonts, type LogoText } from './text';
 
 /**
  * Fonts by name, for string and number variables (Figma's font family, style and weight): "Inter", "Bold Italic", 600.
@@ -13,8 +13,9 @@ const WEIGHTS: Record<string, number> = {
   ultralight: 200,
   normal: 400,
   book: 400,
+  roman: 400,
   demibold: 600,
-  heavy: 900,
+  heavy: 850, // (Avenir's sits between Bold and Black)
   ultrabold: 800,
 };
 
@@ -25,9 +26,24 @@ export function readStyle(name: string): { weight: number | null; italic: boolea
   return { weight: rest ? (WEIGHTS[rest] ?? null) : italic ? 400 : null, italic };
 }
 
+/** A whole font name's weight and lean: "Avenir Heavy Oblique" → 850, italic (400 when it names none). */
+export function readFontName(name: string): { weight: number; italic: boolean } {
+  const words = name.split(/[\s-]+/);
+  // The longest ending that is a style ("Semi Bold Italic"), never the whole name.
+  for (let i = Math.max(1, words.length - 3); i < words.length; i++) {
+    const { weight, italic } = readStyle(words.slice(i).join(' '));
+    if (weight !== null) return { weight, italic };
+  }
+  return { weight: 400, italic: false };
+}
+
 /** A font's file fonts (ours and the person's own) as family, weight and lean. */
 const filed = () =>
   [...LOGO_FONTS, ...ownFonts()].map((f) => {
+    if (f.family) {
+      const style = readStyle(f.style ?? '');
+      return { id: f.id, family: plain(f.family), weight: style.weight ?? 400, italic: style.italic };
+    }
     const m =
       /^(.*?)[\s-]+((?:thin|hairline|extra ?light|ultra ?light|light|regular|normal|book|medium|semi ?bold|demi ?bold|extra ?bold|ultra ?bold|bold|black|heavy)?\s*(?:italic|oblique)?)$/i.exec(
         f.label,
@@ -78,7 +94,7 @@ export function onFontReady(then: () => void): () => void {
 export function loadedFont(t: Pick<LogoText, 'font' | 'runs'>): Font | null {
   const all = [t.font, ...(t.runs ?? []).map((r) => r.font).filter((f): f is string => !!f)];
   const font = fontNow(t.font);
-  if (font && all.every((id) => fontNow(id) || asked.has(id))) return font;
+  if (font && all.every((id) => fontNow(id) || (asked.has(id) && !isOwnFont(id)))) return font; // (a missing own font: left as it is)
   const key = all.find((id) => !fontNow(id))!;
   if (typeof window !== 'undefined' && !asked.has(key)) {
     asked.add(key);

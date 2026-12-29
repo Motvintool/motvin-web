@@ -1,6 +1,7 @@
 /** Figma's text shortcuts, the same while typing and with a text picked. */
 import { fontsByIds, knownFont, parseWebFont, webFontId } from './fonts';
-import { fontNow, lineMetrics, LOGO_FONTS, type LogoText, type TextList } from './text';
+import { readStyle } from './fontNames';
+import { fontNow, lineMetrics, listFonts, LOGO_FONTS, ownFont, type LogoText, type TextList } from './text';
 
 export type TextKey = { font: 'bold' | 'italic' | 'heavier' | 'lighter' } | { list: TextList } | { change: (t: LogoText) => Partial<LogoText> };
 
@@ -59,6 +60,24 @@ export async function turnFont(id: string, how: 'bold' | 'italic' | 'heavier' | 
     }
     const weight = web.weight >= 700 ? 400 : 700;
     return f.weights.includes(weight) ? webFontId(f, weight, web.style) : null;
+  }
+  const mine = ownFont(id);
+  if (mine?.family) {
+    const styles = (await listFonts()).filter((f) => f.own && f.family === mine.family).map((f) => ({ id: f.id, ...readStyle(f.style ?? '') }));
+    const now = readStyle(mine.style ?? '');
+    const weight = now.weight ?? 400;
+    const of = (w: number, italic: boolean) => styles.find((f) => (f.weight ?? 400) === w && f.italic === italic)?.id ?? null;
+    if (how === 'italic') return of(weight, !now.italic);
+    if (how === 'bold') {
+      // (A family without a Bold has a Heavy or a Semibold for it.)
+      const [want, bold] = weight >= 600 ? [400, false] : [700, true];
+      const near = styles.filter((f) => f.italic === now.italic && (f.weight ?? 400) >= 600 === bold);
+      return near.sort((a, b) => Math.abs((a.weight ?? 400) - want) - Math.abs((b.weight ?? 400) - want))[0]?.id ?? null;
+    }
+    const steps = styles.flatMap((f) =>
+      f.italic === now.italic && f.weight !== null && (how === 'heavier' ? f.weight > weight : f.weight < weight) ? [f.weight] : [],
+    );
+    return steps.length ? of(how === 'heavier' ? Math.min(...steps) : Math.max(...steps), now.italic) : null;
   }
   const label = LOGO_FONTS.find((f) => f.id === id)?.label;
   if (!label) return null;

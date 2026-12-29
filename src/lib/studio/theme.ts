@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useSyncExternalStore } from 'react';
-import { onSettingsSynced, readSettings, writeSettings, type StudioSettings } from './files';
+import { readSettings, writeSettings, type StudioSettings } from './files';
 import { DARK_QUERY } from './theme-script';
 
 export type StudioTheme = StudioSettings['theme'];
@@ -25,9 +25,7 @@ function subscribe(onChange: () => void) {
   window.addEventListener(EVENT, onChange);
   window.addEventListener('storage', onChange);
   media.addEventListener('change', onChange);
-  const off = onSettingsSynced(onChange); // (chosen on another computer)
   return () => {
-    off();
     window.removeEventListener(EVENT, onChange);
     window.removeEventListener('storage', onChange);
     media.removeEventListener('change', onChange);

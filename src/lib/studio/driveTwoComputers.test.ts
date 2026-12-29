@@ -33,8 +33,8 @@ function pretendDb() {
 const ME = 'me';
 vi.mock('./text', () => ({
   setFontOwner: () => {},
-  fontsToSync: async () => fonts.here,
-  takeFonts: async (put: unknown[], drop: string[]) => void fonts.took.push([put, drop]),
+  addedFonts: async () => fonts.here,
+  changeFonts: async (put: unknown[], drop: string[]) => void fonts.took.push([put, drop]),
 }));
 const fonts = vi.hoisted(() => ({ here: [] as { id: string; label: string; data: ArrayBuffer }[], took: [] as unknown[] }));
 const versions = vi.hoisted(() => [] as { name?: string; frames: { source: string }[] }[]);
@@ -413,11 +413,12 @@ describe('two computers and one Drive', () => {
     await a.on(async (f) => void f.writeSettings({ defaultSize: 48 }));
     fonts.here = [{ id: 'own-1', label: 'Mine', data: new TextEncoder().encode('font').buffer as ArrayBuffer }];
     await a.sync();
-    const [root, data, fontsAt] = ['Motvin Studio', 'Studio data', 'fonts'].map((n) => named(n)[0].id);
+    const [root, data] = ['Motvin Studio', 'Studio data'].map((n) => named(n)[0].id);
     const inside = (p: string) => google.files.filter((f) => f.parents[0] === p).map((f) => f.name);
     expect(inside(root).sort()).toEqual(['Star.mot', 'Studio data', 'a-b- c.mot', 'test 1.mot']);
-    expect(inside(data).sort()).toEqual(['fonts', 'list', 'settings']);
-    expect(inside(fontsAt)).toEqual(['Mine']);
+    expect(inside(data).sort()).toEqual(['list']);
+    // (Settings and own fonts stay on the computer.)
+    expect(named('Mine')).toHaveLength(0);
     expect(inMot(named('test 1.mot')[0]).file.frames).toHaveLength(1);
   });
 
@@ -617,30 +618,37 @@ describe('two computers and one Drive', () => {
     expect((await b.on((f) => f.getFile(ME, id)))!.source.slice(0, 12)).toBe('<svg id="3">');
   }, 20_000);
 
-  it('settings and own fonts come along; a font removed goes everywhere', async () => {
+  it('settings stay in each browser; what an earlier Studio kept in Drive goes, its fonts to the computer first', async () => {
     const { a, b } = await start();
     await a.on(async (f) => void f.writeSettings({ defaultSize: 48 }));
-    fonts.here = [{ id: 'own-1', label: 'Mine', data: new TextEncoder().encode('font').buffer as ArrayBuffer }];
     await a.sync();
-    fonts.here = [];
-    fonts.took = [];
     await b.sync();
-    expect(await b.on(async (f) => f.readSettings().defaultSize)).toBe(48);
-    expect(fonts.took).toMatchObject([[[{ id: 'own-1', label: 'Mine', owner: ME }], []]]);
-    expect(named('Mine')).toHaveLength(1);
-    await b.on(async (f) => {
-      f.noteGone(ME, [{ id: 'own-1', at: Date.now() }]);
-      f.changed();
-    });
+    expect(await b.on(async (f) => f.readSettings().defaultSize)).toBe(24);
+    expect(named('settings')).toHaveLength(0);
+    expect(fonts.took).toEqual([]);
+    // As the earlier Studio left it: a font of its own and its settings, both in the list.
+    const file = named('list')[0];
+    google.files.push(
+      { ...file, id: 'font-1', name: 'Mine', data: Buffer.from('font') },
+      { ...file, id: 'set-1', name: 'settings', data: Buffer.from('{"value":{"defaultSize":96}}') },
+    );
+    file.data = Buffer.from(
+      JSON.stringify({
+        ...JSON.parse(file.data.toString()),
+        fonts: [{ id: 'own-1', label: 'Mine', drive: 'font-1' }],
+        settings: { at: Date.now(), drive: 'set-1' },
+      }),
+    );
+    await b.on((f) => f.createFile(ME, { name: 'New', source: '<svg/>' }));
     await b.sync();
+    expect(fonts.took).toMatchObject([[[{ id: 'own-1', label: 'Mine' }], []]]);
     expect(named('Mine')).toHaveLength(0);
-    await b.on(async (f) => void f.writeSettings({ defaultSize: 32 }));
-    await b.sync();
-    fonts.here = [{ id: 'own-1', label: 'Mine', data: new ArrayBuffer(1) }];
+    expect(named('settings')).toHaveLength(0);
+    expect(JSON.parse(named('list')[0].data.toString()).settings).toBeUndefined();
     await a.sync();
-    expect(fonts.took.at(-1)).toEqual([[], ['own-1']]);
-    expect(await a.on(async (f) => f.readSettings().defaultSize)).toBe(32);
-    expect(named('settings')).toHaveLength(1);
+    expect(fonts.took).toHaveLength(1);
+    expect(await a.on(async (f) => f.readSettings().defaultSize)).toBe(48);
+    expect(await b.on(async (f) => f.readSettings().defaultSize)).toBe(24);
   });
 
   it('Google busy: it waits and goes on; full or blocked: it says so', async () => {

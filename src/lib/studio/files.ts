@@ -15,7 +15,7 @@ import type { Variables } from './variables';
 
 import type { Reference } from './reference';
 
-/** What a file is: an icon (small, on the pixel grid) or a logo (a free canvas, any size). */
+/** What a file is: an icon (small) or a logo (any size, with more tools). Snapping is one setting for both. */
 export type StudioTool = 'icon' | 'logo';
 
 export type StudioFile = {
@@ -822,6 +822,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   smartQuotes: true,
   invertZoom: false,
 };
+/** Kept in this browser only. */
 const SETTINGS_KEY = 'motvin-studio-settings';
 
 export function readSettings(): StudioSettings {
@@ -836,36 +837,7 @@ export function readSettings(): StudioSettings {
 export function writeSettings(patch: Partial<StudioSettings>): StudioSettings {
   const next = { ...readSettings(), ...patch };
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
-  localStorage.setItem(SETTINGS_AT, String(Date.now()));
-  changed('drawing'); // (Drive keeps them too; a slider makes many of these)
   return next;
-}
-
-const SETTINGS_AT = 'motvin-studio-settings-at';
-const SETTINGS_WHOSE = 'motvin-studio-settings-owner';
-/** Studio's settings as chosen here and when, for the account's other computers. Someone else's on this browser don't count. */
-export function settingsToSync(owner: string): { at: number; value: Partial<StudioSettings> } {
-  const whose = localStorage.getItem(SETTINGS_WHOSE);
-  const mine = !whose || whose === owner;
-  return {
-    at: mine ? Number(localStorage.getItem(SETTINGS_AT)) || 0 : 0,
-    value: JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<StudioSettings>,
-  };
-}
-/** Takes the settings chosen on another computer (none: just notes whose these are). */
-export function takeSettings(owner: string, from: { at: number; value: Partial<StudioSettings> } | null) {
-  const whose = localStorage.getItem(SETTINGS_WHOSE);
-  localStorage.setItem(SETTINGS_WHOSE, owner);
-  if (whose && whose !== owner) localStorage.removeItem(SETTINGS_AT); // (another account's: not this one's choice)
-  if (!from) return;
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(from.value));
-  localStorage.setItem(SETTINGS_AT, String(from.at));
-  settingsListeners.forEach((l) => l());
-}
-const settingsListeners = new Set<() => void>();
-export function onSettingsSynced(listener: () => void): () => void {
-  settingsListeners.add(listener);
-  return () => void settingsListeners.delete(listener);
 }
 
 /** Size new logos start at: a free canvas, big enough to draw without the pixel grid. */

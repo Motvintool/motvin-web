@@ -1,5 +1,5 @@
 import { commit } from './browserStore';
-import { changed, noteGone } from './files';
+import { computerFont, computerFonts, plainName } from './computerFonts';
 import type { Font, Glyph } from 'opentype.js';
 import { transformPathData, type Matrix } from './transform';
 import { normalizePath } from './vector';
@@ -7,18 +7,19 @@ import type { EditResult } from './edit';
 import { fmt, parsePath, pathBounds, serializePath, type Point } from './pathData';
 import { parseWebFont, webFontFile } from './fonts';
 import { boxKeeper, isLetterColour, isLetterPaint, letterBlend, linkOf, splitColour, TINTS_ATTR, tintsOf, withoutTints, writeTints } from './letterColours';
-import { keepFile, shapePath, variedGlyph } from './fontTables';
+import { keepFile, shapePath, startAtStyle, variedGlyph } from './fontTables';
 import { featureOn, fontFeatures, shape, withFeatures, type ShapeOptions } from './shaping';
 import { appendToRootEdit, applyEdits, attr, escapeAttr, NAME_ATTR, parseSvg, removeAttrEdit, setAttrEdit, type SvgNode, type TextEdit } from './svgDoc';
 
 /**
  * Logo type, like Illustrator's: the words are drawn as real paths (so the logo looks the same everywhere, with no font
  * needed), and the text and its settings are kept in `data-mvs-*` notes so they stay editable — on the canvas or in the
- * panel — until Create outlines drops them. Fonts come from /fonts or from the person's own font files, which are kept
- * in this browser only; every font read goes through this file.
+ * panel — until Create outlines drops them. Fonts come from /fonts, the web, the computer, or the person's own font
+ * files, which are kept in this browser only; every font read goes through this file.
  */
 
-export type LogoFont = { id: string; label: string; file?: string; own?: boolean };
+/** `installed`: on this computer (not a file added here). */
+export type LogoFont = { id: string; label: string; file?: string; own?: boolean; family?: string; style?: string; installed?: boolean };
 export type TextAlign = 'left' | 'center' | 'right' | 'justify';
 
 /** Fonts free for commercial use (1001Fonts FFC licence), so logos made with them can be used anywhere. */
@@ -162,15 +163,48 @@ const ALL_ATTRS = [TEXT_ATTR, ...Object.values(A)];
 const OWN_DB = 'motvin-studio-fonts';
 const OWN_STORE = 'fonts';
 const OWN_MAX_BYTES = 8 * 1024 * 1024;
-/** `owner`: the Motvin account that added it (missing on fonts from before that was kept: anyone's on this browser). */
-export type OwnFont = { id: string; label: string; data: ArrayBuffer; owner?: string };
+/**
+ * A font file someone added, kept in this browser only. `owner`: the Motvin account that added it (missing on fonts from
+ * before that was kept: anyone's on this browser).
+ */
+export type OwnFont = { id: string; label: string; data: ArrayBuffer; owner?: string; family?: string; style?: string };
+
+/*
+ * A person's own font is known by its name (`own-n:Poppins%20Bold`), whether it's installed on the computer or added as
+ * a file: the Studio file only keeps the name, and any computer that has the font can use it. (Files from before have
+ * `own-` and a random id, which only means something where the font was added.)
+ */
+const NAMED = 'own-n:';
+export const isOwnFont = (id: string) => id.startsWith('own-');
+export const ownFontId = (name: string) => NAMED + encodeURIComponent(name.slice(0, 120));
+/** The name in an own font's id, or null when it's an old one. */
+export function ownFontName(id: string): string | null {
+  if (!id.startsWith(NAMED)) return null;
+  try {
+    return decodeURIComponent(id.slice(NAMED.length));
+  } catch {
+    return id.slice(NAMED.length);
+  }
+}
+
+/** A text needs a font this computer doesn't have. */
+export class MissingFontError extends Error {
+  constructor(id: string) {
+    const name = ownFontName(id);
+    super(name ? `Add the font ${name} to edit this text` : 'Add this text’s font to edit it');
+  }
+}
+/** What to say when a font didn't load. */
+export const fontProblem = (e: unknown) => (e instanceof MissingFontError ? e.message : 'Could not load that font');
 
 let fontOwner: string | null = null;
-/** Whose fonts these are: each account sees (and syncs) its own. */
+/** Whose fonts these are: each account sees its own. */
 export function setFontOwner(owner: string) {
   fontOwner = owner;
 }
 const isMine = (f: OwnFont) => !f.owner || !fontOwner || f.owner === fontOwner;
+/** Where a font is kept: two accounts on one browser may each add the same one. */
+const keyOf = (id: string) => (id.startsWith(NAMED) && fontOwner ? `${id}@${fontOwner}` : id);
 
 function ownDb(): Promise<IDBDatabase> {
   if (typeof indexedDB === 'undefined') return Promise.reject(new Error('This browser can’t keep fonts.'));
@@ -194,35 +228,60 @@ function ownTx<T>(run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
 }
 const ownWrite = async (run: (store: IDBObjectStore) => void) => commit(await ownDb(), OWN_STORE, run);
 
-const myFonts = async () => (await ownTx<OwnFont[]>((s) => s.getAll() as IDBRequest<OwnFont[]>)).filter(isMine);
-/** This account's own fonts with their files, to keep them on its other computers too. */
-export const fontsToSync = (): Promise<OwnFont[]> => (typeof indexedDB === 'undefined' ? Promise.resolve([]) : myFonts());
-/** Fonts added (`put`) or removed (`drop`) on another computer. */
-export async function takeFonts(put: OwnFont[], drop: string[]): Promise<void> {
+/** This account's added fonts in this browser. */
+export async function addedFonts(): Promise<OwnFont[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  const all = await ownTx<OwnFont[]>((s) => s.getAll() as IDBRequest<OwnFont[]>);
+  return all.filter(isMine).map((f) => (f.id.startsWith(NAMED) ? { ...f, id: f.id.split('@')[0] } : f));
+}
+/** Puts fonts in this browser, or takes them out. */
+export async function changeFonts(put: OwnFont[], drop: string[]): Promise<void> {
   if (!put.length && !drop.length) return;
   await ownWrite((s) => {
-    put.forEach((f) => s.put(f));
-    drop.forEach((id) => s.delete(id));
+    put.forEach((f) => s.put({ ...f, id: keyOf(f.id), ...(fontOwner ? { owner: fontOwner } : {}) }));
+    drop.forEach((id) => s.delete(keyOf(id)));
   });
-  for (const id of [...put.map((f) => f.id), ...drop]) {
-    loaded.delete(id);
-    bytes.delete(id);
-  }
+  await fontsCame([...put.map((f) => f.id), ...drop]);
+}
+/** Fonts came or went: what was read of these is read again, and everything showing fonts is told. */
+export async function fontsCame(ids: string[] = []) {
+  for (const id of ids) for (const map of [loaded, bytes, ready, faces]) map.delete(id);
   await listFonts();
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(FONTS_CAME));
 }
-/** Told when own fonts came (or went) with a sync. */
 export const FONTS_CAME = 'mvs-fonts';
 
-/** Every font to pick from: ours, then the person's own (kept in this browser). */
+/** Every font to pick from: ours, the ones added in this browser, then this computer's (where that's allowed). */
 export async function listFonts(): Promise<LogoFont[]> {
-  const own = await myFonts().catch(() => [] as OwnFont[]);
-  mine = own.map((f) => ({ id: f.id, label: f.label, own: true }));
+  const [added, computer] = await Promise.all([addedFonts().catch(() => [] as OwnFont[]), computerFonts().catch(() => [])]);
+  const has = new Set(added.map((f) => f.id));
+  mine = [
+    ...added.map((f): LogoFont => ({ id: f.id, label: f.label, own: true, family: f.family, style: f.style })),
+    ...computer
+      .map((f): LogoFont => ({ id: ownFontId(f.name), label: f.name, own: true, family: f.family, style: f.style, installed: true }))
+      .filter((f) => !has.has(f.id)),
+  ];
   return [...LOGO_FONTS, ...mine];
 }
 
+/** The fonts these ids ask for that this computer doesn't have (`name` is null for an old id). */
+export async function missingFonts(ids: string[]): Promise<{ id: string; name: string | null }[]> {
+  const own = ids.filter(isOwnFont);
+  if (!own.length) return [];
+  await listFonts();
+  return own.filter((id) => !ownFont(id)).map((id) => ({ id, name: ownFontName(id) }));
+}
+/** One of the person's fonts by its id, however its name is written ("Poppins-Bold" for "Poppins Bold"). */
+export const ownFont = (id: string) => mine.find((f) => f.id === id) ?? (ownFontName(id) ? mine.find((f) => plainName(f.label) === plainName(ownFontName(id)!)) : undefined);
+
+/** Own fonts named in artboards' markup: a text's, and single letters'. */
+export function ownFontsIn(source: string): string[] {
+  if (!source.includes('own-')) return [];
+  return [...new Set([...source.matchAll(/(?:data-mvs-font="|font=)(own-[^";|]+)/g)].map((m) => m[1].replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&')))];
+}
+
 let mine: LogoFont[] = [];
-/** The person's own fonts, as last listed. */
+/** The person's own fonts (added, and on this computer), as last listed. */
 export const ownFonts = (): LogoFont[] => mine;
 
 async function parseFont(buf: ArrayBuffer): Promise<Font> {
@@ -232,45 +291,57 @@ async function parseFont(buf: ArrayBuffer): Promise<Font> {
   return font;
 }
 
-/** Adds a font file (.otf, .ttf, .woff) the person has, after checking it really is a font. */
-export async function addFontFile(file: File): Promise<LogoFont> {
+/**
+ * Adds a font file (.otf, .ttf, .woff) the person has, after checking it really is a font. `wanted`: missing fonts it may
+ * be one of (it then takes that one's id; for an old id, which has no name to go by, the person's word is taken).
+ */
+export async function addFontFile(file: File, wanted: string[] = []): Promise<LogoFont> {
   if (file.size > OWN_MAX_BYTES) throw new Error('That font file is over 8 MB.');
   if (!/\.(otf|ttf|woff)$/i.test(file.name)) throw new Error('Use an .otf, .ttf or .woff font file.');
   const data = await file.arrayBuffer();
   const font = await parseFont(data).catch(() => null);
   if (!font || !font.unitsPerEm) throw new Error('That file isn’t a font this editor can read.');
   const names = font.names as unknown as Record<string, Record<string, string> | undefined>;
-  const label = (names.fullName?.en || file.name.replace(/\.[^.]+$/, '')).slice(0, 60);
-  const id = `own-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-  await ownWrite((s) => s.put({ id, label, data, ...(fontOwner ? { owner: fontOwner } : {}) } satisfies OwnFont));
-  changed();
-  loaded.set(id, Promise.resolve(font));
-  ready.set(id, font);
-  mine = [...mine, { id, label, own: true }];
-  return { id, label, own: true };
+  const name = (key: string) => names[key]?.en ?? Object.values(names[key] ?? {})[0];
+  const label = (name('fullName') || file.name.replace(/\.[^.]+$/, '')).slice(0, 120);
+  const id =
+    wanted.find((w) => ownFontName(w) && plainName(ownFontName(w)!) === plainName(label)) ??
+    (wanted.length === 1 && !ownFontName(wanted[0]) ? wanted[0] : ownFontId(label));
+  const family = name('preferredFamily') || name('fontFamily');
+  const style = name('preferredSubfamily') || name('fontSubfamily');
+  await changeFonts([{ id, label, data, family, style }], []);
+  return { id, label, own: true, family, style };
 }
 
+/** Takes a font someone added out of this browser. */
 export async function removeFont(id: string): Promise<void> {
-  if (!id.startsWith('own-')) return;
-  await ownWrite((s) => s.delete(id));
-  if (fontOwner) noteGone(fontOwner, [{ id, at: Date.now() }]);
-  changed();
-  loaded.delete(id);
+  if (isOwnFont(id)) await changeFonts([], [id]);
 }
 
 const loaded = new Map<string, Promise<Font>>();
 const bytes = new Map<string, Promise<ArrayBuffer>>();
+
+/** An own font: the file added here, else the one on this computer. */
+async function ownBytes(id: string): Promise<ArrayBuffer> {
+  const at = keyOf(ownFont(id)?.id ?? id);
+  const added = await ownTx<OwnFont | undefined>((s) => s.get(at) as IDBRequest<OwnFont | undefined>).catch(() => undefined);
+  styleOf.delete(id);
+  if (added) return added.data;
+  const name = ownFontName(id);
+  const found = name === null ? null : await computerFont(name);
+  if (!found) throw new MissingFontError(id);
+  styleOf.set(id, found.font.style);
+  return found.data;
+}
+/** The style an installed font was read for: a variable font's file is the same for all of its styles. */
+const styleOf = new Map<string, string>();
 
 function fontBytes(id: string, read?: (file: string) => Promise<ArrayBuffer>): Promise<ArrayBuffer> {
   let p = bytes.get(id);
   if (!p) {
     const ours = LOGO_FONTS.find((f) => f.id === id);
     if (ours?.file) p = (read ?? ((file: string) => fetch(file).then((r) => r.arrayBuffer())))(ours.file);
-    else if (id.startsWith('own-'))
-      p = ownTx<OwnFont | undefined>((s) => s.get(id) as IDBRequest<OwnFont | undefined>).then((f) => {
-        if (!f) throw new Error('That font isn’t in this browser.');
-        return f.data;
-      });
+    else if (isOwnFont(id)) p = ownBytes(id);
     else if (parseWebFont(id)) {
       // A web font (Fontsource, see fonts.ts): its .ttf from the CDN.
       const file = webFontFile(parseWebFont(id)!);
@@ -296,6 +367,7 @@ export function loadFont(id: string, read?: (file: string) => Promise<ArrayBuffe
     p = fontBytes(id, read)
       .then(parseFont)
       .then((f) => {
+        if (styleOf.has(id)) startAtStyle(f, styleOf.get(id)!);
         ready.set(id, f);
         return f;
       });
@@ -305,11 +377,19 @@ export function loadFont(id: string, read?: (file: string) => Promise<ArrayBuffe
   return p;
 }
 
-/** Every font a text uses, loaded; gives its main one. A letter's own font that can't load falls back to the main one. */
+/**
+ * Every font a text uses, loaded; gives its main one. A letter's web font that can't load falls back to the main one; a
+ * font missing on this computer stops it (`MissingFontError`), so no letter ever changes its look unasked.
+ */
 export async function loadTextFonts(t: Pick<LogoText, 'font' | 'runs'>, read?: (file: string) => Promise<ArrayBuffer>): Promise<Font> {
   const own = [...new Set((t.runs ?? []).map((x) => x.font).filter((f): f is string => !!f && f !== t.font))];
-  const [main] = await Promise.all([loadFont(t.font, read), ...own.map((f) => loadFont(f, read).catch(() => null))]);
+  const [main] = await Promise.all([loadFont(t.font, read), ...own.map((f) => loadFont(f, read).catch((e) => (isOwnFont(f) ? Promise.reject(e) : null)))]); // prettier-ignore
   return main;
+}
+
+/** The text's font when it can be drawn right now: loaded, with every own font its letters use. */
+export function textFontNow(t: Pick<LogoText, 'font' | 'runs'>): Font | null {
+  return (t.runs ?? []).every((r) => !r.font || !isOwnFont(r.font) || ready.has(r.font)) ? fontNow(t.font) : null;
 }
 
 const faces = new Map<string, Promise<string>>();
@@ -318,13 +398,16 @@ const faces = new Map<string, Promise<string>>();
 export function fontFamily(id: string): Promise<string> {
   let p = faces.get(id);
   if (!p) {
-    const family = `mvs-font-${id}`;
-    p = fontBytes(id).then(async (buf) => {
-      const face = new FontFace(family, buf.slice(0));
+    const family = `mvs-font-${id.replace(/[^\w-]/g, (c) => `_${c.charCodeAt(0).toString(16)}`)}`;
+    const add = async (src: string | ArrayBuffer) => {
+      const face = new FontFace(family, src);
       await face.load();
       document.fonts.add(face);
       return family;
-    });
+    };
+    const fromFile = () => fontBytes(id).then((buf) => add(buf.slice(0)));
+    // (An installed one is asked for by its name: a list of hundreds reads no files.)
+    p = ownFont(id)?.installed ? add(`local(${JSON.stringify(ownFont(id)!.label)})`).catch(fromFile) : fromFile();
     faces.set(id, p);
     p.catch(() => faces.delete(id));
   }

@@ -3,7 +3,7 @@
  *
  *   Motvin Studio/
  *     test 1.mot …      one per Studio file, named as in Studio, everything in it
- *     Studio data/      list (names, stars, projects, Trash, which .mot is which), settings, fonts/
+ *     Studio data/      list (names, stars, projects, Trash, which .mot is which)
  *
  * Only a file that changed is sent. A changed file goes up as a new .mot and the list is written last, pointing at it;
  * the one it replaces goes after that. So a sync that stops halfway leaves the last whole state, and two computers
@@ -23,15 +23,11 @@ import {
   projectsFrom,
   readBase,
   readGone,
-  settingsToSync,
   sideFromBackup,
-  takeSettings,
   type StudioFile,
   type StudioProject,
-  type StudioSettings,
 } from './files';
 import { assertReadable, FORMAT, MOT_MIME, motName, packMot, readMot, roughSize } from './mot';
-import type { OwnFont } from './text';
 
 export type DriveItem = { id: string; name: string; md5Checksum?: string; createdTime?: string; webViewLink?: string; appProperties?: Record<string, string> };
 export type DriveApi = {
@@ -48,7 +44,6 @@ export type DriveApi = {
 
 const ROOT = 'Motvin Studio';
 const DATA = 'Studio data';
-const FONTS = 'fonts';
 const OLD_BACKUP = 'motvin-studio-backup.json';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const JSON_MIME = 'application/json';
@@ -64,6 +59,7 @@ const DAY = 86_400_000;
 /** A file in the list: what it's filed under, when it was drawn on, and its .mot. */
 type Entry = Pick<StudioFile, 'id' | 'name' | 'projectId' | 'trashedAt' | 'createdAt' | 'updatedAt'> &
   Partial<Pick<StudioFile, 'favourite' | 'tool' | 'thumbId' | 'notedAt' | 'savedAt'>> & { drive: string; size?: number; sent?: number };
+/** An earlier Studio kept added fonts in Drive too. Fonts stay on each computer now (see `bringFontsHome`). */
 type FontEntry = { id: string; label: string; drive: string };
 type List = {
   kind: typeof LIST_KIND;
@@ -72,11 +68,12 @@ type List = {
   files: Entry[];
   projects: Omit<StudioProject, 'owner'>[];
   gone: Record<string, number>;
-  fonts: FontEntry[];
-  settings: { at: number; drive: string } | null;
+  fonts?: FontEntry[];
+  /** An earlier Studio kept its settings here too. They stay in each browser now, and the file goes at the next sync. */
+  settings?: { drive: string };
 };
 
-type Places = { root: string; data: string; fonts?: string; list?: string; checked?: number };
+type Places = { root: string; data: string; list?: string; checked?: number };
 const placesKey = (owner: string) => `mvs-drive-places:${owner}`;
 function readPlaces(owner: string): Places | null {
   try {
@@ -161,7 +158,7 @@ const listFrom = (data: unknown): List | null => {
     projects: Array.isArray(l.projects) ? l.projects : [],
     gone: goneFrom(l.gone),
     fonts: (Array.isArray(l.fonts) ? l.fonts : []).filter((f) => typeof f?.id === 'string' && typeof f.drive === 'string'),
-    settings: l.settings && Number(l.settings.at) > 0 && typeof l.settings.drive === 'string' ? l.settings : null,
+    settings: typeof l.settings?.drive === 'string' ? l.settings : undefined,
   };
 };
 /** What's in the list, whatever order it's written in. */
@@ -170,8 +167,8 @@ const listText = (l: List) =>
     [...l.files].sort((a, b) => (a.id < b.id ? -1 : 1)).map((e) => Object.entries(e).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1))), // prettier-ignore
     [...l.projects].sort((a, b) => (a.id < b.id ? -1 : 1)).map((p) => Object.entries(p).sort(([a], [b]) => (a < b ? -1 : 1))),
     Object.entries(l.gone).sort(([a], [b]) => (a < b ? -1 : 1)),
-    [...l.fonts].sort((a, b) => (a.id < b.id ? -1 : 1)).map((f) => [f.id, f.drive]),
-    l.settings ? [l.settings.at, l.settings.drive] : null,
+    (l.fonts ?? []).map((f) => f.drive),
+    l.settings?.drive,
   ]);
 
 /* ------------------------------------------------- packing big files elsewhere */
@@ -296,8 +293,6 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
   let pulled = 0;
   /** Sent in an earlier round, while the list hadn't taken them in yet. */
   const sent = new Map<string, Entry>();
-  const sentFonts = new Map<string, FontEntry>();
-  const sentSettings: { now: List['settings'] } = { now: null };
   const spare = new Set<string>();
 
   for (let round = 0; ; round++) {
@@ -320,7 +315,7 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
     else {
       // No list (a first sync, or it was deleted): from the .mot files themselves, or what an earlier Studio kept.
       const mots = (items ?? []).filter((x) => x.appProperties?.mvsKind === 'file');
-      list = { kind: LIST_KIND, version: FORMAT, needs: 1, files: [], projects: [], gone: {}, fonts: [], settings: null };
+      list = { kind: LIST_KIND, version: FORMAT, needs: 1, files: [], projects: [], gone: {} };
       if (mots.length) {
         const there: Side = { files: [], projects: [], gone: {} };
         const newest = new Map<string, StudioFile>();
@@ -342,13 +337,7 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
         if (old) pulled += await mergeIn(owner, side, sideFromBackup(owner, old));
       }
     }
-    await syncFonts(owner, api, list, present);
-    const theirs = list.settings;
-    const mine = settingsToSync(owner);
-    if (theirs && theirs.at > mine.at) {
-      const got = (await readJson(api, theirs.drive)) as { value?: Partial<StudioSettings> } | null;
-      if (got?.value && typeof got.value === 'object') takeSettings(owner, { at: theirs.at, value: got.value });
-    } else takeSettings(owner, null);
+    if (list.fonts?.length) await bringFontsHome(owner, api, list.fonts, readGone(owner));
 
     /* what's here, sent where Drive doesn't have it */
     const at0 = stamp();
@@ -361,8 +350,8 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
       files: [],
       projects: here.projects.map(({ owner: _owner, ...p }) => (void _owner, p)), // prettier-ignore
       gone,
-      fonts: [],
-      settings: list.settings,
+      fonts: undefined,
+      settings: undefined,
     };
     let later: number | undefined;
     const send: StudioFile[] = [];
@@ -391,36 +380,7 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
       sent.set(f.id, e);
       next.files.push(e);
     });
-    const sendFonts = async () => {
-      const fonts = await fontList(owner);
-      for (const x of list.fonts) if (!fonts.some((f) => f.id === x.id) && gone[x.id] === undefined && (!present || present.has(x.drive))) next.fonts.push(x);
-      if (fonts.length) at.fonts ??= (await folder(api, FONTS, { id: at.data, made: false })).id;
-      for (const f of fonts) {
-        const there = [...list.fonts, ...sentFonts.values()].find((x) => x.id === f.id && (!present || present.has(x.drive) || sentFonts.has(f.id)));
-        if (there) {
-          next.fonts.push(there);
-          continue;
-        }
-        const up = await api.create({ name: f.label, parents: [at.fonts!], mimeType: MOT_MIME, appProperties: props('font', f.id) }, new Blob([f.data]));
-        const e = { id: f.id, label: f.label, drive: up.id };
-        sentFonts.set(f.id, e);
-        next.fonts.push(e);
-      }
-    };
-    const sendSettings = async () => {
-      const settings = settingsToSync(owner);
-      if (settings.at && (settings.at > (next.settings?.at ?? 0) || (present && next.settings && !present.has(next.settings.drive)))) {
-        if (sentSettings.now?.at !== settings.at) {
-          if (sentSettings.now) spare.add(sentSettings.now.drive);
-          const up = await api.create({ name: 'settings', parents: [at.data], mimeType: JSON_MIME, appProperties: props('settings') }, jsonBlob({ kind: 'motvin-studio-settings', ...settings })); // prettier-ignore
-          sentSettings.now = { at: settings.at, drive: up.id };
-        }
-        next.settings = sentSettings.now;
-      }
-    };
-    // (All of it settles before one failing ends the sync.)
-    const went = await Promise.allSettled([sendFiles, sendFonts(), sendSettings()]);
-    for (const w of went) if (w.status === 'rejected') throw w.reason;
+    await sendFiles;
 
     /* the list, last */
     const wrote = !item || listText(next) !== listText(list);
@@ -454,10 +414,10 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
     noteSynced(owner, Object.fromEntries([...next.files.map((e) => [e.id, entryAt(e)]), ...next.projects.map((p) => [p.id, p.createdAt])]));
 
     /* what nothing points at any more */
-    const kept = new Set([...next.files, ...next.fonts, ...(next.settings ? [next.settings] : [])].map((e) => e.drive));
+    const kept = new Set(next.files.map((e) => e.drive));
     const drop = new Set([
       ...spare,
-      ...[...list.files, ...list.fonts, ...(list.settings ? [list.settings] : []), ...sent.values(), ...sentFonts.values()].map((e) => e.drive),
+      ...[...list.files, ...(list.fonts ?? []), ...(list.settings ? [list.settings] : []), ...sent.values()].map((e) => e.drive),
     ]);
     // (And once a day, what a sync that stopped halfway left behind.)
     for (const x of items ?? []) if (x.appProperties?.mvsKind !== 'list' && Date.now() - Date.parse(x.createdTime ?? '') > DAY) drop.add(x.id);
@@ -507,20 +467,15 @@ async function takeIn(owner: string, api: DriveApi, here: Side, list: List, pres
   return mergeIn(owner, here, { files, projects: projectsFrom(list.projects, owner), gone: list.gone });
 }
 
-async function fontList(owner: string): Promise<OwnFont[]> {
+/** Fonts an earlier Studio put in Drive come to this computer one last time; then they leave Drive. */
+async function bringFontsHome(owner: string, api: DriveApi, fonts: FontEntry[], gone: Record<string, number>) {
   const text = await import('./text');
   text.setFontOwner(owner);
-  return text.fontsToSync();
-}
-async function syncFonts(owner: string, api: DriveApi, list: List, present: Set<string> | null) {
-  const mine = await fontList(owner);
-  if (!mine.length && !list.fonts.length) return;
-  const gone = readGone(owner);
-  const put: OwnFont[] = [];
-  for (const f of list.fonts) {
-    if (gone[f.id] !== undefined || mine.some((m) => m.id === f.id) || (present && !present.has(f.drive))) continue;
-    const blob = await api.read(f.drive);
-    if (blob) put.push({ id: f.id, label: f.label, data: await blob.arrayBuffer(), owner });
+  const here = new Set((await text.addedFonts()).map((f) => f.id));
+  const put: import('./text').OwnFont[] = [];
+  for (const f of fonts) {
+    const blob = gone[f.id] === undefined && !here.has(f.id) ? await api.read(f.drive) : null;
+    if (blob) put.push({ id: f.id, label: f.label, data: await blob.arrayBuffer() });
   }
-  await (await import('./text')).takeFonts(put, mine.filter((m) => gone[m.id] !== undefined).map((m) => m.id)); // prettier-ignore
+  await text.changeFonts(put, []);
 }

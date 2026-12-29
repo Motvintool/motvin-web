@@ -6,6 +6,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSy
 import { useAuth } from '@/components/shared/AuthProvider';
 import { FileTooBigError, isOld, onOld, StorageFullError } from '@/lib/studio/browserStore';
 import { driveKnown, driveState, driveStateOnServer, startAutoBackup, subscribeDrive, type DriveState } from '@/lib/studio/driveSync';
+import { KIND_ICONS } from '@/components/studio/kindIcons';
 import { exportSvg } from '@/lib/studio/share';
 import { parseSvg } from '@/lib/studio/svgDoc';
 
@@ -582,18 +583,18 @@ export function PopoverPanel({
 export function ToolTile({ tool, size = 32 }: { tool: 'icon' | 'logo' | 'import'; size?: number }) {
   return (
     <span className={`sth-tool-tile sth-tool-tile--${tool}`} style={{ width: size, height: size }} aria-hidden="true">
-      {tool === 'icon' ? (
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M12 3.5l5.6 6.2c.5.6.6 1.4.2 2.1L14 18.5h-4l-3.8-6.7c-.4-.7-.3-1.5.2-2.1z" />
-          <path d="M12 3.5v7.2" />
-          <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
-          <path d="M9.5 21h5" />
-        </svg>
-      ) : tool === 'logo' ? (
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-          {/* A brand mark: a ring and a square overlapping. */}
-          <circle cx="9.5" cy="9.5" r="5.5" />
-          <rect x="10.5" y="10.5" width="9" height="9" rx="2" />
+      {tool !== 'import' ? (
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={size < 32 ? 1.9 : 1.7}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          {KIND_ICONS[tool]}
         </svg>
       ) : (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">

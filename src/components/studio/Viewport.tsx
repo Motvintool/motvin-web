@@ -166,7 +166,7 @@ type Props = {
   onCancelEdit?: () => void;
   /** The last point of the path the pen is drawing, for the line to the pointer. */
   penFrom?: Point | null;
-  /** Icons snap to the pixel grid; a logo's free canvas doesn't. */
+  /** What's drawn and moved lands on whole pixels (Figma's Snap to pixel grid), in icons and logos alike. */
   pixelSnap?: boolean;
   vectorFile?: boolean;
   onCopied?: (from: Point) => void;
@@ -855,7 +855,7 @@ export function Viewport({
     trackMeasure(e);
     const st = strokeRef.current;
     if (st?.kind === 'text') {
-      const [a, b] = [st.pts[0], toIconPx(e.clientX, e.clientY).map((v) => Math.round(v)) as Point];
+      const [a, b] = [st.pts[0], landed(toIconPx(e.clientX, e.clientY), e)];
       if (st.pts.length === 1 && Math.hypot(b[0] - a[0], b[1] - a[1]) * pxOnScreen < 4) return;
       st.pts = [a, [b[0], a[1]], b, [a[0], b[1]], a];
       setStrokeDraft(st.pts);
@@ -871,6 +871,7 @@ export function Viewport({
       fd.b = toIconPx(e.clientX, e.clientY) as Point;
       fd.shift = e.shiftKey;
       fd.alt = e.altKey;
+      fd.loose = e.metaKey || e.ctrlKey;
       const r = boxRef.current!.getBoundingClientRect();
       if (!fd.moved && Math.hypot(e.clientX - r.left - fd.sx, e.clientY - r.top - fd.sy) >= 5) fd.moved = true;
       if (fd.moved) setFreeDraft(freeEnds(fd));
@@ -1042,6 +1043,11 @@ export function Viewport({
   const toIconPx = (clientX: number, clientY: number) => {
     const r = boxRef.current!.getBoundingClientRect();
     return [(clientX - r.left - pan.x - pad * scale) / pxOnScreen + frameAt.x, (clientY - r.top - pan.y - pad * scale) / pxOnScreen + frameAt.y];
+  };
+  /** Where a point drawn on the open canvas lands: a whole pixel, or anywhere with the pixel grid off or ⌘ (Ctrl) held. */
+  const landed = (p: number[], e: { metaKey: boolean; ctrlKey: boolean }): Point => {
+    const k = pixelSnap && !e.metaKey && !e.ctrlKey ? 1 : 100;
+    return [Math.round(p[0] * k) / k, Math.round(p[1] * k) / k];
   };
   // Component sets, like Figma's: a place on the canvas with a box of its own, that can be picked, moved and sized.
   const spots = useMemo(
@@ -1216,10 +1222,11 @@ export function Viewport({
         [dx, dy] = [Math.sign(dx || 1) * m, Math.sign(dy || 1) * m];
       }
     }
-    const snap = (v: number) => (pixelSnap ? Math.round(v) : Math.round(v * 100) / 100);
+    const whole = pixelSnap && !fd.loose;
+    const snap = (v: number) => (whole ? Math.round(v) : Math.round(v * 100) / 100);
     const a: Point = fd.alt ? [fd.a[0] - dx, fd.a[1] - dy] : fd.a;
     const from: Point = [snap(a[0]), snap(a[1])];
-    const [w, h] = drawnReach(fd.kind, [snap(fd.a[0] + dx) - from[0], snap(fd.a[1] + dy) - from[1]], [dx, dy], pixelSnap ? 1 : 0.01);
+    const [w, h] = drawnReach(fd.kind, [snap(fd.a[0] + dx) - from[0], snap(fd.a[1] + dy) - from[1]], [dx, dy], whole ? 1 : 0.01);
     return [from, [from[0] + w, from[1] + h]];
   };
   // Background blurs and glass see what's round them on the canvas, like Figma's: everything drawn below them.
@@ -1569,12 +1576,12 @@ export function Viewport({
         const [x2, y2] = toIconPx(r.right, r.bottom);
         if (tool === 'text') {
           // Let go: a click starts text there; a drag draws the box its words wrap in, like Figma.
-          strokeRef.current = { kind: 'text', pts: [pixelSnap ? [Math.round(at[0]), Math.round(at[1])] : at] };
+          strokeRef.current = { kind: 'text', pts: [landed(at, e)] };
           e.currentTarget.setPointerCapture(e.pointerId);
           return;
         }
         // Its first point on a whole pixel, like the ones after it.
-        onStartFree(tool, pixelSnap ? [Math.round(at[0]), Math.round(at[1])] : at, {
+        onStartFree(tool, landed(at, e), {
           x: Math.floor(x1),
           y: Math.floor(y1),
           w: Math.ceil(x2 - x1),
@@ -1603,6 +1610,7 @@ export function Viewport({
           moved: false,
           shift: e.shiftKey,
           alt: e.altKey,
+          loose: e.metaKey || e.ctrlKey,
         };
         e.currentTarget.setPointerCapture(e.pointerId);
         return;
@@ -1619,7 +1627,8 @@ export function Viewport({
   };
   const drawingBoard = !!boardDraft;
   // A shape being drawn on the open canvas (outside every artboard).
-  type FreeDrag = { kind: DrawKind; a: Point; b: Point; sx: number; sy: number; moved: boolean; shift: boolean; alt: boolean };
+  /** `loose`: ⌘ (Ctrl) held, so it lands anywhere, not on whole pixels. */
+  type FreeDrag = { kind: DrawKind; a: Point; b: Point; sx: number; sy: number; moved: boolean; shift: boolean; alt: boolean; loose: boolean };
   const freeRef = useRef<FreeDrag | null>(null);
   const [freeDraft, setFreeDraft] = useState<[Point, Point] | null>(null);
   /** A freehand stroke on the open canvas, while it's drawn (canvas pixels). */

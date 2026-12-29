@@ -10,7 +10,6 @@ import {
   exportBackup,
   importBackup,
   onFilesChange,
-  onSettingsSynced,
   readSettings,
   storageUsage,
   writeSettings,
@@ -56,7 +55,6 @@ export function StudioSettings({ owner }: { owner: string }) {
     return onFilesChange(run);
   }, [load]);
 
-  useEffect(() => onSettingsSynced(() => setSettings(readSettings())), []);
 
   const save = (patch: Partial<Settings>) => setSettings(writeSettings(patch));
   const [strokeText, setStrokeText] = useState<string | null>(null);
@@ -297,7 +295,7 @@ export function StudioSettings({ owner }: { owner: string }) {
                                   ? ` · Synced ${timeAgo(driveSync.last, now)}`
                                   : ''
                       }`
-                    : 'Keep your files in sync with a “Motvin Studio” folder in your Drive, on every computer you use. Studio can only see files it made.'}
+                    : 'Keep your files in sync with a “Motvin Studio” folder in your Drive, on every computer you use. Studio can only see files it made. Your settings and your own fonts stay on each computer.'}
                 </small>
               </div>
               {driveAvailable ? (

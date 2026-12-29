@@ -117,9 +117,12 @@ html[data-studio-theme='dark'] :is(.sth-pop, .mvs-menu-pop, .mvs-appmenu-pop, .m
 /* Picked toggles in dark use the Figma plugins' switch thumb: a lighter grey, a soft shadow and
    a thin top highlight, with the picked item in full ink (plugins' .modes / .segment .on). */
 html[data-studio-theme='dark'] .mvs-app .mvs-mode button.is-on {
-  color: var(--st-ink);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  background: #45464e;
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
+/* A lighter purple than the accent, so the small tool stays clear on the grey. */
+html[data-studio-theme='dark'] .mvs-app .mvs-mode button.is-on .mvs-mode-tool { color: #a897ff; }
 html[data-studio-theme='dark'] :is(.mvs-seg, .sth-seg) button.is-on {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }

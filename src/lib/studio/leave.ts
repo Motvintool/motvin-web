@@ -2,7 +2,7 @@
 import { forgetPlaces } from './driveFiles';
 import { forgetDrive } from './driveSync';
 import { deleteAllLocal, forgetSynced, localSide } from './files';
-import { fontsToSync, setFontOwner, takeFonts } from './text';
+import { addedFonts, changeFonts, setFontOwner } from './text';
 import { dropVersions } from './versions';
 
 export async function removeFromComputer(owner: string): Promise<void> {
@@ -19,8 +19,8 @@ async function remove(owner: string) {
   await deleteAllLocal(owner);
   await dropVersions(files.map((f) => f.id));
   setFontOwner(owner);
-  const fonts = await fontsToSync();
-  await takeFonts(
+  const fonts = await addedFonts();
+  await changeFonts(
     [],
     fonts.map((f) => f.id),
   );
