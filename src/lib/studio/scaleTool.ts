@@ -3,6 +3,7 @@ import { fmt, type Point } from './pathData';
 import { applyEdits, attr, inherited, parseSvg, setAttrEdit, SHAPE_TAGS, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
 import { transformPathData } from './transform';
 import { LIVE_ATTR, parseLive, setLiveAt, type LiveEffect } from './warp';
+import { scaleMore, scaleRuns } from './text';
 
 /**
  * Figma's Scale tool (K): after the selection's box is resized by `k` (the same both ways), everything that makes up
@@ -57,7 +58,11 @@ export function scaleLooks(source: string, ids: number[], k: number, from: Point
     if (attr(n, 'data-mvs-text') !== undefined) {
       const size = Number(attr(n, 'data-mvs-size'));
       if (Number.isFinite(size)) set('data-mvs-size', fmt(size * k, 2));
-      for (const name of ['data-mvs-wrap', 'data-mvs-boxh']) {
+      const runs = attr(n, 'data-mvs-runs');
+      if (runs) set('data-mvs-runs', scaleRuns(runs, k));
+      const more = attr(n, 'data-mvs-more');
+      if (more) set('data-mvs-more', scaleMore(more, k));
+      for (const name of ['data-mvs-wrap', 'data-mvs-boxh', 'data-mvs-para']) {
         const v = Number(attr(n, name));
         if (attr(n, name) !== undefined && Number.isFinite(v)) set(name, fmt(v * k, 2));
       }
@@ -97,7 +102,10 @@ function scaledEffect(fx: LiveEffect, k: number): LiveEffect {
     case 'inner':
       return { ...fx, dx: fx.dx * k, dy: fx.dy * k, r: fx.r * k, ...(fx.spread !== undefined ? { spread: fx.spread * k } : {}) };
     case 'blur':
+    case 'backdrop':
+      return { ...fx, r: fx.r * k, ...(fx.to !== undefined ? { to: fx.to * k } : {}) };
     case 'glow':
+    case 'glass':
       return { ...fx, r: fx.r * k };
     case 'outline':
       return { ...fx, width: fx.width * k };

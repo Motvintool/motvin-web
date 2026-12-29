@@ -10,8 +10,9 @@ import {
   ungroupNodes,
   separateCut,
   clickPick,
-  drillPick,
-  parentPick,
+  drillLayer,
+  shapesWithin,
+  parentLayer,
   wholeGroupShapes,
 } from './edit';
 import { isPastableSvg, pasteShapes, shapesToSvg } from './clipboard';
@@ -220,13 +221,13 @@ describe('nested groups, like Figma', () => {
     expect(clickPick(doc, [], p5)).toEqual([p5]);
   });
   it('double-click goes one level deeper each time, then null for point editing', () => {
-    const a = drillPick(doc, [], p3)!;
+    const a = shapesWithin(doc, drillLayer(doc, [], p3)!);
     expect(a).toEqual([p1, p2, p3, p4]);
-    const b = drillPick(doc, a, p3)!;
+    const b = shapesWithin(doc, drillLayer(doc, a, p3)!);
     expect(b).toEqual([p3, p4]);
-    const c = drillPick(doc, b, p3)!;
+    const c = shapesWithin(doc, drillLayer(doc, b, p3)!);
     expect(c).toEqual([p3]);
-    expect(drillPick(doc, c, p3)).toBeNull();
+    expect(drillLayer(doc, c, p3)).toBeNull();
   });
   it('inside a group, a click picks at that level', () => {
     expect(clickPick(doc, [p1], p4)).toEqual([p3, p4]);
@@ -235,9 +236,9 @@ describe('nested groups, like Figma', () => {
     expect(clickPick(doc, [p3], p5)).toEqual([p5]);
   });
   it('Esc goes up a level at a time', () => {
-    expect(parentPick(doc, [p3])).toEqual([p3, p4]);
-    expect(parentPick(doc, [p3, p4])).toEqual([p1, p2, p3, p4]);
-    expect(parentPick(doc, [p1, p2, p3, p4])).toBeNull();
+    expect(shapesWithin(doc, parentLayer(doc, [p3])!)).toEqual([p3, p4]);
+    expect(shapesWithin(doc, parentLayer(doc, [p3, p4])!)).toEqual([p1, p2, p3, p4]);
+    expect(parentLayer(doc, [p1, p2, p3, p4])).toBeNull();
   });
   it('a picked inner group shows as one box', () => {
     expect([...wholeGroupShapes(doc, [p3, p4])]).toEqual([p3, p4]);

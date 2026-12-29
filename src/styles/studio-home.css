@@ -488,7 +488,12 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-dialog { width: min(420px, 100%); padding: 22px; border-radius: 24px; background: var(--st-raised); box-shadow: 0 24px 64px rgba(var(--st-shadow-rgb), calc(0.24 * var(--st-shadow-k))); animation: sth-pop var(--sth-ease); }
 .sth-dialog h2 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
 .sth-dialog p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--st-text-2); }
+.sth-dialog-option { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px; cursor: pointer; }
+.sth-dialog-option input { width: 15px; height: 15px; margin: 0; accent-color: var(--st-accent, #6b5ce7); }
 .sth-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.sth-old { --sth-ease: 160ms ease; position: fixed; left: 50%; top: 64px; z-index: 1000; display: flex; align-items: center; gap: 14px; max-width: calc(100vw - 32px); padding: 8px 8px 8px 16px; border-radius: 14px; background: var(--st-raised); color: var(--st-text); box-shadow: 0 12px 40px rgba(var(--st-shadow-rgb), calc(0.24 * var(--st-shadow-k))); font-size: 13px; transform: translateX(-50%); }
+.sth-old--note { padding: 12px 16px; }
+.sth-dialog-actions[hidden] { display: none; }
 .sth-toast {
   position: fixed;
   left: 50%;

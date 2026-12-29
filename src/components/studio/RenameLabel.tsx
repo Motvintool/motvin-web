@@ -12,6 +12,7 @@ export function RenameLabel({
   className,
   autoEdit,
   onAutoEdit,
+  onTab,
 }: {
   value: string;
   onRename: (next: string) => void;
@@ -19,6 +20,8 @@ export function RenameLabel({
   /** Start editing right away (e.g. after double-clicking another icon's name, which opens it). */
   autoEdit?: boolean;
   onAutoEdit?: () => void;
+  /** Tab: keep this name and go on to the next one (⇧Tab: the one before), like Figma. */
+  onTab?: (back: boolean) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
@@ -77,6 +80,11 @@ export function RenameLabel({
         e.stopPropagation(); // typing never triggers editor shortcuts
         if (e.key === 'Enter') done(true);
         else if (e.key === 'Escape') done(false);
+        else if (e.key === 'Tab' && onTab) {
+          e.preventDefault();
+          done(true);
+          onTab(e.shiftKey);
+        }
       }}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useSyncExternalStore } from 'react';
-import { readSettings, writeSettings, type StudioSettings } from './files';
+import { onSettingsSynced, readSettings, writeSettings, type StudioSettings } from './files';
 import { DARK_QUERY } from './theme-script';
 
 export type StudioTheme = StudioSettings['theme'];
@@ -25,7 +25,9 @@ function subscribe(onChange: () => void) {
   window.addEventListener(EVENT, onChange);
   window.addEventListener('storage', onChange);
   media.addEventListener('change', onChange);
+  const off = onSettingsSynced(onChange); // (chosen on another computer)
   return () => {
+    off();
     window.removeEventListener(EVENT, onChange);
     window.removeEventListener('storage', onChange);
     media.removeEventListener('change', onChange);
@@ -64,3 +66,12 @@ export function useApplyStudioTheme() {
 export function iconInk(resolved: ResolvedTheme): string {
   return resolved === 'dark' ? '#ececee' : '#0b0c0e';
 }
+
+/** Is this colour light, so dark lines show on it? */
+export const lightColour = (hex: string) => {
+  const h = hex.replace('#', '');
+  const full = h.length === 3 ? h.replace(/./g, (c) => c + c) : h.slice(0, 6);
+  const n = parseInt(full, 16);
+  if (!Number.isFinite(n)) return false;
+  return 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 150;
+};

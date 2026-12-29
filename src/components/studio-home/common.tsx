@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useAuth } from '@/components/shared/AuthProvider';
+import { FileTooBigError, isOld, onOld, StorageFullError } from '@/lib/studio/browserStore';
 import { driveKnown, driveState, driveStateOnServer, startAutoBackup, subscribeDrive, type DriveState } from '@/lib/studio/driveSync';
 import { exportSvg } from '@/lib/studio/share';
 import { parseSvg } from '@/lib/studio/svgDoc';
@@ -105,8 +106,92 @@ export function StudioGate({ children }: { children: ReactNode }) {
     const here = window.location.pathname + window.location.search + window.location.hash;
     router.replace(`${LOGIN_PATH}?next=${encodeURIComponent(here)}`);
   }, [ready, owner, router]);
-  if (owner) return <>{children}</>;
+  if (owner)
+    return (
+      <>
+        {children}
+        <OldStudio />
+        <NotSaved />
+      </>
+    );
   return <div className="sth-gate" aria-busy="true" />;
+}
+
+/** Anything that couldn't be kept (the computer is full, the file too big) says so, wherever it was asked for. */
+function NotSaved() {
+  const [message, setMessage] = useState<string | null>(null);
+  useEffect(() => {
+    let timer = 0;
+    const failed = (e: PromiseRejectionEvent) => {
+      if (!(e.reason instanceof StorageFullError || e.reason instanceof FileTooBigError)) return;
+      e.preventDefault();
+      setMessage(e.reason instanceof StorageFullError ? 'Not saved: this computer is full. Free up some space and try again.' : e.reason.message);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setMessage(null), 6000);
+    };
+    window.addEventListener('unhandledrejection', failed);
+    return () => {
+      window.removeEventListener('unhandledrejection', failed);
+      window.clearTimeout(timer);
+    };
+  }, []);
+  return message ? (
+    <div className="sth-old sth-old--note" role="alert">
+      {message}
+    </div>
+  ) : null;
+}
+
+/** A tab from before an update can't save any more: it says so, and reloads when asked. */
+function OldStudio() {
+  const old = useSyncExternalStore(onOld, isOld, () => false);
+  if (!old) return null;
+  return (
+    <div className="sth-old" role="alert">
+      <span>Studio was updated. Reload to keep working.</span>
+      <button type="button" className="sth-btn sth-btn--primary" onClick={() => window.location.reload()}>
+        Reload
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Sign out, asking first whether this account's files should leave the computer too (for a shared one). They only go
+ * once they're all in Google Drive, or the person says so.
+ */
+export function useSignOut(owner: string, ask: (request: ConfirmRequest) => void): () => void {
+  const { signOut } = useAuth();
+  const drive = useDriveState(owner);
+  const wait = (body: string) => ask({ title: 'Signing out…', body, action: '', wait: true, onConfirm: () => {} });
+  const remove = async () => {
+    wait('Removing your files from this computer.');
+    await (await import('@/lib/studio/leave')).removeFromComputer(owner);
+    await signOut();
+  };
+  const lose = (body: string) =>
+    ask({ title: 'Remove files that aren’t in Google Drive?', body, action: 'Remove and sign out', danger: true, onConfirm: () => void remove() });
+  return () =>
+    ask({
+      title: 'Sign out?',
+      body: 'Your files stay in this browser for next time. On a shared computer, remove them.',
+      option: 'Also remove my files from this computer',
+      action: 'Sign out',
+      onConfirm: (ticked) => {
+        if (!ticked) return void signOut();
+        if (!drive.account) return lose('Your files are only on this computer. Removing them deletes them for good.');
+        wait('Saving your latest changes to Google Drive first. Keep this tab open.');
+        void (async () => {
+          try {
+            const { backupToDrive } = await import('@/lib/studio/google');
+            await backupToDrive(owner, { silent: true, leaving: true });
+          } catch {
+            return lose('Your latest changes could not be saved to Google Drive just now. Removing the files loses those changes.');
+          }
+          await remove();
+        })();
+      },
+    });
 }
 
 /** /studio/login: the sign-in screen; once signed in, on to `next` (or My files). */
@@ -522,24 +607,41 @@ export function ToolTile({ tool, size = 32 }: { tool: 'icon' | 'logo' | 'import'
 
 /* ----------------------------------------------------------------- dialog */
 
-export type ConfirmRequest = { title: string; body: string; action: string; danger?: boolean; onConfirm: () => void };
+export type ConfirmRequest = {
+  title: string;
+  body: string;
+  action: string;
+  danger?: boolean;
+  /** A box to tick along with it. */
+  option?: string;
+  /** Nothing to press: something is being done. */
+  wait?: boolean;
+  onConfirm: (ticked: boolean) => void;
+};
 
 export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | null; onClose: () => void }) {
   const actionRef = useRef<HTMLButtonElement | null>(null);
+  const optionRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     if (!request) return;
     actionRef.current?.focus();
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && !request.wait && onClose();
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [request, onClose]);
   if (!request) return null;
   return (
-    <div className="sth-scrim" onPointerDown={onClose}>
+    <div className="sth-scrim" onPointerDown={request.wait ? undefined : onClose}>
       <div className="sth-dialog" role="alertdialog" aria-modal="true" aria-labelledby="sth-dialog-title" onPointerDown={(e) => e.stopPropagation()}>
         <h2 id="sth-dialog-title">{request.title}</h2>
         <p>{request.body}</p>
-        <div className="sth-dialog-actions">
+        {request.option && (
+          <label className="sth-dialog-option">
+            <input ref={optionRef} type="checkbox" />
+            {request.option}
+          </label>
+        )}
+        <div className="sth-dialog-actions" hidden={request.wait}>
           <button type="button" className="sth-btn" onClick={onClose}>
             Cancel
           </button>
@@ -548,8 +650,9 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | 
             type="button"
             className={`sth-btn ${request.danger ? 'sth-btn--danger' : 'sth-btn--primary'}`}
             onClick={() => {
+              const ticked = Boolean(optionRef.current?.checked);
               onClose();
-              request.onConfirm();
+              request.onConfirm(ticked);
             }}
           >
             {request.action}
@@ -661,6 +764,11 @@ export const I = {
   cloud: () => (
     <G>
       <path d="M7.5 18.5h9.5a4 4 0 0 0 .6-7.95A5.8 5.8 0 0 0 6.4 11.2 3.7 3.7 0 0 0 7.5 18.5z" />
+    </G>
+  ),
+  cloudOff: () => (
+    <G>
+      <path d="M8.6 7.6a5.8 5.8 0 0 1 9 2.95 4 4 0 0 1 2.3 6.2M17 18.5H7.5a3.7 3.7 0 0 1-1.1-7.3M4.5 4.5l15 15" />
     </G>
   ),
   upload: () => (

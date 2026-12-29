@@ -1,6 +1,6 @@
 import { pasteShapes, shapesToSvg } from './clipboard';
 import { describe, expect, it } from 'vitest';
-import { drillPick, fitArtboard, rotateNodes, selectionBounds, setAttrsOn, setSelectionBox, shapesWithin, translateNodes } from './edit';
+import { drillLayer, fitArtboard, rotateNodes, selectionBounds, setAttrsOn, setSelectionBox, shapesWithin, translateNodes } from './edit';
 import { nameLayers, parseSvg } from './svgDoc';
 import {
   detachSymbol,
@@ -173,7 +173,11 @@ describe('figma component picking and copying', () => {
     const { source, select } = made();
     const doc = parseSvg(source);
     const circle = doc.shapes.find((n) => n.tag === 'circle')!;
-    expect(drillPick(doc, select!, circle.id)).toEqual([circle.id]);
+    // One level at a time: the group inside, then the shape, then no further.
+    const group = drillLayer(doc, select!, circle.id)!;
+    expect(group.id).toBe(circle.parent);
+    expect(drillLayer(doc, select!, circle.id, group.id)?.id).toBe(circle.id);
+    expect(drillLayer(doc, [circle.id], circle.id, circle.id)).toBeNull();
   });
 
   it('⌘D / Option-drag on a main gives an instance with the main layer names', () => {

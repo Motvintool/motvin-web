@@ -28,6 +28,8 @@ export type LayoutGrid = Common &
 export type GoldenRatio = 'golden' | 'silver' | 'root2' | 'fifth';
 
 export const LAYOUT_ATTR = 'data-mvs-layout';
+/** The layout guide style an artboard's grids come from. */
+export const GRID_STYLE_ATTR = 'data-mvs-grid-style';
 export const GRID_KINDS: { kind: GridKind; label: string }[] = [
   { kind: 'grid', label: 'Grid' },
   { kind: 'keyline', label: 'Keylines' },

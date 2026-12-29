@@ -12,12 +12,12 @@ import { browserPopupRedirectResolver, GoogleAuthProvider, inMemoryPersistence, 
 import { ensureReady } from '@/lib/firebase/auth';
 import { firebaseConfig, isFirebaseConfigured } from '@/lib/firebase/config';
 import { apiOrigin, driveServerDisconnect, DriveServerError, driveServerKey, driveServerStart, driveServerStatus } from './driveServer';
-import { forgetDrive, forgetToken, markBackedUp, readLink, readToken, saveToken, writeLink } from './driveSync';
-import { exportBackup, fileIds, importBackup, type StudioBackup, type StudioFile } from './files';
+import { driveDue, forgetDrive, forgetToken, markBackedUp, readLink, readToken, saveToken, writeLink } from './driveSync';
+import { forgetPlaces, PlaceGone, syncDrive, type DriveApi, type DriveItem } from './driveFiles';
+import type { StudioFile } from './files';
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const FOLDER_NAME = 'Motvin Studio';
-const BACKUP_NAME = 'motvin-studio-backup.json';
 const APP_NAME = 'motvin-studio-google';
 
 let driveAuth: Auth | null = null;
@@ -94,7 +94,7 @@ async function connectViaServer(owner: string, hint: string | null): Promise<str
   writeLink(
     link?.owner === owner && link.email === email
       ? { server: true }
-      : { owner, email, server: true, auto: true, last: undefined, known: undefined, changedAt: Date.now() },
+      : { owner, email, server: true, auto: true, last: undefined, sent: 0, seen: undefined, later: undefined, changedAt: Date.now() },
   );
   return key;
 }
@@ -149,7 +149,11 @@ export async function connectDrive(owner?: string): Promise<string> {
   if (who) {
     saveToken({ value: accessToken, email, owner: who, expires: Date.now() + 50 * 60_000 });
     // A new or different Google account starts fresh; the same one keeps its backup times and choice.
-    writeLink(link?.owner === who && link.email === email ? {} : { owner: who, email, auto: true, last: undefined, changedAt: Date.now() });
+    writeLink(
+      link?.owner === who && link.email === email
+        ? {}
+        : { owner: who, email, auto: true, last: undefined, sent: 0, seen: undefined, later: undefined, changedAt: Date.now() },
+    );
   }
   return accessToken;
 }
@@ -165,6 +169,7 @@ export async function disconnectDrive(owner: string) {
     }
   }
   forgetDrive();
+  forgetPlaces(owner);
   void driveAuth?.signOut();
 }
 
@@ -191,18 +196,46 @@ async function access(owner: string | undefined, silent = false): Promise<string
   throw new Error('Google Drive needs you to sign in again.');
 }
 
-async function drive(key: string, path: string, init: RequestInit = {}): Promise<Response> {
-  const res = await fetch(`https://www.googleapis.com${path}`, {
-    ...init,
-    headers: { ...(init.headers ?? {}), Authorization: `Bearer ${key}` },
-  });
-  if (res.ok) return res;
-  if (res.status === 401) {
-    forgetToken();
-    throw new Error('Google Drive access ran out. Try again.');
+/** Drive access for one sync: a key that runs out halfway is renewed when Motvin's server can. */
+type Key = { value: string; renew?: () => Promise<string> };
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Google is busy, or the internet hiccuped: again after 1, 2, 4… seconds (with a bit of chance, as Google asks). */
+const TRIES = 5;
+
+async function drive(key: Key, address: string, init: RequestInit = {}): Promise<Response> {
+  const url = address.startsWith('https:') ? address : `https://www.googleapis.com${address}`;
+  let renewed = false;
+  for (let n = 0; ; n++) {
+    let res: Response | null = null;
+    try {
+      res = await fetch(url, { ...init, headers: { ...(init.headers ?? {}), Authorization: `Bearer ${key.value}` } });
+    } catch {
+      if (n >= TRIES || navigator.onLine === false) throw new Error('Google Drive couldn’t be reached. Your work is saved here and syncs when you’re online.');
+    }
+    if (res?.ok) return res;
+    if (res?.status === 401) {
+      forgetToken();
+      if (!key.renew || renewed) throw new Error('Google Drive access ran out. Try again.');
+      renewed = true;
+      key.value = await key.renew();
+      continue;
+    }
+    if (res && (n >= TRIES || !(await busy(res)))) {
+      if (res.status === 404) throw new NotFound();
+      throw new Error(await driveError(res));
+    }
+    await wait(Math.min(32_000, 1000 * 2 ** n) + Math.random() * 1000);
   }
-  throw new Error(await driveError(res));
 }
+class NotFound extends Error {}
+async function busy(res: Response): Promise<boolean> {
+  if (res.status === 429 || res.status >= 500) return true;
+  return res.status === 403 && /rateLimitExceeded|userRateLimitExceeded/i.test(await res.clone().text());
+}
+
+/** A company's Google account whose admin allows no other apps. */
+const BLOCKED = 'Your company blocks Google Drive for other apps. Ask its admin, or connect a personal Google account.';
 
 /** Google's reason for a refusal, in plain words. */
 async function driveError(res: Response): Promise<string> {
@@ -223,83 +256,132 @@ async function driveError(res: Response): Promise<string> {
   }
   if (/accessNotConfigured|SERVICE_DISABLED|has not been used|is disabled/i.test(reason + message))
     return 'Google Drive isn’t turned on for Motvin yet. The site owner needs to enable the Google Drive API in Google Cloud.';
-  if (/rateLimit|userRateLimit|quota/i.test(reason)) return 'Google Drive is busy. Try again in a minute.';
-  if (/storageQuotaExceeded/i.test(reason)) return 'Your Google Drive is full.';
+  if (/storageQuotaExceeded/i.test(reason)) return 'Your Google Drive is full. Your work is still saved in this browser.';
+  if (/domainPolicy|admin_policy/i.test(reason + message)) return BLOCKED;
+  if (/rateLimit|quota/i.test(reason)) return 'Google Drive is busy. Try again in a minute.';
   return message ? `Google Drive said no: ${message}` : `Google Drive said no (${res.status}).`;
 }
 
-const q = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+const FILE_FIELDS = 'id,name,md5Checksum,createdTime,webViewLink,appProperties';
+/** Google takes up to 5 MB in one go; anything near that is sent its other way, for files of any size. */
+const ONE_GO = 4_000_000;
 
-async function findOne(key: string, query: string): Promise<{ id: string; name: string; webViewLink?: string } | null> {
-  const res = await drive(key, `/drive/v3/files?q=${encodeURIComponent(query)}&fields=files(id,name,webViewLink)&pageSize=1&spaces=drive`);
-  const { files } = (await res.json()) as { files: { id: string; name: string; webViewLink?: string }[] };
-  return files[0] ?? null;
-}
-
-async function studioFolder(key: string): Promise<string> {
-  const found = await findOne(key, `name = '${q(FOLDER_NAME)}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`);
-  if (found) return found.id;
-  const res = await drive(key, '/drive/v3/files?fields=id', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' }),
-  });
-  return ((await res.json()) as { id: string }).id;
-}
-
-/** Creates a file in the Motvin Studio folder, or replaces the one with `replaceId`. */
-async function upload(key: string, name: string, mime: string, content: string, replaceId?: string): Promise<{ id: string; webViewLink?: string }> {
+/** Makes a file in Drive, or puts new contents in the one with `replaceId`. */
+async function upload(key: Key, meta: object, data: Blob, replaceId?: string): Promise<DriveItem> {
+  const method = replaceId ? 'PATCH' : 'POST';
+  const path = (type: string) => `/upload/drive/v3/files${replaceId ? `/${replaceId}` : ''}?uploadType=${type}&fields=${FILE_FIELDS}`;
+  const mime = data.type || 'application/octet-stream';
+  if (data.size > ONE_GO) {
+    // First Google gives an address for it, then the file goes there.
+    const start = await drive(key, path('resumable'), {
+      method,
+      headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': mime, 'X-Upload-Content-Length': String(data.size) },
+      body: JSON.stringify(meta),
+    });
+    const to = start.headers.get('Location');
+    if (to && new URL(to).origin === 'https://www.googleapis.com')
+      return (await (await drive(key, to, { method: 'PUT', headers: { 'Content-Type': mime }, body: data })).json()) as DriveItem;
+    // (No address to be read: try it in one go after all.)
+  }
   const boundary = `mvs${Math.random().toString(36).slice(2)}`;
-  const meta = replaceId ? { name } : { name, parents: [await studioFolder(key)] };
-  const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: ${mime}\r\n\r\n${content}\r\n--${boundary}--`;
-  const res = await drive(key, `/upload/drive/v3/files${replaceId ? `/${replaceId}` : ''}?uploadType=multipart&fields=id,webViewLink`, {
-    method: replaceId ? 'PATCH' : 'POST',
+  const head = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`;
+  const res = await drive(key, path('multipart'), {
+    method,
     headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-    body,
+    body: new Blob([head, data, `\r\n--${boundary}--`]),
   });
-  return (await res.json()) as { id: string; webViewLink?: string };
+  return (await res.json()) as DriveItem;
+}
+
+/** Google Drive, as the sync asks for it. */
+function driveApi(key: Key): DriveApi {
+  const orNull = <T>(e: unknown): T | null => {
+    if (e instanceof NotFound) return null;
+    throw e;
+  };
+  return {
+    async find(query) {
+      const found: DriveItem[] = [];
+      let page = '';
+      do {
+        const res = await drive(
+          key,
+          `/drive/v3/files?q=${encodeURIComponent(query)}&fields=nextPageToken,files(${FILE_FIELDS})&orderBy=createdTime&pageSize=1000&spaces=drive${page && `&pageToken=${encodeURIComponent(page)}`}`,
+        );
+        const body = (await res.json()) as { files: DriveItem[]; nextPageToken?: string };
+        found.push(...body.files);
+        page = body.nextPageToken ?? '';
+      } while (page);
+      return found;
+    },
+    async about(id) {
+      const res = await drive(key, `/drive/v3/files/${id}?fields=${FILE_FIELDS},trashed`).catch((e) => orNull<Response>(e));
+      const item = res && ((await res.json()) as DriveItem & { trashed?: boolean });
+      return item && !item.trashed ? item : null;
+    },
+    async read(id) {
+      const res = await drive(key, `/drive/v3/files/${id}?alt=media`).catch((e) => orNull<Response>(e));
+      return res && res.blob();
+    },
+    async create(meta, data) {
+      try {
+        if (data) return await upload(key, meta, data);
+        const res = await drive(key, `/drive/v3/files?fields=${FILE_FIELDS}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(meta),
+        });
+        return (await res.json()) as DriveItem;
+      } catch (e) {
+        throw e instanceof NotFound ? new PlaceGone() : e;
+      }
+    },
+    replace: (id, data) =>
+      upload(key, {}, data, id).catch((e) => {
+        throw e instanceof NotFound ? new PlaceGone() : e;
+      }),
+    async change(id, meta, move) {
+      const to = move ? `&addParents=${move.to}&removeParents=${move.from}` : '';
+      await drive(key, `/drive/v3/files/${id}?fields=id${to}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(meta),
+      }).catch((e) => orNull(e));
+    },
+    async remove(id) {
+      await drive(key, `/drive/v3/files/${id}`, { method: 'DELETE' }).catch((e) => orNull(e));
+    },
+  };
 }
 
 /** Saves one icon to Drive as an SVG file. Returns its Drive link. */
 export async function saveFileToDrive(file: StudioFile, svg: string): Promise<string | undefined> {
-  const { webViewLink } = await upload(await access(undefined), `${file.name}.svg`, 'image/svg+xml', svg);
-  return webViewLink;
+  const api = driveApi({ value: await access(undefined) });
+  const query = `name = '${FOLDER_NAME}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+  const folder = (await api.find(query))[0] ?? (await api.create({ name: FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' }));
+  return (await api.create({ name: `${file.name}.svg`, parents: [folder.id] }, new Blob([svg], { type: 'image/svg+xml' }))).webViewLink;
 }
 
 /**
- * Syncs with the backup in Drive: first brings in what's newer there (files from your other computers), leaving out
- * files deleted here since the last sync, then writes everything here back up. `pulled` counts files brought in.
+ * Syncs this account's files with its Google Drive, both ways (see driveFiles.ts). By itself (`silent`) it never opens
+ * Google's window; asked for, it also looks every file up in Drive and puts back what went missing.
  */
-export async function backupToDrive(owner: string, { silent = false } = {}): Promise<{ files: number; pulled: number; link?: string }> {
-  const key = await access(owner, silent);
-  const folder = await studioFolder(key);
-  const existing = await findOne(key, `name = '${q(BACKUP_NAME)}' and '${folder}' in parents and trashed = false`);
-  let pulled = 0;
-  if (existing) {
-    const remote = (await (await drive(key, `/drive/v3/files/${existing.id}?alt=media`)).json()) as StudioBackup;
-    const here = await fileIds(owner);
-    const link = readLink();
-    // Gone here but sent last time: deleted here. With nothing here at all, bring everything back instead of emptying Drive.
-    const known = new Set(here.size && link?.owner === owner ? (link.known ?? []) : []);
-    const files = Array.isArray(remote?.files) ? remote.files.filter((f) => here.has(f.id) || !known.has(f.id)) : [];
-    pulled = (await importBackup(owner, { ...remote, files })).files;
-  }
-  const startedAt = Date.now();
-  const backup = await exportBackup(owner);
-  const { webViewLink } = await upload(key, BACKUP_NAME, 'application/json', JSON.stringify(backup), existing?.id);
-  markBackedUp(
-    owner,
-    startedAt,
-    backup.files.map((f) => f.id),
-  );
-  return { files: backup.files.length, pulled, link: webViewLink };
-}
-
-/** Brings files back from the Drive backup; newer copies here are kept. */
-export async function restoreFromDrive(owner: string): Promise<{ files: number; projects: number }> {
-  const key = await access(owner);
-  const found = await findOne(key, `name = '${q(BACKUP_NAME)}' and trashed = false`);
-  if (!found) throw new Error('No Motvin Studio backup in this Google Drive yet.');
-  const res = await drive(key, `/drive/v3/files/${found.id}?alt=media`);
-  return importBackup(owner, await res.json());
+export async function backupToDrive(owner: string, { silent = false, leaving = false } = {}): Promise<{ files: number; pulled: number }> {
+  const key: Key = { value: await access(owner, silent) };
+  if (readLink()?.server) key.renew = () => serverKey(owner);
+  const run = async () => {
+    const everything = !silent || leaving;
+    const r = await syncDrive(owner, driveApi(key), {
+      seen: readLink()?.seen,
+      pending: driveDue(owner, everything),
+      stamp: () => readLink()?.changedAt ?? 0,
+      everything,
+      check: !silent,
+    });
+    markBackedUp(owner, r);
+    await r.tidy; // (said to be synced already; the next one waits for it)
+    return { files: r.files, pulled: r.pulled };
+  };
+  // (One at a time in this browser: "Sync now" waits for the one that's running.)
+  return typeof navigator !== 'undefined' && navigator.locks ? navigator.locks.request('mvs-drive-sync', run) : run();
 }

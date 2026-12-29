@@ -64,6 +64,40 @@ export default function PrivacyPage() {
           ),
         },
         {
+          title: 'Motvin Studio and Google Drive',
+          body: (
+            <>
+              <p>
+                What you draw in Motvin Studio is saved in your own browser. Connecting Google Drive is your choice. If you do, Studio saves your files,
+                projects, Trash, added fonts and Studio settings in a &ldquo;Motvin Studio&rdquo; folder in your own Drive and brings them to the other
+                computers you log in from.
+              </p>
+              <ul>
+                <li>
+                  <strong>What we can see.</strong> Only the files Studio made in your Drive, never anything else there. They go straight between your browser
+                  and Google; they do not pass through Motvin&rsquo;s servers.
+                </li>
+                <li>
+                  <strong>What we keep.</strong> The email of the Google account you connected, when you connected it, and an encrypted key from Google so you
+                  stay connected.
+                </li>
+                <li>
+                  <strong>How to stop.</strong> Disconnect in Studio&rsquo;s Settings, or delete your Motvin account: we erase that key and ask Google to cancel
+                  it. The files already in your Drive stay yours.
+                </li>
+              </ul>
+              <p>
+                We use Google Drive only to save and sync your Studio files, not for advertising. Motvin&rsquo;s use of information received from Google APIs
+                follows the{' '}
+                <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noreferrer">
+                  Google API Services User Data Policy
+                </a>
+                , including the Limited Use requirements.
+              </p>
+            </>
+          ),
+        },
+        {
           title: 'Cookies and local storage',
           body: (
             <p>

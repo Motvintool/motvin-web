@@ -5,6 +5,10 @@
  * effect, a mask, a clip, a see-through group…): those layers are drawn by the SVG, in their place between the
  * card's (see `planLayers`).
  */
+import { blendsApart, sideOf } from '../strokeSide';
+import { strokeStyleOf } from '../strokeStyle';
+import { sideWidthsOf } from '../sideWidths';
+import { tintsOf } from '../letterColours';
 import { shapeToPathData } from '../shapes';
 import { attr, cleanAttrs, SHAPE_TAGS, type SvgDoc, type SvgNode } from '../svgDoc';
 import { IDENTITY, multiply, parseTransform, type Matrix } from '../transform';
@@ -195,6 +199,14 @@ function layerUnsupported(doc: SvgDoc, n: SvgNode, shown: boolean): Unsupported 
   }
   if (SHAPE_TAGS.has(n.tag)) {
     if (!shown) return null;
+    // A stroke inside or outside its shape is cut by the browser (see strokeSide).
+    if (sideOf(doc, n)) return { reason: 'stroke position', id: n.id };
+    // Letters in other colours are drawn as several pieces (see strokeSide too).
+    if (tintsOf(n)) return { reason: 'letter colours', id: n.id };
+    // So is a dynamic or brush stroke.
+    if (strokeStyleOf(n) || sideWidthsOf(n, 1)) return { reason: 'stroke style', id: n.id };
+    // So are paints with a blend mode of their own.
+    if (blendsApart(doc, n)) return { reason: 'blend mode', id: n.id };
     const o = ownUnsupported(doc, n);
     if (o) return o;
     if (n.tag === 'image' && !(attr(n, 'href') ?? attr(n, 'xlink:href') ?? '').startsWith('data:image/')) return { reason: 'picture link', id: n.id };
@@ -218,6 +230,9 @@ function countShapes(doc: SvgDoc, n: SvgNode): number {
 /** A run of top-level layers: drawn by the card (its paints), or by the SVG (their ids, and why). */
 export type Layer = { gpu: Scene } | { svg: number[]; reason: string };
 
+/** Something that mixes with what's under it (a blend mode, a background blur): a layer, one of its fills, or some letters. */
+const BLENDS = /style="mix-blend-mode|data-mvs-live="(?:[^"]*;)?(?:backdrop|glass):|data-mvs-(?:fill|stroke)-blend=|color=[^;|"]*!/;
+
 /** Tags of the top-level children that draw nothing themselves (paint servers, clips, effects). */
 const NOT_DRAWN = new Set(['defs', 'linearGradient', 'radialGradient', 'pattern', 'clipPath', 'mask', 'filter', 'style', 'title', 'desc', 'metadata']);
 
@@ -229,6 +244,8 @@ const NOT_DRAWN = new Set(['defs', 'linearGradient', 'radialGradient', 'pattern'
 export function planLayers(doc: SvgDoc, opts: SceneOptions, ids: number[]): { layers: Layer[] } | Unsupported {
   const setup = rootSetup(doc, opts);
   if ('reason' in setup) return setup;
+  // A blend mode mixes with everything under it, and the card's canvas and the SVG's are apart: drawn as one, by the SVG.
+  if (BLENDS.test(doc.source)) return { reason: 'blend mode', id: -1 };
   const { ctx, base, rootM } = setup;
   const layers: Layer[] = [];
   for (const id of ids) {
@@ -429,6 +446,7 @@ function cardEffects(doc: SvgDoc, n: SvgNode, color?: (css: string) => Rgba | nu
     if (e.off) continue;
     if (e.kind === 'grain') out.push({ kind: 'grain', amount: e.amount, size: e.size ?? 1, color: color?.(e.color ?? '#000000') ?? [0, 0, 0, 1] });
     else if (e.kind === 'texture') out.push({ kind: 'texture', size: e.size, radius: e.radius, clip: e.clip });
+    else if (e.kind === 'blur' && e.to !== undefined) return null;
     else if (e.kind === 'blur') out.push({ kind: 'blur', r: e.r });
     else if (e.kind === 'glow') out.push({ kind: 'glow', r: e.r, color: rgba(e.color, 1) });
     else if (e.kind === 'soft' || e.kind === 'inner')

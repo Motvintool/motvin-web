@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addShape, separateCut, siblingPick } from './edit';
+import { addShape, separateCut, shapesWithin, siblingLayer } from './edit';
 import { exportSvg } from './share';
 import { attr, nameLayers, NAME_ATTR, parseSvg } from './svgDoc';
 
@@ -62,17 +62,17 @@ function markCut(source: string, id: number): string {
   return source.replace(`d="${d}"`, 'd="M5 3V6M5 6V9"');
 }
 
-describe('siblingPick (Tab)', () => {
+describe('siblingLayer (Tab)', () => {
   // Layers panel order, top first: Path 3, Group 1 (Path 2, Path 1).
   const doc = parseSvg('<svg viewBox="0 0 24 24"><g><path d="M5 3V9"/><path d="M5 13V21"/></g><path d="M19 3V13"/></svg>');
   it('starts at the top layer and treats a group as one step', () => {
-    expect(siblingPick(doc, [], false)).toEqual([4]);
-    expect(siblingPick(doc, [4], false)).toEqual([2, 3]);
-    expect(siblingPick(doc, [2, 3], false)).toEqual([4]);
-    expect(siblingPick(doc, [4], true)).toEqual([2, 3]);
+    expect(shapesWithin(doc, siblingLayer(doc, [], false)!)).toEqual([4]);
+    expect(shapesWithin(doc, siblingLayer(doc, [4], false)!)).toEqual([2, 3]);
+    expect(shapesWithin(doc, siblingLayer(doc, [2, 3], false)!)).toEqual([4]);
+    expect(shapesWithin(doc, siblingLayer(doc, [4], true)!)).toEqual([2, 3]);
   });
   it('stays inside the group when a layer in it is picked', () => {
-    expect(siblingPick(doc, [3], false)).toEqual([2]);
-    expect(siblingPick(doc, [2], false)).toEqual([3]);
+    expect(shapesWithin(doc, siblingLayer(doc, [3], false)!)).toEqual([2]);
+    expect(shapesWithin(doc, siblingLayer(doc, [2], false)!)).toEqual([3]);
   });
 });

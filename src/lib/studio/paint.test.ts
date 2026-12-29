@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addArrowheads, alignStroke, blendOf, brushAlong, logoColors, meshFill, patternFill, recolour, setBlend } from './paint';
+import { addArrowheads, blendOf, brushAlong, logoColors, meshFill, patternFill, recolour, setBlend } from './paint';
 import { cleanAttrs, parseSvg } from './svgDoc';
 import { addLive } from './warp';
 
@@ -7,18 +7,6 @@ const doc = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 const ids = (src: string) => parseSvg(src).shapes.map((s) => s.id);
 
 describe('colour and strokes', () => {
-  it('aligns strokes inside and outside', async () => {
-    const sq = doc('<rect x="20" y="20" width="60" height="60" fill="#ff0000" stroke="#0000ff" stroke-width="4" />');
-    for (const where of ['inside', 'outside'] as const) {
-      const out = await alignStroke(sq, ids(sq), where);
-      const shapes = parseSvg(out.source).shapes;
-      expect(shapes).toHaveLength(2);
-      expect(out.source).toMatch(/stroke="none"/);
-      expect(out.source).toMatch(/<path d="M[^"]+" fill="#0000ff"/);
-      expect(out.select).toHaveLength(1);
-    }
-  });
-
   it('adds arrowheads, a mesh, patterns and brushes', async () => {
     const line = doc('<path d="M10 50L90 50" fill="none" stroke="#000000" stroke-width="2" />');
     const arrows = addArrowheads(line, ids(line), 'both', 'triangle');

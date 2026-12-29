@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseSvg } from './svgDoc';
 import { parsePath } from './pathData';
 import {
+  canRound,
   continueFrom,
   cornerWidget,
   roundedCorner,
@@ -202,5 +203,12 @@ describe('roundedCorners', () => {
     const t = performance.now();
     roundedCorners(d);
     expect(performance.now() - t).toBeLessThan(400);
+  });
+
+  it('knows which points can be rounded, the same for one loop of many', () => {
+    const loops = 'M0 0L10 0L10 10L0 10ZM20 0L30 0C30 5 30 5 25 10C20 10 20 5 20 0ZM40 0L50 0L60 0';
+    const doc = parseSvg(`<svg viewBox="0 0 24 24"><path d="${loops}"/></svg>`);
+    const id = doc.shapes[0].id;
+    for (let i = 0; i < 14; i++) expect(canRound(doc, [{ id, key: `${i}:end` }])).toBe(maxCornerRadius(loops, i) > 0);
   });
 });

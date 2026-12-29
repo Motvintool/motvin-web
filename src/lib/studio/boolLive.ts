@@ -1,6 +1,7 @@
-import { paperNow, strokeLookOf, strokeOutlineData, tidyD, type BooleanOp } from './boolean';
+import { paperNow, strokeAreaData, strokeLookOf, tidyD, type BooleanOp } from './boolean';
 import { groupNodes, pathMarkup, shapesWithin, type EditResult } from './edit';
 import { shapeToPathData } from './shapes';
+import { sideOf } from './strokeSide';
 import { applyEdits, attr, inherited, parseSvg, removeNodeEdit, setAttrEdit, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
 import { MADE_ATTR } from './warp';
 
@@ -231,7 +232,10 @@ function refreshOne(source: string, doc: SvgDoc, g: SvgNode, paper: Paper): Text
       const sl = strokeLookOf(doc, n);
       if (!sl) return null;
       const line = shapeToPathData(n) ?? '';
-      return remember(`outline\n${vw} ${sl.width} ${sl.cap} ${sl.join} ${sl.limit}\n${line}`, () => strokeOutlineData(paper, line, sl, vw)?.d ?? null);
+      return remember(
+        `outline\n${vw} ${sl.width} ${sl.cap} ${sl.join} ${sl.limit} ${sideOf(doc, n)}\n${line}`,
+        () => strokeAreaData(paper, doc, n, sl, vw)?.d ?? null,
+      );
     };
     d = combineData(
       paper,
@@ -243,7 +247,10 @@ function refreshOne(source: string, doc: SvgDoc, g: SvgNode, paper: Paper): Text
       const sl = isLineOnly(doc, look) ? strokeLookOf(doc, look) : null;
       if (sl)
         markup = markup
-          .replace(/\s(?:fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset)="[^"]*"/g, '')
+          .replace(
+            /\s(?:fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|data-mvs-side|data-mvs-side-widths)="[^"]*"/g,
+            '',
+          )
           .replace('<path ', `<path fill="${sl.stroke}" stroke="none" `);
     }
   }

@@ -1,3 +1,6 @@
+import { libraryInfo, type Library, type LibraryInfo, type OwnBrush } from './libraries';
+import { askToKeep, commit, OldStudioError, stepAside, storageError, tellOld } from './browserStore';
+import { lastAt, projectAt, mergeSides, NOTES, type Gone, type Side } from './backupMerge';
 import type { ColourStyle, EffectStyle, TextStyle } from './styles';
 import type { Variables } from './variables';
 /**
@@ -27,6 +30,9 @@ export type StudioFile = {
   projectId: string | null;
   createdAt: number;
   updatedAt: number;
+  /** When its name, star, project or Trash last changed, and when something in it was saved without counting as an edit (for syncing). */
+  notedAt?: number;
+  savedAt?: number;
   /** Set when moved to Trash; null while the file is live. */
   trashedAt: number | null;
   /** Starred, like Figma's favourites: listed under Favourites in the sidebar. */
@@ -40,6 +46,12 @@ export type StudioFile = {
   effectStyles?: EffectStyle[];
   /** Colour variables, like Figma's: collections, modes, groups and aliases. */
   variables?: Variables;
+  /** Stroke brushes made in this file. */
+  brushes?: OwnBrush[];
+  /** What this file published, for other files to use (Figma's libraries); null once taken back. */
+  published?: Library | null;
+  /** The libraries this file uses: its own copy of what each held when it was added or last updated. */
+  libraries?: Library[];
   /** A placed picture to draw or trace over (logos); kept with the file, never in the SVG. */
   reference?: Reference | null;
   /**
@@ -49,7 +61,13 @@ export type StudioFile = {
   pages?: StudioPage[];
   /** The page open when the file was last saved. */
   pageId?: string;
+  /** The artboard shown in My files (Figma's Set as thumbnail); the first one when not set. */
+  thumbId?: string | null;
+  /** Layout guide styles: saved sets of layout grids, like Figma's. */
+  gridStyles?: GridStyle[];
 };
+/** `w`: how wide the artboard was it was made on; on others its grids are scaled to match. */
+export type GridStyle = { id: string; name: string; value: string; w: number };
 
 /** One page of a file: a name, its canvas colour and (unless it is the open one) its artboards. */
 export type StudioPage = { id: string; name: string; frames: StudioFrame[]; bg?: string };
@@ -63,6 +81,8 @@ export type StudioProject = {
   owner: string;
   name: string;
   createdAt: number;
+  /** When it was last renamed. */
+  notedAt?: number;
 };
 
 export type FileSort = 'updated' | 'created' | 'name';
@@ -99,10 +119,15 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(FILES)) db.createObjectStore(FILES, { keyPath: 'id' }).createIndex('owner', 'owner');
       if (!db.objectStoreNames.contains(PROJECTS)) db.createObjectStore(PROJECTS, { keyPath: 'id' }).createIndex('owner', 'owner');
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      stepAside(request.result);
+      resolve(request.result);
+    };
     request.onerror = () => {
       dbPromise = null;
-      reject(request.error ?? new Error('Could not open local storage.'));
+      const error = storageError(request.error ?? new Error('Could not open local storage.'));
+      if (error instanceof OldStudioError) tellOld();
+      reject(error);
     };
   });
   return dbPromise;
@@ -115,9 +140,33 @@ function done<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-async function store(name: string, mode: IDBTransactionMode = 'readonly'): Promise<IDBObjectStore> {
-  return (await openDb()).transaction(name, mode).objectStore(name);
+async function store(name: string): Promise<IDBObjectStore> {
+  const db = await openDb();
+  try {
+    return db.transaction(name, 'readonly').objectStore(name);
+  } catch (e) {
+    throw (e as Error).name === 'InvalidStateError' ? new OldStudioError() : e; // (let go of for a newer Studio)
+  }
 }
+
+/** Changes a store in one go, done once the browser has kept it. */
+async function write<T = void>(name: string, work: (s: IDBObjectStore, give: (value: T) => void) => void): Promise<T> {
+  const db = await openDb();
+  try {
+    return await commit(db, name, work);
+  } catch (e) {
+    throw (e as Error).name === 'InvalidStateError' ? new OldStudioError() : e;
+  }
+}
+const putAll = (name: string, list: (StudioFile | StudioProject)[]) => write(name, (s) => list.forEach((v) => s.put(v)));
+async function dropAll(name: string, ids: string[]) {
+  await write(name, (s) => ids.forEach((id) => s.delete(id)));
+  // A file's version history goes with it (its own database; what can't be cleared there is no reason to fail).
+  if (name === FILES && ids.length) void import('./versions').then((v) => v.dropVersions(ids)).catch(() => {});
+}
+
+/** The time for a change to something last changed at `last`: always later, even when this computer's clock is behind. */
+const after = (last: number) => Math.max(Date.now(), last + 1);
 
 async function allOf<T>(name: string, owner: string): Promise<T[]> {
   return done((await store(name)).index('owner').getAll(owner)) as Promise<T[]>;
@@ -129,7 +178,7 @@ function newId(): string {
 
 /* ------------------------------------------------------------ change feed */
 
-type Listener = () => void;
+type Listener = (from: ChangeFrom) => void;
 const listeners = new Set<Listener>();
 let channel: BroadcastChannel | null = null;
 
@@ -138,13 +187,36 @@ export function onFilesChange(listener: Listener): () => void {
   listeners.add(listener);
   if (!channel && typeof BroadcastChannel !== 'undefined') {
     channel = new BroadcastChannel(DB_NAME);
-    channel.onmessage = () => listeners.forEach((l) => l());
+    channel.onmessage = (e: MessageEvent) => {
+      const s = (e.data as { synced?: Synced })?.synced;
+      if (s) syncListeners.forEach((l) => l(s));
+      else listeners.forEach((l) => l('tab'));
+    };
   }
   return () => listeners.delete(listener);
 }
 
-function changed() {
-  listeners.forEach((l) => l());
+/** What Drive just changed or took away here (`ids`), and which of those have a newer drawing. */
+export type Synced = { ids: string[]; redrawn: string[] };
+const syncListeners = new Set<(s: Synced) => void>();
+/** Fires after Drive changed files here, in every tab, so one that's open can catch up. */
+export function onFilesSynced(listener: (s: Synced) => void): () => void {
+  syncListeners.add(listener);
+  const off = onFilesChange(() => {}); // (opens the channel between tabs)
+  return () => {
+    syncListeners.delete(listener);
+    off();
+  };
+}
+
+/**
+ * Where a change came from: one click in this tab (a star, a name, the Trash), drawing on in this tab (more is likely to
+ * follow), another tab (which tells Drive's sync itself), or brought in from Drive.
+ */
+export type ChangeFrom = 'click' | 'drawing' | 'tab' | 'drive';
+/** Tells every view (and Drive's sync) that something kept here changed. */
+export function changed(from: ChangeFrom = 'click') {
+  listeners.forEach((l) => l(from));
   channel?.postMessage('changed');
 }
 
@@ -224,7 +296,8 @@ export async function createFile(
     updatedAt: now,
     trashedAt: null,
   };
-  await done((await store(FILES, 'readwrite')).put(file));
+  await putAll(FILES, [file]);
+  askToKeep();
   changed();
   return file;
 }
@@ -248,26 +321,50 @@ export async function updateFile(
       | 'textStyles'
       | 'effectStyles'
       | 'variables'
+      | 'brushes'
+      | 'published'
+      | 'libraries'
       | 'reference'
       | 'pages'
       | 'pageId'
+      | 'thumbId'
+      | 'gridStyles'
     >
   >,
   { touch = true }: { touch?: boolean } = {},
 ): Promise<StudioFile | null> {
-  const file = await getFile(owner, id);
-  if (!file) return null;
-  const next: StudioFile = { ...file, ...patch, ...(touch ? { updatedAt: Date.now() } : {}) };
-  if (patch.name !== undefined) next.name = patch.name.trim() || 'Untitled';
-  await done((await store(FILES, 'readwrite')).put(next));
-  changed();
+  // (Read and written in one go, so two changes at once both stay.)
+  const next = await write<StudioFile | null>(FILES, (s, give) => {
+    give(null);
+    const read = s.get(id) as IDBRequest<StudioFile | undefined>;
+    read.onsuccess = () => {
+      const file = read.result;
+      if (!file || file.owner !== owner) return;
+      const now = after(lastAt(file));
+      const noted = NOTES.some((k) => k in patch && patch[k] !== file[k]);
+      const inside = !touch && Object.keys(patch).some((k) => !(NOTES as readonly string[]).includes(k));
+      const next: StudioFile = {
+        ...file,
+        ...patch,
+        ...(patch.trashedAt ? { trashedAt: now } : {}),
+        ...(touch ? { updatedAt: now } : {}),
+        ...(noted ? { notedAt: now } : {}),
+        ...(inside ? { savedAt: now } : {}),
+      };
+      if (patch.name !== undefined) next.name = patch.name.trim() || 'Untitled';
+      s.put(next);
+      give(next);
+    };
+  });
+  if (!next) return null;
+  changed(!touch && Object.keys(patch).every((k) => (NOTES as readonly string[]).includes(k)) ? 'click' : 'drawing');
   return next;
 }
 
 export async function duplicateFile(owner: string, id: string): Promise<StudioFile | null> {
   const file = await getFile(owner, id);
   if (!file) return null;
-  return createFile(owner, {
+  const copy = await createFile(owner, {
     name: `${file.name} copy`,
     source: file.source,
     frames: file.frames,
@@ -276,22 +373,89 @@ export async function duplicateFile(owner: string, id: string): Promise<StudioFi
     pages: file.pages,
     pageId: file.pageId,
   });
+  // Its styles, variables and brushes come along (what it published doesn't: that's the original's).
+  const { swatches, colourStyles, textStyles, effectStyles, variables, brushes, libraries, reference, thumbId, gridStyles } = file;
+  return updateFile(
+    owner,
+    copy.id,
+    { swatches, colourStyles, textStyles, effectStyles, variables, brushes, libraries, reference, thumbId, gridStyles },
+    { touch: false },
+  );
 }
+
+/** Adds a file that came as a `.mot` (a local copy, or someone else's) as a new one of this account's. */
+export async function addFromMot(owner: string, from: Omit<StudioFile, 'owner'>, projectId: string | null): Promise<StudioFile> {
+  const f = fileFromBackup(from, owner);
+  const drawn = (list?: StudioFrame[]) => list?.filter((x) => typeof x?.source === 'string');
+  const now = Date.now();
+  const file: StudioFile = {
+    ...f,
+    id: newId(),
+    projectId,
+    createdAt: now,
+    updatedAt: now,
+    trashedAt: null,
+    ...(f.frames ? { frames: drawn(f.frames) } : {}),
+    ...(f.pages ? { pages: f.pages.map((p) => ({ ...p, frames: drawn(p.frames) ?? [] })) } : {}),
+  };
+  // (What it published and its star were the original's; a picture only when it's really in the file.)
+  for (const k of ['published', 'favourite', 'notedAt', 'savedAt'] as const) delete file[k];
+  if (file.reference && !/^data:image\//.test(file.reference.src)) delete file.reference;
+  await putAll(FILES, [file]);
+  askToKeep();
+  changed();
+  return file;
+}
+
+/* -------------------------------------------------------------- libraries */
+
+/** One page of the files that published something, newest first; `not`: leave this file out. */
+export async function listLibraries(query: {
+  owner: string;
+  search?: string;
+  not?: string;
+  offset?: number;
+  limit?: number;
+}): Promise<{ items: LibraryInfo[]; total: number }> {
+  const { owner, search = '', not, offset = 0, limit = 20 } = query;
+  const needle = search.trim().toLowerCase();
+  const rows = (await allOf<StudioFile>(FILES, owner))
+    .filter((f) => f.published && f.trashedAt === null && f.id !== not && (!needle || f.name.toLowerCase().includes(needle)))
+    .sort((a, b) => b.published!.at - a.published!.at);
+  return { items: rows.slice(offset, offset + limit).map((f) => ({ ...libraryInfo(f.published!), name: f.name })), total: rows.length };
+}
+
+/** What these files have published now (the ones that no longer do are left out). */
+export async function getLibraries(owner: string, ids: string[]): Promise<Library[]> {
+  const files = await getFilesByIds(owner, ids);
+  return files.flatMap((f) => (f.published && f.trashedAt === null ? [{ ...f.published, id: f.id, name: f.name }] : []));
+}
+
+/** Publishes a file (or takes it back, with null). Files that use it are told there's an update. */
+export const publishLibrary = (owner: string, id: string, library: Library | null) => updateFile(owner, id, { published: library }, { touch: false });
 
 export const setFavourite = (owner: string, id: string, on: boolean) => updateFile(owner, id, { favourite: on }, { touch: false });
 export const trashFile = (owner: string, id: string) => updateFile(owner, id, { trashedAt: Date.now() }, { touch: false });
 export const restoreFile = (owner: string, id: string) => updateFile(owner, id, { trashedAt: null }, { touch: false });
 
 export async function deleteFileForever(owner: string, id: string): Promise<void> {
-  if (!(await getFile(owner, id))) return;
-  await done((await store(FILES, 'readwrite')).delete(id));
+  const file = await getFile(owner, id);
+  if (!file) return;
+  await dropAll(FILES, [id]);
+  noteGone(owner, [{ id, at: file.trashedAt ?? Date.now() }]);
   changed();
 }
 
 export async function emptyTrash(owner: string): Promise<number> {
   const trashed = (await allOf<StudioFile>(FILES, owner)).filter((f) => f.trashedAt !== null);
-  const s = await store(FILES, 'readwrite');
-  await Promise.all(trashed.map((f) => done(s.delete(f.id))));
+  await dropAll(
+    FILES,
+    trashed.map((f) => f.id),
+  );
+  noteGone(
+    owner,
+    trashed.map((f) => ({ id: f.id, at: f.trashedAt! })),
+  );
   if (trashed.length) changed();
   return trashed.length;
 }
@@ -300,8 +464,14 @@ async function purgeTrash(owner: string) {
   const cutoff = Date.now() - TRASH_DAYS * 86_400_000;
   const old = (await allOf<StudioFile>(FILES, owner)).filter((f) => f.trashedAt !== null && f.trashedAt < cutoff);
   if (!old.length) return;
-  const s = await store(FILES, 'readwrite');
-  await Promise.all(old.map((f) => done(s.delete(f.id))));
+  await dropAll(
+    FILES,
+    old.map((f) => f.id),
+  );
+  noteGone(
+    owner,
+    old.map((f) => ({ id: f.id, at: f.trashedAt! })),
+  );
 }
 
 /* --------------------------------------------------------------- projects */
@@ -312,7 +482,7 @@ export async function listProjects(owner: string): Promise<StudioProject[]> {
 
 export async function createProject(owner: string, name: string): Promise<StudioProject> {
   const project: StudioProject = { id: newId(), owner, name: name.trim() || 'Untitled project', createdAt: Date.now() };
-  await done((await store(PROJECTS, 'readwrite')).put(project));
+  await putAll(PROJECTS, [project]);
   changed();
   return project;
 }
@@ -320,7 +490,7 @@ export async function createProject(owner: string, name: string): Promise<Studio
 export async function renameProject(owner: string, id: string, name: string): Promise<void> {
   const project = (await done((await store(PROJECTS)).get(id))) as StudioProject | undefined;
   if (!project || project.owner !== owner) return;
-  await done((await store(PROJECTS, 'readwrite')).put({ ...project, name: name.trim() || project.name }));
+  await putAll(PROJECTS, [{ ...project, name: name.trim() || project.name, notedAt: after(projectAt(project)) }]);
   changed();
 }
 
@@ -329,9 +499,12 @@ export async function deleteProject(owner: string, id: string): Promise<void> {
   const project = (await done((await store(PROJECTS)).get(id))) as StudioProject | undefined;
   if (!project || project.owner !== owner) return;
   const files = (await allOf<StudioFile>(FILES, owner)).filter((f) => f.projectId === id);
-  const s = await store(FILES, 'readwrite');
-  await Promise.all(files.map((f) => done(s.put({ ...f, projectId: null }))));
-  await done((await store(PROJECTS, 'readwrite')).delete(id));
+  await putAll(
+    FILES,
+    files.map((f) => ({ ...f, projectId: null, notedAt: after(lastAt(f)) })),
+  );
+  await dropAll(PROJECTS, [id]);
+  noteGone(owner, [{ id, at: after(projectAt(project)) }]);
   changed();
 }
 
@@ -345,9 +518,11 @@ export type StudioBackup = {
   exportedAt: string;
   projects: Omit<StudioProject, 'owner'>[];
   files: Omit<StudioFile, 'owner'>[];
+  /** Deleted for good (in an earlier Studio's Drive copy). */
+  gone?: Gone;
 };
 
-/** Everything this account keeps here, as one JSON-ready object (trash left out). */
+/** Everything this account keeps here (not Trash), as one JSON-ready object. */
 export async function exportBackup(owner: string): Promise<StudioBackup> {
   const strip = <T extends { owner: string }>({ owner: _owner, ...rest }: T) => rest; // eslint-disable-line @typescript-eslint/no-unused-vars
   const files = (await allOf<StudioFile>(FILES, owner)).filter((f) => f.trashedAt === null);
@@ -359,6 +534,13 @@ export async function exportBackup(owner: string): Promise<StudioBackup> {
     files: files.map(strip),
   };
 }
+
+const KNOWN = new Set(
+  (
+    'id owner tool name source frames pages pageId swatches colourStyles textStyles effectStyles variables brushes published libraries reference ' +
+    'gridStyles thumbId favourite projectId createdAt updatedAt notedAt savedAt trashedAt'
+  ).split(' '),
+);
 
 /**
  * One backed-up file as it is stored here: everything the file keeps comes back (its kind, pages, styles, variables,
@@ -374,8 +556,15 @@ export function fileFromBackup(f: Omit<StudioFile, 'owner'>, owner: string): Stu
   const textStyles = list<TextStyle>(f.textStyles);
   const effectStyles = list<EffectStyle>(f.effectStyles);
   const variables = obj<Variables>(f.variables);
+  const brushes = list<OwnBrush>(f.brushes);
+  const published = obj<Library>(f.published);
+  const libraries = list<Library>(f.libraries);
   const reference = obj<Reference>(f.reference);
+  const gridStyles = list<GridStyle>(f.gridStyles);
+  // (Something a newer Studio keeps in it that this one doesn't know: carried along as it is, never dropped.)
+  const more = Object.fromEntries(Object.entries(f).filter(([k, v]) => !KNOWN.has(k) && v !== undefined));
   return {
+    ...more,
     id: f.id,
     owner,
     tool: f.tool === 'logo' ? 'logo' : 'icon',
@@ -388,53 +577,193 @@ export function fileFromBackup(f: Omit<StudioFile, 'owner'>, owner: string): Stu
     ...(textStyles ? { textStyles } : {}),
     ...(effectStyles ? { effectStyles } : {}),
     ...(variables ? { variables } : {}),
+    ...(brushes ? { brushes } : {}),
+    ...(published ? { published } : {}),
+    ...(libraries ? { libraries } : {}),
     ...(reference ? { reference } : {}),
+    ...(gridStyles ? { gridStyles } : {}),
+    ...(typeof f.thumbId === 'string' ? { thumbId: f.thumbId } : {}),
     ...(f.favourite === true ? { favourite: true } : {}),
     projectId: typeof f.projectId === 'string' ? f.projectId : null,
     createdAt: Number(f.createdAt) || Date.now(),
     updatedAt: Number(f.updatedAt) || Date.now(),
-    trashedAt: null,
+    ...(Number(f.notedAt) > 0 ? { notedAt: Number(f.notedAt) } : {}),
+    ...(Number(f.savedAt) > 0 ? { savedAt: Number(f.savedAt) } : {}),
+    trashedAt: Number(f.trashedAt) > 0 ? Number(f.trashedAt) : null,
   };
 }
 
+const isBackup = (data: unknown): data is StudioBackup =>
+  (data as Partial<StudioBackup> | null)?.kind === BACKUP_KIND && Array.isArray((data as Partial<StudioBackup>).files);
+
 /** Adds a backup's files and projects; ones already here (same id) are kept unless the backup's copy is newer. */
 export async function importBackup(owner: string, data: unknown): Promise<{ files: number; projects: number }> {
-  const backup = data as Partial<StudioBackup> | null;
-  if (!backup || backup.kind !== BACKUP_KIND || !Array.isArray(backup.files)) throw new Error('This is not a Motvin Studio backup file.');
+  if (!isBackup(data)) throw new Error('This is not a Motvin Studio backup file.');
   let files = 0;
   let projects = 0;
-  for (const p of backup.projects ?? []) {
+  // (Brought back on purpose: newer than any deletion Drive remembers.)
+  const gone = readGone(owner);
+  const now = (id: string) => Math.max(Date.now(), (gone[id] ?? 0) + 1);
+  for (const p of data.projects ?? []) {
     if (typeof p?.id !== 'string' || typeof p.name !== 'string') continue;
     const existing = (await done((await store(PROJECTS)).get(p.id))) as StudioProject | undefined;
-    if (existing && existing.owner !== owner) continue;
-    if (!existing) {
-      await done((await store(PROJECTS, 'readwrite')).put({ id: p.id, owner, name: p.name, createdAt: Number(p.createdAt) || Date.now() }));
-      projects++;
-    }
+    if (existing) continue;
+    await putAll(PROJECTS, [{ ...projectFromBackup(p, owner), notedAt: now(p.id) }]);
+    projects++;
   }
-  for (const f of backup.files) {
-    if (typeof f?.id !== 'string' || typeof f.source !== 'string') continue;
+  for (const f of data.files) {
+    if (typeof f?.id !== 'string' || typeof f.source !== 'string' || f.trashedAt) continue;
     const existing = (await done((await store(FILES)).get(f.id))) as StudioFile | undefined;
     if (existing && (existing.owner !== owner || existing.updatedAt >= Number(f.updatedAt))) continue;
-    await done((await store(FILES, 'readwrite')).put(fileFromBackup(f, owner)));
+    await putAll(FILES, [{ ...fileFromBackup(f, owner), notedAt: now(f.id) }]);
     files++;
   }
   if (files || projects) changed();
   return { files, projects };
 }
 
-/** The ids of every file this account keeps in this browser, Trash included (for Drive sync). */
-export async function fileIds(owner: string): Promise<Set<string>> {
-  return new Set((await allOf<StudioFile>(FILES, owner)).map((f) => f.id));
+const projectFromBackup = (p: Omit<StudioProject, 'owner'>, owner: string): StudioProject => ({
+  ...p,
+  id: p.id,
+  owner,
+  name: p.name,
+  createdAt: Number(p.createdAt) || Date.now(),
+  ...(Number(p.notedAt) > 0 ? { notedAt: Number(p.notedAt) } : {}),
+});
+
+/** What an earlier Studio kept in Drive (everything in one file), as a side to merge. */
+export function sideFromBackup(owner: string, data: unknown): Side {
+  if (!isBackup(data)) throw new Error('This is not a Motvin Studio backup file.');
+  return {
+    files: data.files.filter((f) => typeof f?.id === 'string' && typeof f.source === 'string').map((f) => fileFromBackup(f, owner)),
+    projects: projectsFrom(data.projects, owner),
+    gone: goneFrom(data.gone),
+  };
 }
+export const projectsFrom = (list: unknown, owner: string): StudioProject[] =>
+  (Array.isArray(list) ? (list as Omit<StudioProject, 'owner'>[]) : [])
+    .filter((p) => typeof p?.id === 'string' && typeof p.name === 'string')
+    .map((p) => projectFromBackup(p, owner));
+export const goneFrom = (gone: unknown): Gone => Object.fromEntries(Object.entries((gone as Gone | undefined) ?? {}).filter(([, at]) => Number(at) > 0));
+
+/** Everything this account has here, to sync. */
+export async function localSide(owner: string): Promise<Side> {
+  const [files, projects] = await Promise.all([allOf<StudioFile>(FILES, owner), allOf<StudioProject>(PROJECTS, owner)]);
+  return { files, projects, gone: readGone(owner) };
+}
+
+/**
+ * Brings Drive's copy together with what's here, both ways round: drawings, stars, names, projects, Trash and what was
+ * deleted for good. Returns how many files came in.
+ */
+export async function mergeIn(owner: string, here: Side, there: Side): Promise<number> {
+  const m = mergeSides(here, there, Date.now() - TRASH_DAYS * 86_400_000, readBase(owner));
+  if (m.outdone.length) {
+    const { saveVersion } = await import('./versions');
+    for (const f of m.outdone) await saveVersion({ fileId: f.id, name: 'Older copy from two computers', ...asVersion(f) });
+  }
+  const touched = new Set([...m.putFiles.map((f) => f.id), ...m.dropFiles]);
+  const was = new Map(here.files.filter((f) => touched.has(f.id)).map((f) => [f.id, JSON.stringify(f)]));
+  if (m.putProjects.length || m.dropProjects.length)
+    await write(PROJECTS, (s) => {
+      m.putProjects.forEach((p) => s.put(p));
+      m.dropProjects.forEach((id) => s.delete(id));
+    });
+  // (Each one is read again as it's written: a file changed or taken by someone else meanwhile is left for the next sync.)
+  const ifSame = (s: IDBObjectStore, id: string, then: () => void) => {
+    const read = s.get(id);
+    read.onsuccess = () => {
+      if ((read.result ? JSON.stringify(read.result) : undefined) === was.get(id)) then();
+    };
+  };
+  // (A few at a time, so a big library doesn't have to fit in one go.)
+  for (const f of m.putFiles) await write(FILES, (s) => ifSame(s, f.id, () => s.put(f)));
+  if (m.dropFiles.length) await write(FILES, (s) => m.dropFiles.forEach((id) => ifSame(s, id, () => s.delete(id))));
+  // (And what was deleted here while this ran.)
+  const since = Object.entries(readGone(owner)).filter(([id, at]) => here.gone[id] !== at);
+  writeGone(owner, { ...m.gone, ...Object.fromEntries(since) });
+  if (m.putFiles.length || m.dropFiles.length || m.putProjects.length || m.dropProjects.length) changed('drive');
+  const ids = [...m.putFiles.map((f) => f.id), ...m.dropFiles];
+  if (ids.length) {
+    const synced: Synced = { ids, redrawn: m.redrawn };
+    syncListeners.forEach((l) => l(synced));
+    channel?.postMessage({ synced });
+  }
+  return m.pulled;
+}
+
+/** A file's artboards and pages as its version history keeps them. */
+export function asVersion(f: StudioFile): { frames: StudioFrame[]; pages?: StudioPage[]; pageId?: string } {
+  const frames = f.frames ?? [{ id: 'main', name: f.name, source: f.source, x: 0, y: 0 }];
+  const pageId = f.pageId ?? f.pages?.[0]?.id;
+  return { frames, ...(f.pages ? { pages: f.pages.map((p) => (p.id === pageId ? { ...p, frames } : p)), pageId } : {}) };
+}
+
+/** Remembers how each file (when it was last drawn on) and project was in Drive after a sync, to tell when two computers both drew on one. */
+export function noteSynced(owner: string, at: Record<string, number>) {
+  try {
+    localStorage.setItem(`mvs-synced:${owner}`, JSON.stringify(at));
+  } catch {
+    /* no storage: nothing kept */
+  }
+}
+/** What syncing remembers about this account here, gone. */
+export function forgetSynced(owner: string) {
+  try {
+    localStorage.removeItem(`mvs-synced:${owner}`);
+    localStorage.removeItem(goneKey(owner));
+  } catch {
+    /* nothing kept */
+  }
+}
+/** Whether everything the last sync left here is still here or was deleted on purpose (not: this browser was cleared). */
+export async function holdsSynced(owner: string): Promise<boolean> {
+  const [files, projects] = await Promise.all([allOf<StudioFile>(FILES, owner), allOf<StudioProject>(PROJECTS, owner)]);
+  const here = new Set([...files, ...projects].map((x) => x.id));
+  const gone = readGone(owner);
+  return Object.keys(readBase(owner)).every((id) => here.has(id) || gone[id] !== undefined);
+}
+export function readBase(owner: string): Record<string, number> {
+  try {
+    return (JSON.parse(localStorage.getItem(`mvs-synced:${owner}`) ?? '{}') as Record<string, number>) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+const goneKey = (owner: string) => `mvs-gone:${owner}`;
+export function readGone(owner: string): Gone {
+  try {
+    const v = JSON.parse(localStorage.getItem(goneKey(owner)) ?? '{}') as Gone;
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
+}
+/** The latest 2,000: enough for every computer to have synced since. */
+export function writeGone(owner: string, gone: Gone) {
+  try {
+    const list = Object.entries(gone).sort((a, b) => b[1] - a[1]);
+    localStorage.setItem(goneKey(owner), JSON.stringify(Object.fromEntries(list.slice(0, 2000))));
+  } catch {
+    /* no storage: nothing kept */
+  }
+}
+/** Deleted for good. A file counts from when it went to Trash, so work done on it elsewhere after that is kept. */
+export const noteGone = (owner: string, list: { id: string; at: number }[]) =>
+  writeGone(owner, { ...readGone(owner), ...Object.fromEntries(list.map((x) => [x.id, x.at])) });
 
 /** Deletes every file and project this account keeps in this browser. */
 export async function deleteAllLocal(owner: string): Promise<void> {
   const [files, projects] = await Promise.all([allOf<StudioFile>(FILES, owner), allOf<StudioProject>(PROJECTS, owner)]);
-  const fs = await store(FILES, 'readwrite');
-  await Promise.all(files.map((f) => done(fs.delete(f.id))));
-  const ps = await store(PROJECTS, 'readwrite');
-  await Promise.all(projects.map((p) => done(ps.delete(p.id))));
+  await dropAll(
+    FILES,
+    files.map((f) => f.id),
+  );
+  await dropAll(
+    PROJECTS,
+    projects.map((p) => p.id),
+  );
   changed();
 }
 
@@ -455,12 +784,23 @@ export type StudioSettings = {
   vectorStroke: number;
   showGrid: boolean;
   showPoints: boolean;
+  /** Figma's Snap to pixel grid: what you draw, move and resize lands on whole pixels. */
+  pixelSnap: boolean;
+  /** Figma's Nudge amount: how far the arrow keys move things, and with Shift (px). */
+  nudge: number;
+  bigNudge: number;
   view: 'grid' | 'list';
   sort: FileSort;
   /** Light, dark (like Spline) or follow the computer. */
   theme: 'light' | 'dark' | 'system';
   /** The home page's Icon / Logo tab, kept between visits. */
   homeTool: StudioTool;
+  /** Figma's Preferences: a drawing tool stays on after use; the size label; the outline on hover; smart quotes; zoom the other way. */
+  keepTool: boolean;
+  showSizes: boolean;
+  hoverOutline: boolean;
+  smartQuotes: boolean;
+  invertZoom: boolean;
 };
 
 export const DEFAULT_SETTINGS: StudioSettings = {
@@ -469,10 +809,18 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   vectorStroke: 4,
   showGrid: true,
   showPoints: true,
+  pixelSnap: true,
+  nudge: 1,
+  bigNudge: 10,
   view: 'grid',
   sort: 'updated',
   theme: 'dark',
   homeTool: 'icon',
+  keepTool: false,
+  showSizes: true,
+  hoverOutline: true,
+  smartQuotes: true,
+  invertZoom: false,
 };
 const SETTINGS_KEY = 'motvin-studio-settings';
 
@@ -488,7 +836,36 @@ export function readSettings(): StudioSettings {
 export function writeSettings(patch: Partial<StudioSettings>): StudioSettings {
   const next = { ...readSettings(), ...patch };
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+  localStorage.setItem(SETTINGS_AT, String(Date.now()));
+  changed('drawing'); // (Drive keeps them too; a slider makes many of these)
   return next;
+}
+
+const SETTINGS_AT = 'motvin-studio-settings-at';
+const SETTINGS_WHOSE = 'motvin-studio-settings-owner';
+/** Studio's settings as chosen here and when, for the account's other computers. Someone else's on this browser don't count. */
+export function settingsToSync(owner: string): { at: number; value: Partial<StudioSettings> } {
+  const whose = localStorage.getItem(SETTINGS_WHOSE);
+  const mine = !whose || whose === owner;
+  return {
+    at: mine ? Number(localStorage.getItem(SETTINGS_AT)) || 0 : 0,
+    value: JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<StudioSettings>,
+  };
+}
+/** Takes the settings chosen on another computer (none: just notes whose these are). */
+export function takeSettings(owner: string, from: { at: number; value: Partial<StudioSettings> } | null) {
+  const whose = localStorage.getItem(SETTINGS_WHOSE);
+  localStorage.setItem(SETTINGS_WHOSE, owner);
+  if (whose && whose !== owner) localStorage.removeItem(SETTINGS_AT); // (another account's: not this one's choice)
+  if (!from) return;
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(from.value));
+  localStorage.setItem(SETTINGS_AT, String(from.at));
+  settingsListeners.forEach((l) => l());
+}
+const settingsListeners = new Set<() => void>();
+export function onSettingsSynced(listener: () => void): () => void {
+  settingsListeners.add(listener);
+  return () => void settingsListeners.delete(listener);
 }
 
 /** Size new logos start at: a free canvas, big enough to draw without the pixel grid. */

@@ -4,10 +4,13 @@
  * Kept apart from `google.ts` (which loads Firebase) so every Studio page can watch for changes cheaply: Firebase
  * only loads when a backup actually runs. A backup starts a short quiet spell after files change (or a couple of
  * minutes into non-stop editing), and only while Google's access key is still good: a browser can't open Google's
- * window without a click, so when the key runs out the backup pauses until "Back up to Drive now" is pressed.
+ * window without a click, so when the key runs out the backup pauses until "Sync now" is pressed (one connected
+ * through Motvin's server gets a new key by itself).
  */
 
+import { isOld, OldStudioError, tellOld } from './browserStore';
 import { onFilesChange } from './files';
+import { isOnline } from './online';
 
 /** Which Google account a Motvin account connected Drive to, and the backup's times. No key in it. */
 export type DriveLink = {
@@ -15,14 +18,17 @@ export type DriveLink = {
   email: string;
   /** Back up by itself after changes; on unless turned off. */
   auto?: boolean;
-  /** When the last good backup started. */
+  /** When the last good sync was. */
   last?: number;
-  /** When a file last changed. */
+  /** When something last changed here (always going up, even if the clock is set back), and how much of that is in Drive. */
   changedAt?: number;
+  sent?: number;
   /** Connected once through Motvin's server, which renews Drive access by itself (no hourly Google window). */
   server?: boolean;
-  /** The files the last sync sent from here: one of them gone here now was deleted here, so Drive's copy isn't brought back. */
-  known?: string[];
+  /** Drive's fingerprint of the backup as the last sync left it. */
+  seen?: string;
+  /** A very big file changed and goes up after this. */
+  later?: number;
 };
 /** Google's access key, good for about an hour; shared by this browser's tabs. */
 export type DriveToken = { value: string; email: string; owner: string; expires: number };
@@ -41,8 +47,10 @@ export type DriveState = {
 
 const LINK_KEY = 'mvs-drive-account';
 const TOKEN_KEY = 'mvs-drive-token';
-/** Wait this long after the last change, so a burst of edits makes one backup. */
-const QUIET = 15_000;
+/** Wait this long after the last change, so a burst of edits makes one backup: a little longer when one just went. */
+const quiet = () => (Date.now() - (readLink()?.last ?? 0) < 60_000 ? 15_000 : 5_000);
+/** One click (a star, a name, the Trash) goes up right away; a few in a row go together. */
+const CLICK = 1000;
 /** But never wait longer than this while editing goes on. */
 const MAX_WAIT = 120_000;
 
@@ -109,10 +117,10 @@ export function forgetDrive() {
   setPhase('idle');
 }
 
-/** A sync that sent `sent` (file ids), started at `startedAt`, went through. */
-export function markBackedUp(owner: string, startedAt: number, sent: string[]) {
+/** A sync went through; `seen`: Drive's fingerprint of the list now. */
+export function markBackedUp(owner: string, r: { sent: number; seen?: string; later?: number }) {
   const link = readLink();
-  if (link?.owner === owner) writeLink({ last: startedAt, known: sent });
+  if (link?.owner === owner) writeLink({ last: Date.now(), sent: r.sent, seen: r.seen, later: r.later });
   setPhase('idle');
 }
 
@@ -162,12 +170,28 @@ export function driveState(owner: string): DriveState {
     server: Boolean(mine.server),
     auto: mine.auto !== false,
     last: mine.last ?? null,
-    pending: (mine.changedAt ?? 0) > (mine.last ?? 0),
+    pending: unsent(mine) || Boolean(mine.later),
     phase,
     error,
   };
   snap = { key, value };
   return value;
+}
+
+/** Something of this account changed here, and waits to go up. */
+export function noteChange(owner: string): boolean {
+  const link = readLink();
+  if (link?.owner !== owner) return false;
+  writeLink({ changedAt: Math.max(Date.now(), (link.changedAt ?? 0) + 1) });
+  return true;
+}
+const unsent = (link: DriveLink) => (link.changedAt ?? 0) > (link.sent ?? link.last ?? 0);
+
+/** Whether something here is to go up now; a very big file that can wait only counts with `all`. */
+export function driveDue(owner: string, all = false): boolean {
+  const link = readLink();
+  if (link?.owner !== owner) return false;
+  return unsent(link) || Boolean(link.later && (all || Date.now() >= link.later));
 }
 
 /** Turns automatic backup on or off; on backs up what's waiting. */
@@ -180,6 +204,17 @@ export function setAutoBackup(owner: string, on: boolean) {
     timer = undefined;
     if (phase === 'paused') setPhase('idle');
   }
+}
+
+/** ⌘S: what waits goes up now, a very big file too (not when automatic backup is off, or Drive isn't connected). */
+export function syncNow(owner: string) {
+  const s = driveState(owner);
+  if (!s.account || !s.auto || !driveDue(owner, true)) return;
+  clearTimeout(timer);
+  timer = undefined;
+  waitingSince = 0;
+  clicked = true; // (one that's running already: right after it)
+  void autoBackup(owner, false, true);
 }
 
 /* ------------------------------------------------------------ the backup */
@@ -195,17 +230,48 @@ export function startAutoBackup(owner: string): () => void {
     engine = null;
   }
   if (!engine) {
-    const offFiles = onFilesChange(() => {
-      if (readLink()?.owner !== owner) return;
-      writeLink({ changedAt: Date.now() });
-      schedule(owner, QUIET);
+    // (Another tab's change is noted by that tab, and what Drive brought in is there already.)
+    const offFiles = onFilesChange((from) => {
+      if ((from !== 'click' && from !== 'drawing') || !noteChange(owner)) return;
+      if (from === 'click') clicked = true;
+      schedule(owner, clicked ? CLICK : quiet());
     });
+    // Back on this tab, and every minute while it's in view: other computers' changes come down.
+    const back = () => {
+      const s = driveState(owner);
+      if (!s.account) return;
+      if (document.visibilityState === 'visible') {
+        if (Date.now() - (s.last ?? 0) > 50_000) schedule(owner, 1000, true);
+      } else if (s.pending) {
+        // Leaving the tab: what's waiting goes up right away.
+        clearTimeout(timer);
+        timer = undefined;
+        waitingSince = 0;
+        void autoBackup(owner, true, true);
+      }
+    };
+    const every = setInterval(back, 60_000);
+    document.addEventListener('visibilitychange', back);
+    // The internet is back: what waited goes up right away (and a page opened without it asks about Drive now).
+    const online = () => {
+      if (driveState(owner).account) schedule(owner, 1000, true);
+      void checkServer(owner);
+    };
+    window.addEventListener('online', online);
     engine = {
       owner,
       users: 0,
       off: () => {
         offFiles();
+        document.removeEventListener('visibilitychange', back);
+        window.removeEventListener('online', online);
+        clearInterval(every);
         clearTimeout(timer);
+        // On to another Motvin page with something waiting: it goes now (another Studio page does it by itself).
+        if (timer)
+          setTimeout(() => {
+            if (!engine) void autoBackup(owner, false, true);
+          }, 500);
         timer = undefined;
         waitingSince = 0;
       },
@@ -254,11 +320,13 @@ async function checkServer(owner: string) {
     const link = readLink();
     const mine = link?.owner === owner ? link : null;
     if (status.connected && status.email && !mine) {
-      writeLink({ owner, email: status.email, server: true, auto: true, changedAt: Date.now() });
+      writeLink({ owner, email: status.email, server: true, auto: true, last: undefined, sent: 0, seen: undefined, later: undefined, changedAt: Date.now() });
       schedule(owner, 500, true);
     } else if (status.connected && status.email && mine && (!mine.server || mine.email !== status.email)) {
       writeLink(
-        mine.email === status.email ? { server: true } : { email: status.email, server: true, last: undefined, known: undefined, changedAt: Date.now() },
+        mine.email === status.email
+          ? { server: true }
+          : { email: status.email, server: true, last: undefined, sent: 0, seen: undefined, later: undefined, changedAt: Date.now() },
       );
     } else if (!status.connected && mine?.server && (mine.changedAt ?? 0) < asked) {
       // (A link made while asking, by signing in with Drive, is newer than this answer.)
@@ -272,6 +340,8 @@ async function checkServer(owner: string) {
 }
 
 let forced = false;
+/** A click waits to go up (drawing on meanwhile doesn't hold it back). */
+let clicked = false;
 
 function schedule(owner: string, delay: number, force = false) {
   if (force) forced = true;
@@ -290,10 +360,11 @@ function schedule(owner: string, delay: number, force = false) {
   );
 }
 
-async function autoBackup(owner: string, force = false) {
+async function autoBackup(owner: string, force = false, leaving = false) {
+  if (isOld() || !isOnline()) return; // (waits for a reload, or for the internet)
   const ready = () => {
     const s = driveState(owner);
-    return s.account && s.auto && (s.pending || force);
+    return s.account && s.auto && (driveDue(owner, leaving) || force);
   };
   if (!ready()) return;
   if (!readToken(owner) && !driveState(owner).server) {
@@ -303,21 +374,29 @@ async function autoBackup(owner: string, force = false) {
   const run = async () => {
     if (!ready() || phase === 'saving') return; // another tab just did it
     force = false;
-    setPhase('saving');
+    clicked = false;
+    // (Only looking for news from other computers isn't worth saying.)
+    const saving = driveDue(owner, leaving);
+    if (saving) setPhase('saving');
     try {
       const { backupToDrive } = await import('./google');
-      await backupToDrive(owner, { silent: true });
+      await backupToDrive(owner, { silent: true, leaving });
     } catch (e) {
+      if (e instanceof OldStudioError) tellOld();
       // Disconnected (here or on another computer):
-      if (!readLink()) setPhase('idle');
+      if (e instanceof OldStudioError || !readLink()) setPhase('idle');
       else if (!readToken(owner) && !driveState(owner).server) setPhase('paused');
-      else setPhase('error', (e as Error).message || 'Google Drive backup failed.');
+      else if (saving) setPhase('error', (e as Error).message || 'Google Drive backup failed.');
       return;
     }
-    if (ready()) schedule(owner, QUIET); // changed again while it ran
+    leaving = false;
+    if (ready()) schedule(owner, clicked ? CLICK : quiet()); // changed again while it ran
   };
   // One tab at a time; the others see the new backup time and skip.
   if (typeof navigator !== 'undefined' && navigator.locks)
-    await navigator.locks.request('mvs-drive-backup', { ifAvailable: true }, (lock) => (lock ? run() : undefined));
+    await navigator.locks.request('mvs-drive-backup', { ifAvailable: true }, (lock) => {
+      if (lock) return run();
+      if (clicked) schedule(owner, 2 * CLICK); // (another tab is at it: right after)
+    });
   else await run();
 }

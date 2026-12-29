@@ -1,11 +1,15 @@
+import { fillLayers, stackStroke } from './fills';
 import { fmt } from './pathData';
 import { imageAngle, shapeBounds } from './shapes';
+import { strokeReach } from './strokeSide';
+import { BRUSH_ATTR } from './strokeStyle';
 import {
   appendToRootEdit,
   applyEdits,
   attr,
   escapeAttr,
   gradientRef,
+  inherited,
   num,
   paintAttrOf,
   parseSvg,
@@ -118,6 +122,28 @@ export function fillBox(node: SvgNode): [number, number, number, number] | null 
     return [x, y, x + num(node, 'width'), y + num(node, 'height')];
   }
   return shapeBounds(node);
+}
+
+/** The box a shape's stroke covers: its own, grown by how far the stroke reaches past it. */
+export function strokeBox(doc: SvgDoc, node: SvgNode): [number, number, number, number] | null {
+  const b = fillBox(node);
+  if (!b) return null;
+  // (A brush strays further off its line.)
+  const by = attr(node, BRUSH_ATTR) === undefined ? strokeReach(doc, node) : parseFloat(inherited(doc, node, 'stroke-width') ?? '1') * 1.5 || 0;
+  return [b[0] - by, b[1] - by, b[2] + by, b[3] + by];
+}
+
+/** One picture into shapes' strokes (Figma's image stroke): each stroke becomes the picture. */
+export function strokeWithImage(source: string, ids: number[], href: string, natural: { w: number; h: number }): string {
+  let out = source;
+  for (const id of ids) {
+    out = stackStroke(out, id);
+    const doc = parseSvg(out);
+    const layer = fillLayers(doc, doc.nodes[id], 'stroke')?.[0];
+    if (layer)
+      out = imageFillOf(doc, doc.nodes[layer.id]) ? updateImageFill(out, layer.id, { href, ...natural }) : fillWithImage(out, [layer.id], href, natural);
+  }
+  return syncFillBoxes(out);
 }
 
 /** The picture turned a quarter at a time, inside its own box (top-left stays at 0,0). */
@@ -495,39 +521,65 @@ export function upgradeImageLayers(source: string): string {
  * usual 1×1 stack it would come out stretched). Kept on the shape's box as it moves or resizes; runs with every edit.
  */
 export function syncFillBoxes(source: string): string {
-  if (!source.includes('mvs-fills-') || !source.includes(IMAGE_PREFIX)) return source;
+  if (!/mvs-(?:fills|strokes)-/.test(source)) return source;
+  const strokes = source.includes('mvs-strokes-');
+  if (!strokes && !source.includes(IMAGE_PREFIX)) return source;
   const doc = parseSvg(source);
   const edits: TextEdit[] = [];
-  const done = new Set<number>();
-  // (The artboard's own Fill can be a stack too.)
-  for (const shape of [...doc.shapes, ...(doc.root ? [doc.root] : [])]) {
-    const ref = gradientRef(attr(shape, paintAttrOf(shape)));
-    if (!ref?.startsWith('mvs-fills-')) continue;
+  /** Where each stack already sits, and the copies made for shapes that share one but are elsewhere (a duplicate). */
+  const sits = new Map<number, string>();
+  const copies = new Map<string, string>();
+  const taken = new Set(doc.nodes.map((n) => attr(n, 'id')));
+  const made: string[] = [];
+  const settle = (shape: SvgNode, key: string, prefix: string, b: [number, number, number, number] | null) => {
+    const ref = gradientRef(attr(shape, key));
+    if (!b || !ref?.startsWith(prefix)) return;
     const p = doc.nodes.find((n) => n.tag === 'pattern' && attr(n, 'id') === ref);
-    if (!p || done.has(p.id)) continue;
+    if (!p) return;
     const rects = p.children.map((c) => doc.nodes[c]).filter((c) => c.tag === 'rect');
-    if (attr(p, 'data-mvs-box') === undefined && !rects.some((r) => isImageFillRef(attr(r, 'fill')))) continue;
-    const b = fillBox(shape);
-    if (!b) continue;
-    done.add(p.id);
+    // (A gradient in a stack of strokes runs over the shape too, not over the room round the artwork.)
+    const needs = (v: string | undefined) => isImageFillRef(v) || (prefix === 'mvs-strokes-' && !!v?.includes('url(#'));
+    if (attr(p, 'data-mvs-box') === undefined && !rects.some((r) => needs(attr(r, 'fill')))) return;
     const [x, y, w, h] = [b[0], b[1], Math.max(b[2] - b[0], 1e-3), Math.max(b[3] - b[1], 1e-3)];
     const geo = { x: P(x), y: P(y), width: P(w), height: P(h) };
     // A pattern's drawing is placed from its own corner: the layers sit at 0,0 inside it.
     const inner = { x: '0', y: '0', width: P(w), height: P(h) };
     const fits = (n: SvgNode, g: Record<string, string> = geo) => Object.entries(g).every(([k, v]) => attr(n, k) === v);
-    if (!(attr(p, 'patternUnits') === 'userSpaceOnUse' && fits(p))) {
-      const tagEnd = source.indexOf('>', p.start);
-      edits.push({
-        start: p.start,
-        end: tagEnd + 1,
-        text: `<pattern id="${ref}" data-mvs-box="1" patternUnits="userSpaceOnUse" x="${geo.x}" y="${geo.y}" width="${geo.width}" height="${geo.height}">`,
-      });
-    }
-    for (const r of rects) {
-      if (fits(r, inner)) continue;
+    const open = (id: string) =>
+      `<pattern id="${id}" data-mvs-box="1" patternUnits="userSpaceOnUse" x="${geo.x}" y="${geo.y}" width="${geo.width}" height="${geo.height}">`;
+    const rect = (r: SvgNode) => {
       const keep = r.attrs.filter((a) => !(a.name in geo)).map((a) => source.slice(a.start, a.end));
-      edits.push({ start: r.start, end: r.end, text: `<rect x="0" y="0" width="${inner.width}" height="${inner.height}" ${keep.join(' ')} />` });
+      return `<rect x="0" y="0" width="${inner.width}" height="${inner.height}" ${keep.join(' ')} />`;
+    };
+    const where = Object.values(geo).join(' ');
+    const at = sits.get(p.id);
+    if (at !== undefined && at !== where) {
+      const same = `${p.id}|${where}`;
+      let id = copies.get(same);
+      if (!id) {
+        let k = 1;
+        while (taken.has(`${prefix}${k}`)) k++;
+        id = `${prefix}${k}`;
+        taken.add(id);
+        copies.set(same, id);
+        made.push(`${open(id)}${rects.map(rect).join('')}</pattern>`);
+      }
+      edits.push(setAttrEdit(shape, key, `url(#${id})`));
+      return;
     }
+    if (at !== undefined) return;
+    sits.set(p.id, where);
+    if (!(attr(p, 'patternUnits') === 'userSpaceOnUse' && fits(p))) edits.push({ start: p.start, end: source.indexOf('>', p.start) + 1, text: open(ref) });
+    for (const r of rects) if (!fits(r, inner)) edits.push({ start: r.start, end: r.end, text: rect(r) });
+  };
+  // (The artboard's own Fill can be a stack too.)
+  for (const shape of [...doc.shapes, ...(doc.root ? [doc.root] : [])]) {
+    settle(shape, paintAttrOf(shape), 'mvs-fills-', fillBox(shape));
+    if (strokes && shape !== doc.root) settle(shape, 'stroke', 'mvs-strokes-', strokeBox(doc, shape));
+  }
+  if (made.length) {
+    const defs = defsAtEnd(doc, made.join(''));
+    if (defs) edits.push(defs);
   }
   return edits.length ? applyEdits(source, edits) : source;
 }

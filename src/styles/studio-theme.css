@@ -3,7 +3,7 @@
    The theme is picked in Settings, the account menu or the editor's View menu, and set
    as html[data-studio-theme] (see src/lib/studio/theme.ts). */
 
-:is(.sth-app, .sth-gate, .mvs-app) {
+:is(.sth-app, .sth-gate, .mvs-app, .sth-old) {
   color-scheme: light;
   --st-surface: #fff;
   --st-surface-rgb: 255, 255, 255;
@@ -58,7 +58,7 @@
   --st-icon-ink: #0b0c0e;
 }
 
-html[data-studio-theme='dark'] :is(.sth-app, .sth-gate, .mvs-app) {
+html[data-studio-theme='dark'] :is(.sth-app, .sth-gate, .mvs-app, .sth-old) {
   color-scheme: dark;
   --st-surface: #1e1f22;
   --st-surface-rgb: 30, 31, 34;

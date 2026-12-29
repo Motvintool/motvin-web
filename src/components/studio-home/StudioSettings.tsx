@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { setAutoBackup } from '@/lib/studio/driveSync';
+import { useOnline } from '@/lib/studio/online';
 import { useAuth } from '@/components/shared/AuthProvider';
 import {
   countFiles,
@@ -9,13 +10,14 @@ import {
   exportBackup,
   importBackup,
   onFilesChange,
+  onSettingsSynced,
   readSettings,
   storageUsage,
   writeSettings,
   type StudioSettings as Settings,
 } from '@/lib/studio/files';
 import { backupToDrive, connectDrive, disconnectDrive, driveAvailable } from '@/lib/studio/google';
-import { ConfirmDialog, DriveLogo, formatBytes, timeAgo, Toast, useDriveState, useNow, useToast, type ConfirmRequest } from './common';
+import { ConfirmDialog, DriveLogo, formatBytes, timeAgo, Toast, useDriveState, useNow, useSignOut, useToast, type ConfirmRequest } from './common';
 import { StudioShell } from './StudioShell';
 
 /** /studio/settings: account, editor defaults, storage and Google Drive. */
@@ -28,16 +30,18 @@ const SECTIONS = [
   { id: 'transfer', label: 'Google Drive' },
 ];
 export function StudioSettings({ owner }: { owner: string }) {
-  const { user, signOut } = useAuth();
+  const { user } = useAuth();
   const [settings, setSettings] = useState<Settings>(() => readSettings());
   const [counts, setCounts] = useState({ all: 0, trash: 0 });
   const [usage, setUsage] = useState<{ used: number; quota: number } | null>(null);
   const driveSync = useDriveState(owner);
   const drive = driveSync.account;
+  const online = useOnline();
   const now = useNow();
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [toast, showToast] = useToast();
+  const signOut = useSignOut(owner, setConfirm);
   const importRef = useRef<HTMLInputElement | null>(null);
 
   const load = useCallback(async () => {
@@ -51,6 +55,8 @@ export function StudioSettings({ owner }: { owner: string }) {
     run();
     return onFilesChange(run);
   }, [load]);
+
+  useEffect(() => onSettingsSynced(() => setSettings(readSettings())), []);
 
   const save = (patch: Partial<Settings>) => setSettings(writeSettings(patch));
   const [strokeText, setStrokeText] = useState<string | null>(null);
@@ -107,7 +113,7 @@ export function StudioSettings({ owner }: { owner: string }) {
                 <strong>{name}</strong>
                 <small>{user?.email}</small>
               </div>
-              <button type="button" className="sth-btn sth-btn--soft" onClick={() => void signOut()}>
+              <button type="button" className="sth-btn sth-btn--soft" onClick={signOut}>
                 Sign out
               </button>
             </div>
@@ -178,6 +184,13 @@ export function StudioSettings({ owner }: { owner: string }) {
                 onBlur={() => setVectorText(null)}
               />
             </div>
+            <NudgeField label="Small nudge" help="How far the arrow keys move a layer, in pixels." value={settings.nudge} onSave={(nudge) => save({ nudge })} />
+            <NudgeField
+              label="Big nudge"
+              help="How far Shift and the arrow keys move a layer, in pixels."
+              value={settings.bigNudge}
+              onSave={(bigNudge) => save({ bigNudge })}
+            />
             <Toggle
               label="Show the pixel grid"
               help="Shown when a file opens. You can turn it on or off in the View menu."
@@ -243,7 +256,9 @@ export function StudioSettings({ owner }: { owner: string }) {
                 onClick={() =>
                   setConfirm({
                     title: 'Delete all files in this browser?',
-                    body: `${counts.all + counts.trash} file${counts.all + counts.trash === 1 ? '' : 's'} and your projects are removed for good. Download a backup first if you might want them.`,
+                    body: drive
+                      ? 'Your files in Google Drive stay, and come back here at the next sync. Disconnect Google Drive first to keep them off this browser.'
+                      : `${counts.all + counts.trash} file${counts.all + counts.trash === 1 ? '' : 's'} and your projects are removed for good. Download a backup first if you might want them.`,
                     action: 'Delete everything',
                     danger: true,
                     onConfirm: () =>
@@ -270,15 +285,17 @@ export function StudioSettings({ owner }: { owner: string }) {
                 <small>
                   {drive
                     ? `Connected as ${drive}${
-                        driveSync.phase === 'saving'
-                          ? ' · Syncing…'
-                          : driveSync.phase === 'paused'
-                            ? ' · Sync paused: press Sync now to sign in again'
-                            : driveSync.phase === 'error'
-                              ? ` · ${driveSync.error ?? 'Sync failed'}`
-                              : driveSync.last
-                                ? ` · Synced ${timeAgo(driveSync.last, now)}`
-                                : ''
+                        !online
+                          ? ' · You’re offline'
+                          : driveSync.phase === 'saving'
+                            ? ' · Syncing…'
+                            : driveSync.phase === 'paused'
+                              ? ' · Sync paused: press Sync now to sign in again'
+                              : driveSync.phase === 'error'
+                                ? ` · ${driveSync.error ?? 'Sync failed'}`
+                                : driveSync.last
+                                  ? ` · Synced ${timeAgo(driveSync.last, now)}`
+                                  : ''
                       }`
                     : 'Keep your files in sync with a “Motvin Studio” folder in your Drive, on every computer you use. Studio can only see files it made.'}
                 </small>
@@ -353,6 +370,33 @@ export function StudioSettings({ owner }: { owner: string }) {
       <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
       <Toast message={toast} />
     </StudioShell>
+  );
+}
+
+function NudgeField({ label, help, value, onSave }: { label: string; help: string; value: number; onSave: (v: number) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <div className="sth-field">
+      <div>
+        <strong>{label}</strong>
+        <small>{help}</small>
+      </div>
+      <input
+        className="sth-input sth-input--num"
+        type="number"
+        aria-label={label}
+        min={0.1}
+        max={500}
+        step={1}
+        value={text ?? value}
+        onChange={(e) => {
+          setText(e.target.value);
+          const v = parseFloat(e.target.value);
+          if (v > 0 && v <= 500) onSave(v);
+        }}
+        onBlur={() => setText(null)}
+      />
+    </div>
   );
 }
 

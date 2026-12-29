@@ -1,8 +1,13 @@
 import { lengthScale, multiply, parseTransform, transformPathData, type Matrix } from './transform';
 import { toCssMask, toDataUrl, toHtmlImg, toJsx, toVue } from '../render/editor';
 import { drawsAsPath, shapeToPathData } from './shapes';
+import { sideDrawing, type Piece } from './strokeSide';
+import { backdropOf } from './backdrop';
+import { backdropLook } from './warp';
+import { setWraps } from './setLook';
 import {
   attr,
+  nameOf,
   cleanAttrs,
   escapeAttr,
   frameFillOf,
@@ -15,6 +20,7 @@ import {
   viewBoxOf,
   type SvgDoc,
   type SvgNode,
+  NAME_ATTR,
 } from './svgDoc';
 
 /**
@@ -120,7 +126,9 @@ export function componentName(name: string): string {
 /** Shapes, groups and a logo's gradients (an empty <defs> is left out). */
 /** Construction guides (the Path menu's circles): drawn while you design, left out of every export. */
 export const GUIDE_ATTR = 'data-mvs-guide';
-export const isGuide = (c: SvgNode) => c.attrs.some((a) => a.name === GUIDE_ATTR);
+/** Figma's Slice: an area to export, drawn while you design and never part of what's exported. */
+export const isSlice = (c: SvgNode | undefined) => !!c && attr(c, 'data-mvs-shape') === 'slice';
+export const isGuide = (c: SvgNode) => c.attrs.some((a) => a.name === GUIDE_ATTR) || isSlice(c);
 
 const keptTag = (c: SvgNode) =>
   SHAPE_TAGS.has(c.tag) || (GRADIENT_TAGS.has(c.tag) && !(c.tag === 'defs' && !c.children.length)) || (CONTAINER_TAGS.has(c.tag) && c.tag !== 'svg');
@@ -152,7 +160,62 @@ function hiddenOut(doc: SvgDoc): (c: SvgNode) => boolean {
   };
 }
 
-function writeNode(doc: SvgDoc, node: SvgNode, depth: number, keptChild: (c: SvgNode) => boolean): string {
+export function writePiece(p: Piece, depth: number): string {
+  const pad = '  '.repeat(depth);
+  const open = `${pad}<${p.tag}${p.attrs.map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('')}`;
+  return p.kids.length ? `${open}>\n${p.kids.map((k) => writePiece(k, depth + 1)).join('\n')}\n${pad}</${p.tag}>` : `${open} />`;
+}
+
+type Ring = (n: SvgNode) => string | null;
+type Label = (n: SvgNode) => [string, string] | null;
+
+/** Layer names as ids (each once), like Figma's Include "id" attribute; or kept as they are, for a later export. */
+function labelsOf(doc: SvgDoc, how: 'id' | 'keep'): Label {
+  const used = new Set(doc.nodes.map((n) => attr(n, 'id')).filter((x) => x !== undefined));
+  return (n) => {
+    const name = nameOf(n)?.trim();
+    if (!name || (!SHAPE_TAGS.has(n.tag) && n.tag !== 'g')) return null;
+    if (how === 'keep') return [NAME_ATTR, name];
+    if (attr(n, 'id') !== undefined) return null;
+    const base = name.replace(/\s+/g, '-');
+    let id = base;
+    for (let i = 2; used.has(id); i++) id = `${base}_${i}`;
+    used.add(id);
+    return ['id', id];
+  };
+}
+
+/** A layer's background blur (see backdrop.ts), written before the layer. Empty when it has none. */
+function writeBackdrop(doc: SvgDoc, node: SvgNode, depth: number, keptChild: (c: SvgNode) => boolean, ring?: Ring): { under: string; over: string } {
+  const look = backdropLook(node);
+  // (Each one drawn under another is drawn again in it: a few deep is all that shows.)
+  const b = look && depth < 40 ? backdropOf(doc, node, look) : null;
+  if (!b) return { under: '', over: '' };
+  const pad = '  '.repeat(depth);
+  const under = b.under
+    .map(({ ids, transform }) => {
+      const kids = [...ids].map((id) => doc.nodes[id]).filter(keptChild);
+      if (!kids.length) return '';
+      return `<g transform="${transform}">\n${kids.map((c) => writeNode(doc, c, depth + 12, keptChild, ring)).join('\n')}\n</g>`;
+    })
+    .filter(Boolean)
+    .join('\n');
+  const all = `${[...b.canvas, ...(b.back ? [b.back] : [])].map((p) => writePiece(p, 0)).join('\n')}${under}`;
+  const over = b.over.map((p) => `\n${writePiece(p, depth)}`).join('');
+  if (!all && !over) return { under: '', over: '' };
+  const defs = b.defs.map((p) => writePiece(p, depth)).join('\n');
+  if (!all) return { under: `${defs}\n`, over };
+  const drawn = (t: string, f: string, blend = false) => `<g transform="${t}" filter="${f}"${blend ? ' style="mix-blend-mode:screen"' : ''}>\n${all}\n</g>`;
+  const rim = b.rim ? `\n<g mask="${b.rim.mask}">\n${b.rim.copies.map((c) => drawn(c.transform, c.filter, c.blend)).join('\n')}\n</g>` : '';
+  return { under: `${defs}\n${pad}<g clip-path="${b.clip}">\n${drawn(b.transform, b.filter)}${rim}\n${pad}</g>\n`, over };
+}
+
+function writeNode(doc: SvgDoc, node: SvgNode, depth: number, keptChild: (c: SvgNode) => boolean, ring?: Ring, label?: Label): string {
+  const glass = writeBackdrop(doc, node, depth, keptChild, ring);
+  return glass.under + writeOwn(doc, node, depth, keptChild, ring, label) + glass.over;
+}
+
+function writeOwn(doc: SvgDoc, node: SvgNode, depth: number, keptChild: (c: SvgNode) => boolean, ring?: Ring, label?: Label): string {
   const pad = '  '.repeat(depth);
   // A smoothed rectangle or a rounded star goes out as its path (no SVG rect or polygon can draw those corners).
   const smooth = drawsAsPath(node);
@@ -160,23 +223,52 @@ function writeNode(doc: SvgDoc, node: SvgNode, depth: number, keptChild: (c: Svg
   const pairs: [string, string][] = smooth
     ? [['d', shapeToPathData(node) ?? ''], ...cleanAttrs(node, doc).filter(([k]) => !RECT.includes(k))]
     : cleanAttrs(node, doc);
+  const name = label?.(node);
+  if (name) pairs.unshift(name);
   const tag = smooth ? 'path' : node.tag;
+  // A stroke inside or outside its shape (a clip takes only the shape itself, never its stroke).
+  const side =
+    SHAPE_TAGS.has(node.tag) && (node.parent === null || doc.nodes[node.parent].tag !== 'clipPath') ? sideDrawing(doc, node, tag, pairs, ring) : null;
+  if (side) return writePiece(side, depth);
   const attrs = pairs.map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('');
   const kids = node.children
     .map((id) => doc.nodes[id])
     .filter(keptChild)
     .filter((c) => !boolSource(node, c));
   if (!kids.length) return `${pad}<${tag}${attrs} />`;
-  return `${pad}<${tag}${attrs}>\n${kids.map((c) => writeNode(doc, c, depth + 1, keptChild)).join('\n')}\n${pad}</${node.tag}>`;
+  return `${pad}<${tag}${attrs}>\n${writeKids(doc, kids, depth + 1, keptChild, ring, label).join('\n')}\n${pad}</${node.tag}>`;
 }
 
-/** The icon as clean, safe SVG: allowed elements and attributes only. */
-export function exportSvg(doc: SvgDoc, opts: { guides?: boolean } = {}): string {
+/** Layers in order; a component set's variants together, in its own box with its fill, stroke, opacity and effects. */
+function writeKids(doc: SvgDoc, kids: SvgNode[], depth: number, keptChild: (c: SvgNode) => boolean, ring?: Ring, label?: Label): string[] {
+  const wraps = setWraps(doc);
+  return kids.flatMap((c) => {
+    const w = wraps.find((x) => x.ids.includes(c.id));
+    if (!w) return [writeNode(doc, c, depth, keptChild, ring, label)];
+    const mine = kids.filter((k) => w.ids.includes(k.id));
+    if (mine[0] !== c) return [];
+    const [pad, d] = ['  '.repeat(depth), w.attrs.length ? depth + 1 : depth];
+    const inside = [
+      ...w.under.map((p) => writePiece(p, d)),
+      ...mine.map((k) => writeNode(doc, k, d, keptChild, ring, label)),
+      ...w.over.map((p) => writePiece(p, d)),
+    ];
+    if (!w.attrs.length) return inside;
+    return [...w.defs.map((p) => writePiece(p, depth)), `${pad}<g${w.attrs.map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('')}>`, ...inside, `${pad}</g>`];
+  });
+}
+
+/**
+ * The icon as clean, safe SVG: allowed elements and attributes only. `ring`: strokes inside or outside their shapes go
+ * out as filled outlines (see boolean's ringsOf), for formats that can't cut a stroke.
+ */
+export function exportSvg(doc: SvgDoc, opts: { guides?: boolean; ring?: Ring; names?: 'id' | 'keep' } = {}): string {
   if (!doc.root) return '';
   // Guides stay out unless asked for (the canvas drawing other artboards wants them).
   const shown = hiddenOut(doc);
   const keptChild = (c: SvgNode) => keptTag(c) && (opts.guides || !isGuide(c)) && shown(c);
   const root = doc.root;
+  const label = opts.names ? labelsOf(doc, opts.names) : undefined;
   const pairs = cleanAttrs(root).filter(([k]) => k !== 'xmlns');
   const attrs = [['xmlns', 'http://www.w3.org/2000/svg'], ...pairs].map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('');
   const kids = root.children.map((id) => doc.nodes[id]).filter(keptChild);
@@ -191,7 +283,7 @@ export function exportSvg(doc: SvgDoc, opts: { guides?: boolean } = {}): string 
       ? [`  <rect x="${vb[0]}" y="${vb[1]}" width="${vb[2]}" height="${vb[3]}" fill="${escapeAttr(ff)}" stroke="none" />`]
       : [];
   // Gradients and patterns nothing uses aren't exported.
-  return pruneDefs(`<svg${attrs}>\n${[...back, ...kids.map((c) => writeNode(doc, c, 1, keptChild))].join('\n')}\n</svg>`);
+  return pruneDefs(`<svg${attrs}>\n${[...back, ...writeKids(doc, kids, 1, keptChild, opts.ring, label)].join('\n')}\n</svg>`);
 }
 
 export const CODE_FORMATS = [
@@ -358,3 +450,5 @@ export function toAndroidVector(svg: string): string {
     '',
   ].join('\n');
 }
+
+export { effectReach } from './backdrop';

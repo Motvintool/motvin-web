@@ -1,5 +1,6 @@
 'use client';
 
+import { ColourSwatch } from './ColourPicker';
 import { iconInk, useStudioTheme } from '@/lib/studio/theme';
 import { useState } from 'react';
 import {
@@ -12,7 +13,9 @@ import {
   isCode,
   isImage,
   lookSvg,
+  nextSize,
   sizeLabel,
+  typedSize,
   type AssetFormat,
   type BackgroundShape,
   type ExportLook,
@@ -61,8 +64,7 @@ export function AssetsPanel({ icon, all, fileName, save, flash }: Props) {
       const last = rs[rs.length - 1] ?? { format: 'png', size: '1x' };
       const format = last.format === 'svg' || !hasSize(last.format) ? 'png' : last.format;
       const used = new Set(rs.filter((r) => r.format === format).map((r) => r.size));
-      const size = ASSET_SIZES.find((s) => !used.has(s)) ?? '1x';
-      return [...rs, { format, size }];
+      return [...rs, { format, size: nextSize(used) }];
     });
 
   const open = (e: React.MouseEvent<HTMLButtonElement>, items: MenuItem[]) => {
@@ -79,19 +81,14 @@ export function AssetsPanel({ icon, all, fileName, save, flash }: Props) {
       ...ASSET_FORMATS.filter((f) => !isCode(f.value)).map(item),
       { kind: 'separator' },
       ...ASSET_FORMATS.filter((f) => isCode(f.value)).map((f) => ({ ...item(f), label: `${f.label} code` })),
+      ...(rows[i].format === 'svg'
+        ? [{ kind: 'separator' as const }, { label: 'Include layer names', checked: !!rows[i].ids, onSelect: () => setRow(i, { ids: !rows[i].ids }) }]
+        : []),
     ];
   };
   const sizeMenu = (i: number): MenuItem[] => {
     const item = (s: string): MenuItem => ({ label: sizeLabel(s), checked: rows[i].size === s, onSelect: () => setRow(i, { size: s }) });
-    const custom = !(ASSET_SIZES as readonly string[]).includes(rows[i].size);
-    return [
-      ...ASSET_SIZES.filter((s) => s.endsWith('x')).map(item),
-      { kind: 'separator' },
-      ...ASSET_SIZES.filter((s) => !s.endsWith('x')).map(item),
-      { kind: 'separator' },
-      // Any width: the row's size turns into a box to type in.
-      { label: 'Custom…', checked: custom, onSelect: () => setRow(i, { size: custom ? rows[i].size : '800' }) },
-    ];
+    return [...ASSET_SIZES.filter((s) => s.endsWith('x')).map(item), { kind: 'separator' }, ...ASSET_SIZES.filter((s) => !s.endsWith('x')).map(item)];
   };
 
   const run = async (what: string, make: () => Promise<{ filename: string; blob: Blob }>) => {
@@ -132,27 +129,7 @@ export function AssetsPanel({ icon, all, fileName, save, flash }: Props) {
             const label = ASSET_FORMATS.find((f) => f.value === r.format)?.label ?? r.format;
             return (
               <div className="mvs-export-row" key={i}>
-                {hasSize(r.format) && !(ASSET_SIZES as readonly string[]).includes(r.size) ? (
-                  <label className="mvs-export-pick mvs-export-custom">
-                    <input
-                      type="number"
-                      min={1}
-                      max={8192}
-                      value={r.size}
-                      aria-label="Width in pixels"
-                      onChange={(e) => setRow(i, { size: String(Math.max(1, Math.min(8192, Math.round(Number(e.target.value) || 1)))) })}
-                    />
-                    <span>px</span>
-                    <button type="button" aria-label="Sizes" onClick={(e) => open(e, sizeMenu(i))}>
-                      <Chevron />
-                    </button>
-                  </label>
-                ) : (
-                  <button type="button" className="mvs-export-pick" aria-label="Size" disabled={!hasSize(r.format)} onClick={(e) => open(e, sizeMenu(i))}>
-                    <span>{hasSize(r.format) ? sizeLabel(r.size) : '—'}</span>
-                    <Chevron />
-                  </button>
-                )}
+                <SizeField row={r} onSize={(size) => setRow(i, { size })} onMenu={(e) => open(e, sizeMenu(i))} />
                 <button type="button" className="mvs-export-pick" aria-label="Format" onClick={(e) => open(e, formatMenu(i))}>
                   <span>{label}</span>
                   <Chevron />
@@ -288,14 +265,12 @@ function Chevron() {
 function LookColour({ value, empty, onChange }: { value: string | null; empty: string; onChange: (value: string | null) => void }) {
   return (
     <div className="mvs-colorfield">
-      <label className={`mvs-swatch mvs-swatch--small${value ? '' : ' is-empty'}`} style={value ? { background: value } : undefined}>
-        <input
-          type="color"
-          value={value && /^#[0-9a-f]{6}$/i.test(value) ? value : '#0b0c0e'}
-          onChange={(e) => onChange(e.target.value)}
-          aria-label="Pick colour"
-        />
-      </label>
+      <ColourSwatch
+        value={value || null}
+        label="Pick colour"
+        className={`mvs-swatch mvs-swatch--small${value ? '' : ' is-empty'}`}
+        onChange={(n) => n.hex && onChange(n.hex)}
+      />
       <input
         key={value ?? ''}
         className="mvs-field mvs-field--color"
@@ -349,7 +324,7 @@ export function LayerExport({
       const last = rs[rs.length - 1];
       const format = last && hasSize(last.format) ? last.format : 'png';
       const used = new Set(rs.filter((r) => r.format === format).map((r) => r.size));
-      return [...rs, { format, size: ASSET_SIZES.find((x) => x.endsWith('x') && !used.has(x)) ?? '1x' }];
+      return [...rs, { format, size: nextSize(used) }];
     });
   const open = (e: React.MouseEvent<HTMLButtonElement>, items: MenuItem[]) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -371,12 +346,10 @@ export function LayerExport({
           <div className="mvs-export-rows">
             {rows.map((r, i) => (
               <div key={i} className="mvs-export-row mvs-export-row--suffix">
-                <button
-                  type="button"
-                  className="mvs-export-pick"
-                  aria-label="Size"
-                  disabled={!hasSize(r.format)}
-                  onClick={(e) =>
+                <SizeField
+                  row={r}
+                  onSize={(size) => setRow(i, { size })}
+                  onMenu={(e) =>
                     open(
                       e,
                       ASSET_SIZES.filter((x) => x.endsWith('x')).map((x) => ({
@@ -386,10 +359,7 @@ export function LayerExport({
                       })),
                     )
                   }
-                >
-                  <span>{hasSize(r.format) ? sizeLabel(r.size) : '—'}</span>
-                  <Chevron />
-                </button>
+                />
                 <input
                   className="mvs-field mvs-export-suffix"
                   aria-label="Suffix"
@@ -402,10 +372,22 @@ export function LayerExport({
                   className="mvs-export-pick"
                   aria-label="Format"
                   onClick={(e) =>
-                    open(
-                      e,
-                      formats.map((f) => ({ label: f.label, checked: r.format === f.value, onSelect: () => setRow(i, { format: f.value }) })),
-                    )
+                    open(e, [
+                      ...formats.map((f) => ({ label: f.label, checked: r.format === f.value, onSelect: () => setRow(i, { format: f.value }) })),
+                      ...(r.format === 'svg'
+                        ? [{ kind: 'separator' as const }, { label: 'Include layer names', checked: !!r.ids, onSelect: () => setRow(i, { ids: !r.ids }) }]
+                        : []),
+                      ...(r.format === 'jpg' || r.format === 'webp'
+                        ? [
+                            { kind: 'separator' as const },
+                            ...([undefined, 'medium', 'low'] as const).map((q) => ({
+                              label: q === 'medium' ? 'Medium quality' : q === 'low' ? 'Low quality' : 'High quality',
+                              checked: r.quality === q,
+                              onSelect: () => setRow(i, { quality: q }),
+                            })),
+                          ]
+                        : []),
+                    ])
                   }
                 >
                   <span>{formats.find((f) => f.value === r.format)?.label ?? r.format}</span>
@@ -452,5 +434,42 @@ export function LayerExport({
       )}
       <ContextMenu at={menu?.at ?? null} items={menu?.items ?? []} onClose={() => setMenu(null)} />
     </Section>
+  );
+}
+
+/** An export row's size, like Figma's: type 2x, 512w or 64h, or pick from the list. */
+function SizeField({ row, onSize, onMenu }: { row: ExportRow; onSize: (size: string) => void; onMenu: (e: React.MouseEvent<HTMLButtonElement>) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  if (!hasSize(row.format))
+    return (
+      <button type="button" className="mvs-export-pick" aria-label="Size" disabled>
+        <span>—</span>
+        <Chevron />
+      </button>
+    );
+  const keep = () => {
+    const size = text === null ? null : typedSize(text);
+    if (size && size !== row.size) onSize(size);
+    setText(null);
+  };
+  return (
+    <span className="mvs-export-pick mvs-export-custom">
+      <input
+        value={text ?? (/[xh]$/.test(row.size) ? row.size : `${row.size}w`)}
+        aria-label="Size"
+        spellCheck={false}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={keep}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') e.currentTarget.blur();
+          if (e.key === 'Escape') setText(null);
+        }}
+      />
+      <button type="button" aria-label="Sizes" onClick={onMenu}>
+        <Chevron />
+      </button>
+    </span>
   );
 }

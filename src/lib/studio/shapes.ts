@@ -1,5 +1,5 @@
 import { tightPathBounds } from './vector';
-import { deletePathPoint, fmt, mapPath, parsePath, pathHandles, serializePath, setPathPoint, type Point, type PointRole } from './pathData';
+import { deletePathPoint, fmt, mapPath, parsePath, pathHandles, serializePath, setPathPoint, type Point, type PointRole, type Segment } from './pathData';
 import { attr, num, type SvgNode } from './svgDoc';
 
 /**
@@ -32,10 +32,19 @@ function polyPoints(node: SvgNode): Point[] {
 
 const writePoints = (pts: Point[]) => pts.map((p) => `${P(p[0])} ${P(p[1])}`).join(' ');
 
+/** A line's own segments: its arrowheads (see ends.ts) follow the line and have no points to drag. */
+function withoutEnds(node: SvgNode, segs: Segment[]): Segment[] {
+  const own = Number(attr(node, 'data-mvs-ends')?.split(' ')[2]);
+  if (!own) return segs;
+  let seen = 0;
+  const cut = segs.findIndex((s) => s.cmd === 'M' && ++seen > own);
+  return cut < 0 ? segs : segs.slice(0, cut);
+}
+
 export function shapeHandles(node: SvgNode): ShapeHandle[] {
   switch (node.tag) {
     case 'path':
-      return pathHandles(parsePath(attr(node, 'd') ?? '')).map((h) => ({
+      return pathHandles(withoutEnds(node, parsePath(attr(node, 'd') ?? ''))).map((h) => ({
         key: `${h.seg}:${h.role}`,
         at: h.at,
         anchor: h.anchor,
@@ -543,6 +552,8 @@ export function rotateShape(node: SvgNode, degrees: number, center: Point): Reco
       };
     case 'ellipse': {
       const out = mapShape(node, map);
+      const arc = arcOf(node);
+      if (arc) out[ARC_ATTR] = `${P((((arc.start + degrees) % 360) + 360) % 360)} ${arc.sweep} ${arc.ratio}`;
       if (quarter) {
         out.rx = P(num(node, 'ry'));
         out.ry = P(num(node, 'rx'));

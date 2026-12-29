@@ -3,7 +3,7 @@ import { tightPathBounds } from './vector';
 import { BOX_ATTR, ROT_ATTR } from './edit';
 import { CORNERS_ATTR, RADIUS_ATTR, shapeBounds, shapeToPathData } from './shapes';
 import { attr, GRADIENT_TAGS, inherited, parseSvg, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from './svgDoc';
-import { TEXT_ATTR } from './text';
+import { scaleMore, scaleRuns, TEXT_ATTR } from './text';
 import { IDENTITY, multiply, parseTransform, transformPathData, type Matrix } from './transform';
 
 /*
@@ -291,7 +291,10 @@ class Flattener {
     const [cx, cy] = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
     const [mx, my] = at(m, cx, cy);
     const flat: Matrix = [k, 0, 0, k, mx - cx * k, my - cy * k];
-    for (const key of ['data-mvs-size', 'data-mvs-wrap', 'data-mvs-boxh']) if (attrs.has(key)) attrs.set(key, n4((parseFloat(attrs.get(key)!) || 0) * k));
+    for (const key of ['data-mvs-size', 'data-mvs-wrap', 'data-mvs-boxh', 'data-mvs-para'])
+      if (attrs.has(key)) attrs.set(key, n4((parseFloat(attrs.get(key)!) || 0) * k));
+    if (attrs.get('data-mvs-more')) attrs.set('data-mvs-more', scaleMore(attrs.get('data-mvs-more')!, k));
+    if (attrs.get('data-mvs-runs')) attrs.set('data-mvs-runs', scaleRuns(attrs.get('data-mvs-runs')!, k));
     const frame = numbers(attrs.get('data-mvs-frame'));
     if (frame.length >= 3) attrs.set('data-mvs-frame', [...at(flat, frame[0], frame[1]), frame[2] * k, (frame[3] ?? 0) * k].map(n4).join(' '));
     const ink = numbers(attrs.get('data-mvs-ink'));

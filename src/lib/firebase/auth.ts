@@ -524,6 +524,11 @@ export async function getGuestUid(): Promise<string | null> {
 export async function logout(): Promise<void> {
   const instance = await ensureReady();
   if (instance) await signOut(instance);
+  try {
+    localStorage.removeItem('mvs-drive-token'); // Motvin Studio's Google Drive key (studio/driveSync): not for whoever is next
+  } catch {
+    // No storage: nothing kept.
+  }
   emit(null);
   publishSyncEvent('sign-out', null);
 }

@@ -48,6 +48,7 @@ export function GlOutlines({
   items,
   unit,
   hub,
+  component = false,
   onLost,
 }: {
   svgRef: RefObject<SVGSVGElement | null>;
@@ -55,6 +56,8 @@ export function GlOutlines({
   /** Drawing units per screen pixel (how finely curves are cut). */
   unit: number;
   hub: GlArtHub;
+  /** A component is picked: the lines have the components' colour, like its box. */
+  component?: boolean;
   onLost: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -98,11 +101,13 @@ export function GlOutlines({
   useEffect(() => {
     const layer = layerRef.current;
     if (!layer) return;
-    if (svgRef.current) layer.setColors(readColors(svgRef.current));
+    // (The box round it has that colour already.)
+    const from = (component && svgRef.current?.querySelector<SVGElement>('.mvs-tbox')) || svgRef.current;
+    if (from) layer.setColors(readColors(from));
     layer.setData(new Float32Array(0), lines);
     dirty.current = true;
     if (canvasRef.current) canvasRef.current.dataset.lines = String(lines.length / LINE_FLOATS);
-  }, [lines, svgRef]);
+  }, [lines, svgRef, component]);
 
   // Every picked shape moves in a slide or turn, so its outline follows the whole slide.
   useEffect(() => {

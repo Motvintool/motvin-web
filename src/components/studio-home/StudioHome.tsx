@@ -1,7 +1,8 @@
 'use client';
 
+import { masksAsLayers } from '@/lib/studio/masks';
 import { textToLayers } from '@/lib/studio/svgText';
-import { iconInk, useStudioTheme } from '@/lib/studio/theme';
+import { iconInk, lightColour, useStudioTheme } from '@/lib/studio/theme';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
@@ -14,6 +15,7 @@ import {
   listFiles,
   listProjects,
   onFilesChange,
+  addFromMot,
   readSettings,
   restoreFile,
   setFavourite,
@@ -25,6 +27,9 @@ import {
   type StudioFile,
   type StudioProject,
 } from '@/lib/studio/files';
+import { thumbBg, thumbSource } from '@/lib/studio/commands';
+import { StorageFullError } from '@/lib/studio/browserStore';
+import { downloadMot, motName, readMot } from '@/lib/studio/mot';
 import { backupToDrive, connectDrive, driveAvailable, saveFileToDrive } from '@/lib/studio/google';
 import { exportSvg, slugName, studioHref } from '@/lib/studio/share';
 import { parseSvg } from '@/lib/studio/svgDoc';
@@ -156,19 +161,30 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
 
   const importFiles = async (list: FileList | File[]) => {
     const svgs = Array.from(list).filter((f) => f.type === 'image/svg+xml' || f.name.toLowerCase().endsWith('.svg'));
-    if (!svgs.length) {
-      showToast('Drop SVG files to add them');
+    const mots = Array.from(list).filter((f) => f.name.toLowerCase().endsWith('.mot'));
+    const all = svgs.length + mots.length;
+    if (!all) {
+      showToast('Drop SVG or .mot files to add them');
       return;
     }
     let added = 0;
+    for (const f of mots) {
+      try {
+        await addFromMot(owner, await readMot(f), projectId);
+        added++;
+      } catch (e) {
+        if (e instanceof StorageFullError) throw e; // (no room for the rest either)
+        if (all === 1) return showToast((e as Error).message);
+      }
+    }
     for (const f of svgs) {
       // Text from another app's SVG becomes Motvin text (the editor draws only its own).
       const text = await textToLayers(await f.text());
       if (!parseSvg(text).root) continue;
-      await createFile(owner, { name: slugName(f.name.replace(/\.svg$/i, '')), source: prettifySvg(text), tool: 'logo', projectId });
+      await createFile(owner, { name: slugName(f.name.replace(/\.svg$/i, '')), source: prettifySvg(masksAsLayers(text)), tool: 'logo', projectId });
       added++;
     }
-    showToast(added ? `Added ${added} file${added === 1 ? '' : 's'}` : 'Those files are not SVGs Studio can read');
+    showToast(added ? `Added ${added} file${added === 1 ? '' : 's'}` : 'Studio can’t read those files');
   };
 
   const svgOf = (f: StudioFile) => exportSvg(parseSvg(f.source));
@@ -201,6 +217,8 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     }
   };
 
+  /** Where files are kept: deleting one for good takes it from all of it. */
+  const kept = useDriveState(owner).account ? 'this browser and Google Drive' : 'this browser';
   const menuItems = (f: StudioFile): MenuItem[] =>
     view === 'trash'
       ? [
@@ -212,7 +230,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
             onSelect: () =>
               setConfirm({
                 title: `Delete “${f.name}” forever?`,
-                body: 'It is removed from this browser and cannot be brought back.',
+                body: `It is removed from ${kept} and cannot be brought back.`,
                 action: 'Delete forever',
                 danger: true,
                 onConfirm: () => void deleteFileForever(owner, f.id),
@@ -232,6 +250,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
           { label: 'Move to project…', onSelect: () => setMoveFor(f.id) },
           null,
           { label: 'Download SVG', onSelect: () => download(f) },
+          { label: 'Save local copy', onSelect: () => void downloadMot(f).then(() => showToast(`Saved “${motName(f.name)}”`)) },
           { label: 'Copy share link', onSelect: () => void copyLink(f) },
           ...(driveAvailable ? [{ label: 'Save to Google Drive', onSelect: () => void toDrive(f) }] : []),
           null,
@@ -250,7 +269,17 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
   const title = view === 'trash' ? 'Trash' : view === 'favourites' ? 'Favourites' : view === 'templates' ? 'Templates' : project ? project.name : 'My files';
   const active = view === 'files' ? (projectId ?? 'files') : view;
   const { resolved: shade } = useStudioTheme();
-  const thumbs = useMemo(() => new Map(files.map((f) => [f.id, thumbUrl(f.source, iconInk(shade))])), [files, shade]);
+  const thumbs = useMemo(
+    () =>
+      new Map(
+        files.map((f) => {
+          const bg = thumbBg(f);
+          const ink = iconInk(bg ? (lightColour(bg) ? 'light' : 'dark') : shade);
+          return [f.id, { url: thumbUrl(thumbSource(f), ink), back: bg ? { background: bg, color: ink } : undefined }];
+        }),
+      ),
+    [files, shade],
+  );
 
   /* ---------------------------------------------------------- render */
 
@@ -333,10 +362,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
               onClick={() =>
                 setConfirm({
                   title: 'Empty Trash?',
-                  body:
-                    total === 1
-                      ? 'The file in Trash is removed from this browser for good.'
-                      : `All ${total} files in Trash are removed from this browser for good.`,
+                  body: total === 1 ? `The file in Trash is removed from ${kept} for good.` : `All ${total} files in Trash are removed from ${kept} for good.`,
                   action: 'Empty Trash',
                   danger: true,
                   onConfirm: () => void emptyTrash(owner).then((n) => showToast(`Deleted ${n} file${n === 1 ? '' : 's'}`)),
@@ -397,7 +423,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
         <input
           ref={fileInput}
           type="file"
-          accept=".svg,image/svg+xml"
+          accept=".svg,image/svg+xml,.mot"
           multiple
           hidden
           onChange={(e) => {
@@ -446,10 +472,16 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                   setMenuFor(f.id);
                 }}
               >
-                <button type="button" className="sth-thumb" onClick={() => (view === 'trash' ? setMenuFor(f.id) : open(f))} aria-label={`Open ${f.name}`}>
-                  {thumbs.get(f.id) ? (
+                <button
+                  type="button"
+                  className="sth-thumb"
+                  style={thumbs.get(f.id)?.back}
+                  onClick={() => (view === 'trash' ? setMenuFor(f.id) : open(f))}
+                  aria-label={`Open ${f.name}`}
+                >
+                  {thumbs.get(f.id)?.url ? (
                     // eslint-disable-next-line @next/next/no-img-element -- local SVG preview (data URL)
-                    <img src={thumbs.get(f.id)!} alt="" />
+                    <img src={thumbs.get(f.id)!.url!} alt="" />
                   ) : (
                     <span className="sth-thumb-empty">Empty</span>
                   )}
@@ -544,9 +576,9 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                 }}
               >
                 <span role="cell" className="sth-row-name">
-                  <span className="sth-row-thumb">
+                  <span className="sth-row-thumb" style={thumbs.get(f.id)?.back}>
                     {/* eslint-disable-next-line @next/next/no-img-element -- local SVG preview (data URL) */}
-                    {thumbs.get(f.id) && <img src={thumbs.get(f.id)!} alt="" />}
+                    {thumbs.get(f.id)?.url && <img src={thumbs.get(f.id)!.url!} alt="" />}
                   </span>
                   <ToolTile tool="logo" size={20} />
                   {renaming === f.id ? (
@@ -611,7 +643,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
             </button>
           </div>
         )}
-        {dragging && <div className="sth-drop">Drop SVG files to add them{project ? ` to ${project.name}` : ''}</div>}
+        {dragging && <div className="sth-drop">Drop SVG or .mot files to add them{project ? ` to ${project.name}` : ''}</div>}
       </section>
 
       <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />
@@ -734,6 +766,8 @@ function Templates({ onNew, onLibrary, onImport }: { onNew: (size: number) => vo
  * On My files until Google Drive is connected: one click connects it, so files are kept safe and show up on every
  * computer. Asked here rather than at sign-in, once Studio has been seen; kept connected from then on.
  */
+/** Safari clears what a site kept after seven days without a visit. */
+const isSafari = () => /^((?!chrome|android|crios|fxios|edg).)*safari/i.test(navigator.userAgent);
 function DriveNudge({ owner, onDone }: { owner: string; onDone: (message: string) => void }) {
   const known = useDriveKnown(owner);
   const drive = useDriveState(owner);
@@ -755,7 +789,7 @@ function DriveNudge({ owner, onDone }: { owner: string; onDone: (message: string
     <div className="sth-nudge" role="region" aria-label="Google Drive">
       <DriveLogo className="sth-nudge-logo" />
       <strong>Connect Google Drive</strong>
-      <span>Keep your files safe and synced on every computer.</span>
+      <span>{isSafari() ? 'Safari can delete files after a week away. Keep yours safe.' : 'Keep your files safe and synced on every computer.'}</span>
       <button type="button" className="sth-btn sth-btn--soft sth-nudge-btn" onClick={() => void connect()} disabled={busy}>
         <svg
           viewBox="0 0 24 24"

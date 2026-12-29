@@ -28,7 +28,12 @@ import {
 
 export type Paint = 'fill' | 'stroke';
 
-export type FillLayer = { id: number; fill: string; opacity: number; hidden: boolean };
+/** `blend`: its blend mode with what's under it ('' for normal). */
+export type FillLayer = { id: number; fill: string; opacity: number; hidden: boolean; blend: string };
+
+/** Where a shape's single fill (or stroke) keeps its own blend mode; a fill in a stack has it as its style. */
+export const BLEND_ATTR: Record<Paint, string> = { fill: 'data-mvs-fill-blend', stroke: 'data-mvs-stroke-blend' };
+const blendStyle = (n: SvgNode) => /mix-blend-mode:\s*([a-z-]+)/.exec(attr(n, 'style') ?? '')?.[1] ?? '';
 
 const PREFIX: Record<Paint, string> = { fill: 'mvs-fills-', stroke: 'mvs-strokes-' };
 // Like Figma's: a new fill is black at 20%, a new stroke solid black.
@@ -55,13 +60,13 @@ export function fillLayers(doc: SvgDoc, node: SvgNode | undefined, prop: Paint =
     .filter((c) => c.tag === 'rect')
     .map((c) => {
       const o = parseFloat(attr(c, 'fill-opacity') ?? '1');
-      return { id: c.id, fill: attr(c, 'fill') ?? '#000000', opacity: Number.isFinite(o) ? o : 1, hidden: attr(c, 'opacity') === '0' };
+      return { id: c.id, fill: attr(c, 'fill') ?? '#000000', opacity: Number.isFinite(o) ? o : 1, hidden: attr(c, 'opacity') === '0', blend: blendStyle(c) };
     });
 }
 
 type Box = [number, number, number, number];
-const layerMarkup = (l: { fill: string; opacity: number }, box: Box = [0, 0, 1, 1]) =>
-  `<rect${box[0] || box[1] ? ` x="${box[0]}" y="${box[1]}"` : ''} width="${box[2]}" height="${box[3]}" stroke="none" fill="${escapeAttr(l.fill)}"${l.opacity < 1 ? ` fill-opacity="${+l.opacity.toFixed(3)}"` : ''} />`;
+const layerMarkup = (l: { fill: string; opacity: number; blend?: string }, box: Box = [0, 0, 1, 1]) =>
+  `<rect${box[0] || box[1] ? ` x="${box[0]}" y="${box[1]}"` : ''} width="${box[2]}" height="${box[3]}" stroke="none" fill="${escapeAttr(l.fill)}"${l.opacity < 1 ? ` fill-opacity="${+l.opacity.toFixed(3)}"` : ''}${l.blend ? ` style="mix-blend-mode:${l.blend}"` : ''} />`;
 
 /** Puts markup in a <defs> at the very end of the file (made if needed), so no shape's id moves. */
 function defsAtEnd(doc: SvgDoc, markup: string): TextEdit | null {
@@ -90,7 +95,7 @@ export function addFillLayer(source: string, id: number, prop: Paint = 'fill'): 
   const paint = isRoot ? (attr(node, key) ?? 'none') : (inherited(doc, node, prop) ?? (prop === 'fill' ? 'currentColor' : 'none'));
   // (The artboard's fill-opacity would be every shape's: its Fill has none of its own.)
   const op = isRoot ? 1 : parseFloat(attr(node, `${prop}-opacity`) ?? '1');
-  const base = paint === 'none' ? [] : [{ fill: paint, opacity: Number.isFinite(op) ? op : 1 }];
+  const base = paint === 'none' ? [] : [{ fill: paint, opacity: Number.isFinite(op) ? op : 1, blend: attr(node, BLEND_ATTR[prop]) }];
   const used = new Set(doc.nodes.map((n) => attr(n, 'id')));
   let k = 1;
   while (used.has(`${PREFIX[prop]}${k}`)) k++;
@@ -108,9 +113,28 @@ export function addFillLayer(source: string, id: number, prop: Paint = 'fill'): 
   const defs = defsAtEnd(doc, markup);
   if (!defs) return source;
   const edits: TextEdit[] = [defs, setAttrEdit(node, key, `url(#${pid})`)];
-  const drop = isRoot ? null : removeAttrEdit(source, node, `${prop}-opacity`);
-  if (drop) edits.push(drop);
+  for (const k of [isRoot ? '' : `${prop}-opacity`, BLEND_ATTR[prop]]) {
+    const drop = k ? removeAttrEdit(source, node, k) : null;
+    if (drop) edits.push(drop);
+  }
   return applyEdits(source, edits);
+}
+
+/**
+ * A shape's one stroke as a stack of one, so it can hold a picture: a picture needs a box to sit in, which a line has
+ * none of (see syncFillBoxes).
+ */
+export function stackStroke(source: string, id: number): string {
+  const doc = parseSvg(source);
+  const node = doc.nodes[id];
+  if (!node || patternOf(doc, node, 'stroke')) return source;
+  const none = (inherited(doc, node, 'stroke') ?? 'none') === 'none';
+  const two = addFillLayer(none ? applyEdits(source, [setAttrEdit(node, 'stroke', '#000000')]) : source, id, 'stroke');
+  const after = parseSvg(two);
+  const top = fillLayers(after, after.nodes[id], 'stroke')?.at(-1);
+  if (!top) return source;
+  const n = after.nodes[top.id];
+  return applyEdits(two, [{ start: n.start, end: n.end, text: '' }]);
 }
 
 /**
@@ -157,7 +181,7 @@ export function setFillLayers(source: string, id: number, layers: { fill: string
 }
 
 /** Changes one layer's colour or opacity (layer = the rect's node id). */
-export function setFillLayer(source: string, layerId: number, change: { fill?: string; opacity?: number; hidden?: boolean }): string {
+export function setFillLayer(source: string, layerId: number, change: { fill?: string; opacity?: number; hidden?: boolean; blend?: string }): string {
   const doc = parseSvg(source);
   const n = doc.nodes[layerId];
   if (!n || n.tag !== 'rect') return source;
@@ -168,6 +192,10 @@ export function setFillLayer(source: string, layerId: number, change: { fill?: s
       const e = removeAttrEdit(source, n, 'fill-opacity');
       if (e) edits.push(e);
     } else edits.push(setAttrEdit(n, 'fill-opacity', String(+Math.max(0, change.opacity).toFixed(3))));
+  }
+  if (change.blend !== undefined) {
+    const e = change.blend && change.blend !== 'normal' ? setAttrEdit(n, 'style', `mix-blend-mode:${change.blend}`) : removeAttrEdit(source, n, 'style');
+    if (e) edits.push(e);
   }
   if (change.hidden !== undefined) {
     // The eye hides a layer without losing its opacity.
@@ -185,7 +213,8 @@ export function removeFillLayer(source: string, shapeId: number, layerId: number
   const p = patternOf(doc, node, prop);
   if (!node || !layers || !p) return source;
   const rest = layers.filter((l) => l.id !== layerId);
-  if (rest.length > 1) {
+  // (A stroke's picture stays in its stack: on the line itself it would have no box.)
+  if (rest.length > 1 || (prop === 'stroke' && rest[0]?.fill.includes('#mvs-img-'))) {
     const n = doc.nodes[layerId];
     return applyEdits(source, [{ start: n.start, end: n.end, text: '' }]);
   }
@@ -199,6 +228,7 @@ export function removeFillLayer(source: string, shapeId: number, layerId: number
     // The artboard: no fill-opacity of its own (it would be every shape's); a hidden or see-through last fill goes as is.
   } else if (keep?.hidden) edits.push(setAttrEdit(node, `${prop}-opacity`, '0'));
   else if (keep && keep.opacity < 1) edits.push(setAttrEdit(node, `${prop}-opacity`, String(keep.opacity)));
+  if (keep?.blend) edits.push(setAttrEdit(node, BLEND_ATTR[prop], keep.blend));
   // Only this pattern goes (and its <defs> if that empties), so no other node's id moves.
   const defs = p.parent !== null ? doc.nodes[p.parent] : undefined;
   const alone = defs?.tag === 'defs' && defs.children.length === 1;
@@ -223,4 +253,18 @@ export function moveFillLayer(source: string, layerId: number, by: 1 | -1): stri
     { start: a.start, end: a.end, text: tb },
     { start: b.start, end: b.end, text: ta },
   ]);
+}
+
+/** Moves a fill to a place in its stack (0: the bottom one). */
+export function moveFillTo(source: string, layerId: number, to: number): string {
+  const doc = parseSvg(source);
+  const n = doc.nodes[layerId];
+  const p = n && n.parent !== null ? doc.nodes[n.parent] : undefined;
+  if (!n || p?.tag !== 'pattern') return source;
+  const from = p.children.indexOf(layerId);
+  const order = p.children.filter((c) => c !== layerId);
+  order.splice(Math.max(0, Math.min(to, order.length)), 0, layerId);
+  if (from < 0 || order[from] === layerId) return source;
+  const text = order.map((c) => source.slice(doc.nodes[c].start, doc.nodes[c].end)).join('');
+  return applyEdits(source, [{ start: p.openEnd, end: p.closeStart, text }]);
 }
