@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fillTriangles, flatten, strokeTriangles, triangulate } from './tessellate';
+import { fillTriangles, flatten, strokeTriangles, triangulate, dashed, type Contour } from './tessellate';
 
 const area = (t: number[]) => {
   let s = 0;
@@ -162,5 +162,73 @@ describe('round joins on a curve', () => {
         l = Math.hypot(dx, dy);
       expect(inTri(px + (dx / l) * 15.9, py + (dy / l) * 15.9)).toBe(true);
     }
+  });
+});
+
+describe('dashes', () => {
+  it('cuts an open line into dashes from the offset', () => {
+    const out = dashed(
+      [
+        {
+          pts: [
+            [0, 0],
+            [10, 0],
+          ],
+          closed: false,
+        },
+      ],
+      [3, 2],
+      0,
+    );
+    expect(out.map((c) => c.pts.map((p) => p[0]))).toEqual([
+      [0, 3],
+      [5, 8],
+    ]);
+    const off = dashed(
+      [
+        {
+          pts: [
+            [0, 0],
+            [10, 0],
+          ],
+          closed: false,
+        },
+      ],
+      [3, 2],
+      1,
+    );
+    expect(off.map((c) => c.pts.map((p) => +p[0].toFixed(6)))).toEqual([
+      [0, 2],
+      [4, 7],
+      [9, 10],
+    ]);
+  });
+  it('a closed line dashed across its start keeps the piece whole', () => {
+    const sq: Contour = {
+      pts: [
+        [0, 0],
+        [4, 0],
+        [4, 4],
+        [0, 4],
+      ],
+      closed: true,
+    };
+    // Offset 2: on 0–4, off 4–6, on 6–12, off 12–14, on 14–16 and round into 0–4 again.
+    const out = dashed([sq], [6, 2], 2);
+    expect(out.length).toBe(2);
+    expect(out[0].pts[0]).toEqual([0, 2]);
+    expect(out[0].pts[out[0].pts.length - 1]).toEqual([4, 0]);
+    expect(out[0].closed).toBe(false);
+  });
+  it('no dashing for an all-zero or negative pattern', () => {
+    const line: Contour = {
+      pts: [
+        [0, 0],
+        [10, 0],
+      ],
+      closed: false,
+    };
+    expect(dashed([line], [0, 0], 0)).toEqual([line]);
+    expect(dashed([line], [3, -1], 0)).toEqual([line]);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nameLayers, parseSvg } from './svgDoc';
+import { attr, nameLayers, parseSvg } from './svgDoc';
 import { addLive, expandLive, maskByBottom, refreshLive, repeatGrid, selectSame, skewShapes, transformEach, warpShapes, WARP_STYLES } from './warp';
 
 const doc = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">\n  ${body}\n</svg>`;
@@ -35,6 +35,18 @@ describe('transform and warp', () => {
     // The line now goes up and down around its old height, and keeps its stroke.
     expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(4);
     expect(out.source).toMatch(/stroke="#000"/);
+  });
+
+  it('keeps a shape’s live effect and filter when it bends it (the filter would point nowhere otherwise)', async () => {
+    const src = `<svg viewBox="0 0 100 100"><defs data-mvs-made="shape-fx"><filter id="fx-a1"><feGaussianBlur stdDeviation="2"/></filter></defs><rect x="10" y="10" width="50" height="40" fill="#f00" data-mvs-live="soft:0,4,2,#000000,0.25,0,0" filter="url(#fx-a1)" data-mvs-fx="a1"/></svg>`;
+    const out = await warpShapes(src, ids(src), 'arc', 40);
+    const bent = parseSvg(out.source);
+    const path = bent.shapes.find((n) => n.tag === 'path')!;
+    expect(attr(path, 'data-mvs-live')).toBe('soft:0,4,2,#000000,0.25,0,0');
+    expect(attr(path, 'data-mvs-fx')).toBe('a1');
+    expect(attr(path, 'filter')).toBe('url(#fx-a1)');
+    // Refreshed, the filter is made again for the path.
+    expect(refreshLive(out.source)).toContain('<filter id="fx-a1"');
   });
 
   it('keeps live mirrors and shadows up to date', () => {

@@ -386,15 +386,27 @@ export function duplicateNodes(source: string, ids: number[]): EditResult {
 }
 
 /** Markup for a path that keeps an element's non-geometry attributes. */
+/** Notes a shape keeps when its geometry is rewritten: its live effects and filter id (warp's LIVE_ATTR and FX_ATTR). */
+const KEPT_NOTES = ['data-mvs-live', 'data-mvs-fx'];
+
 export function pathMarkup(node: SvgNode, d: string): string {
   // A turned picture's path already has its angle in its points (see shapeToPathData): its own turn goes.
   const turned = turnsAsBox(node) && imageAngle(node) !== 0;
   const rest = cleanAttrs(node).filter(([k]) => k !== 'd' && !GEOMETRY_ATTRS.includes(k) && !(turned && k === 'transform'));
-  // The layer keeps its name when it turns into a path.
+  // The layer keeps its name when it turns into a path, and its stroke side, brush and effects (warp's live notes:
+  // without them its `filter` would point at a filter refreshLive no longer makes, and the shape would vanish).
   const name = attr(node, NAME_ATTR);
   const side = attr(node, SIDE_ATTR);
   const brush = attr(node, BRUSH_ATTR);
-  const attrs = [['d', d], ...rest, ...(name ? [[NAME_ATTR, name]] : []), ...(side ? [[SIDE_ATTR, side]] : []), ...(brush ? [[BRUSH_ATTR, brush]] : [])]
+  const notes = KEPT_NOTES.flatMap((k) => (attr(node, k) !== undefined ? [[k, attr(node, k)!]] : []));
+  const attrs = [
+    ['d', d],
+    ...rest,
+    ...(name ? [[NAME_ATTR, name]] : []),
+    ...(side ? [[SIDE_ATTR, side]] : []),
+    ...(brush ? [[BRUSH_ATTR, brush]] : []),
+    ...notes,
+  ]
     .map(([k, v]) => `${k}="${escapeAttr(v)}"`)
     .join(' ');
   return `<path ${attrs} />`;

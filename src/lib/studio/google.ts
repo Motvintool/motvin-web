@@ -349,7 +349,8 @@ function driveApi(key: Key): DriveApi {
       }).catch((e) => orNull(e));
     },
     async remove(id) {
-      await drive(key, `/drive/v3/files/${id}`, { method: 'DELETE' }).catch((e) => orNull(e));
+      // (keepalive: the old .mot still goes when the tab is closed right after a save)
+      await drive(key, `/drive/v3/files/${id}`, { method: 'DELETE', keepalive: true }).catch((e) => orNull(e));
     },
   };
 }
@@ -366,7 +367,10 @@ export async function saveFileToDrive(file: StudioFile, svg: string): Promise<st
  * Syncs this account's files with its Google Drive, both ways (see driveFiles.ts). By itself (`silent`) it never opens
  * Google's window; asked for, it also looks every file up in Drive and puts back what went missing.
  */
-export async function backupToDrive(owner: string, { silent = false, leaving = false } = {}): Promise<{ files: number; pulled: number }> {
+export async function backupToDrive(
+  owner: string,
+  { silent = false, leaving = false, onListed }: { silent?: boolean; leaving?: boolean; onListed?: () => void } = {},
+): Promise<{ files: number; pulled: number }> {
   const key: Key = { value: await access(owner, silent) };
   if (readLink()?.server) key.renew = () => serverKey(owner);
   const run = async () => {
@@ -377,6 +381,7 @@ export async function backupToDrive(owner: string, { silent = false, leaving = f
       stamp: () => readLink()?.changedAt ?? 0,
       everything,
       check: !silent,
+      onListed,
     });
     markBackedUp(owner, r);
     await r.tidy; // (said to be synced already; the next one waits for it)

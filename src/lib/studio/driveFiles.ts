@@ -14,6 +14,7 @@
 import { OldStudioError } from './browserStore';
 import { drawnAt, NOTES, type Side } from './backupMerge';
 import {
+  dropArriving,
   fileFromBackup,
   goneFrom,
   holdsSynced,
@@ -54,7 +55,11 @@ const HEAVY = 1_000_000;
 /** …and past this many go up at most every ten minutes, and when the tab is left. */
 export const HUGE = 20_000_000;
 export const HUGE_EVERY = 10 * 60_000;
-const DAY = 86_400_000;
+const HOUR = 3_600_000;
+/** Drive is looked through this often: what went missing goes back up, what a stopped sync left behind leaves. */
+const LOOK_EVERY = HOUR;
+/** A .mot nothing points at after this long was left by a sync that stopped (one under way is listed within seconds). */
+const STRAY_AFTER = HOUR;
 
 /** A file in the list: what it's filed under, when it was drawn on, and its .mot. */
 type Entry = Pick<StudioFile, 'id' | 'name' | 'projectId' | 'trashedAt' | 'createdAt' | 'updatedAt'> &
@@ -249,7 +254,15 @@ export type SyncOptions = {
   everything?: boolean;
   /** Look every file up in Drive, to put back what went missing. */
   check?: boolean;
+  /** The list came down and the page shows what it names (files still on their way show as arriving). */
+  onListed?: () => void;
 };
+
+/** Files someone is waiting on (opened before they came down): fetched first. */
+const wanted = new Set<string>();
+export function wantFirst(id: string) {
+  wanted.add(id);
+}
 
 export async function syncDrive(owner: string, api: DriveApi, options: SyncOptions): Promise<SyncResult> {
   try {
@@ -265,7 +278,13 @@ export async function syncDrive(owner: string, api: DriveApi, options: SyncOptio
 /** The folder something was to go in isn't there. */
 export class PlaceGone extends Error {}
 
-async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everything = false, check = false }: SyncOptions): Promise<SyncResult> {
+async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everything = false, check = false, onListed }: SyncOptions): Promise<SyncResult> {
+  let listed = false;
+  const told = () => {
+    if (listed) return;
+    listed = true;
+    onListed?.();
+  };
   const mark = await markOf(owner);
   const props = (kind: string, id?: string) => ({ mvsOwner: mark, mvsKind: kind, ...(id ? { mvsId: id } : {}) });
   const ours = (kind?: string) => `${has('mvsOwner', mark)}${kind ? ` and ${has('mvsKind', kind)}` : ''} and trashed = false`;
@@ -285,7 +304,7 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
     keepPlaces(owner, places);
     check = true;
   }
-  if (Date.now() - (places.checked ?? 0) > DAY) check = true;
+  if (Date.now() - (places.checked ?? 0) > LOOK_EVERY) check = true;
   const at = places;
 
   // (A cleared browser has nothing to compare with: everything comes down again.)
@@ -311,7 +330,7 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
     const present = items && new Set(items.map((x) => x.id));
     let oldBackup: DriveItem | undefined;
     const side = await localSide(owner);
-    if (list) pulled += await takeIn(owner, api, side, list, present);
+    if (list) pulled += await takeIn(owner, api, side, list, present, told);
     else {
       // No list (a first sync, or it was deleted): from the .mot files themselves, or what an earlier Studio kept.
       const mots = (items ?? []).filter((x) => x.appProperties?.mvsKind === 'file');
@@ -336,6 +355,7 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
         const old = oldBackup && (await readJson(api, oldBackup.id));
         if (old) pulled += await mergeIn(owner, side, sideFromBackup(owner, old));
       }
+      told();
     }
     if (list.fonts?.length) await bringFontsHome(owner, api, list.fonts, readGone(owner));
 
@@ -356,6 +376,12 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
     let later: number | undefined;
     const send: StudioFile[] = [];
     for (const f of here.files) {
+      if (f.arriving) {
+        // (Still coming down: the list goes on saying what it said; nothing of it goes up.)
+        const e = before.get(f.id);
+        if (e) next.files.push(e);
+        continue;
+      }
       const has = [before.get(f.id), sent.get(f.id)].find((e) => e && entryAt(e) === drawnAt(f) && (!present || present.has(e.drive) || sent.get(f.id) === e));
       const was = before.get(f.id);
       if (has) {
@@ -419,8 +445,8 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
       ...spare,
       ...[...list.files, ...(list.fonts ?? []), ...(list.settings ? [list.settings] : []), ...sent.values()].map((e) => e.drive),
     ]);
-    // (And once a day, what a sync that stopped halfway left behind.)
-    for (const x of items ?? []) if (x.appProperties?.mvsKind !== 'list' && Date.now() - Date.parse(x.createdTime ?? '') > DAY) drop.add(x.id);
+    // (And every hour, what a sync that stopped halfway left behind: a tab closed before its old .mot went.)
+    for (const x of items ?? []) if (x.appProperties?.mvsKind !== 'list' && Date.now() - Date.parse(x.createdTime ?? '') > STRAY_AFTER) drop.add(x.id);
     // (A failure here doesn't matter: it's tried again another day.)
     const tidy = Promise.all([
       few(
@@ -441,30 +467,70 @@ function entryOf(f: StudioFile, drive: string): Entry {
   return { id, name, projectId, trashedAt, createdAt, updatedAt, favourite, tool, thumbId, notedAt, savedAt, drive };
 }
 
-/** Brings in what the list has newer: only those drawings are fetched. */
-async function takeIn(owner: string, api: DriveApi, here: Side, list: List, present: Set<string> | null): Promise<number> {
+/**
+ * Brings in what the list has newer. What the list says goes on the page first (a file not here yet shows as
+ * arriving), then only those drawings are fetched, a few at once, each landing as it comes: the one someone opened first.
+ */
+async function takeIn(owner: string, api: DriveApi, here: Side, list: List, present: Set<string> | null, onListed?: () => void): Promise<number> {
   const mine = new Map(here.files.map((f) => [f.id, f]));
   const base = readBase(owner);
-  const files: StudioFile[] = [];
-  await few(list.files, async (e) => {
-    const f = mine.get(e.id);
-    const at = entryAt(e);
-    const over = (id: string) => Math.max(at, e.notedAt ?? 0) <= Math.max(here.gone[id] ?? 0, list.gone[id] ?? 0);
-    const want = f ? at > drawnAt(f) || (at !== base[e.id] && at !== drawnAt(f)) : !over(e.id);
-    let inside: Partial<StudioFile> | null = f ?? { source: '' };
-    if (want) {
-      const blob = present && !present.has(e.drive) ? null : await api.read(e.drive);
-      inside = blob && (await opened(blob).catch((x) => (x instanceof OldStudioError ? Promise.reject(x) : null)));
-      if (!inside) return; // gone from Drive: what's here stays, and goes up again
-    }
+  // (What it's filed under comes from the list; what's in it from its .mot.)
+  const withNotes = (inside: Partial<StudioFile>, e: Entry): StudioFile => {
     const { drive: _drive, size: _size, sent: _sent, ...notes } = e;
     void [_drive, _size, _sent];
-    // (What it's filed under comes from the list; what's in it from its .mot.)
     const bare: Partial<StudioFile> = { ...inside };
     for (const k of [...NOTES, 'notedAt', 'updatedAt', 'savedAt'] as const) delete bare[k];
-    files.push(fileFromBackup({ ...bare, ...notes } as StudioFile, owner));
-  });
-  return mergeIn(owner, here, { files, projects: projectsFrom(list.projects, owner), gone: list.gone });
+    return fileFromBackup({ ...bare, ...notes } as StudioFile, owner);
+  };
+  const files: StudioFile[] = [];
+  const fetch: Entry[] = [];
+  for (const e of list.files) {
+    const f = mine.get(e.id);
+    const at = entryAt(e);
+    const over = Math.max(at, e.notedAt ?? 0) <= Math.max(here.gone[e.id] ?? 0, list.gone[e.id] ?? 0);
+    const want = f ? f.arriving || at > drawnAt(f) || (at !== base[e.id] && at !== drawnAt(f)) : !over;
+    if (!want) {
+      if (f) files.push(withNotes(f, e));
+      continue;
+    }
+    if (present && !present.has(e.drive)) continue; // gone from Drive: what's here stays, and goes up again
+    fetch.push(e);
+    if (!f) files.push({ ...withNotes({ source: '' }, e), arriving: true });
+  }
+  let pulled = await mergeIn(owner, here, { files, projects: projectsFrom(list.projects, owner), gone: list.gone });
+  onListed?.();
+
+  const left = [...fetch];
+  const next = () => {
+    const i = left.findIndex((e) => wanted.has(e.id));
+    return i >= 0 ? left.splice(i, 1)[0] : left.shift();
+  };
+  let landed: StudioFile[] = [];
+  let landing = Promise.resolve();
+  const land = () =>
+    (landing = landing.then(async () => {
+      if (!landed.length) return;
+      const batch = landed;
+      landed = [];
+      pulled += await mergeIn(owner, await localSide(owner), { files: batch, projects: [], gone: {} });
+    }));
+  await Promise.all(
+    Array.from({ length: Math.min(4, left.length) }, async () => {
+      for (let e = next(); e !== undefined; e = next()) {
+        const blob = await api.read(e.drive);
+        const inside = blob && (await opened(blob).catch((x) => (x instanceof OldStudioError ? Promise.reject(x) : null)));
+        if (!inside) {
+          // Gone from Drive meanwhile: what was here stays (and goes up again); one only waited for is nothing.
+          if (!mine.has(e.id)) await dropArriving(owner, e.id);
+          continue;
+        }
+        landed.push(withNotes(inside, e));
+        void land();
+      }
+    }),
+  );
+  await land();
+  return pulled;
 }
 
 /** Fonts an earlier Studio put in Drive come to this computer one last time; then they leave Drive. */

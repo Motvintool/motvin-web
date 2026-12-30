@@ -1692,9 +1692,7 @@ body .mvs-app .mvs-viewport .mvs-canvas .mvs-typing-hit { cursor: text; }
 .mvs-caret { stroke-width: 1.5; animation: mvs-caret 1.06s steps(1) infinite; }
 @keyframes mvs-caret { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0; } }
 
-/* Outline view (⌘Y): every path as a thin line, no fills, like Illustrator's. */
-.mvs-canvas.is-outline .mvs-art,
-.mvs-canvas.is-outline .mvs-art * { fill: none !important; stroke: var(--mvs-ink) !important; stroke-width: 1px !important; vector-effect: non-scaling-stroke; opacity: 1 !important; visibility: visible; }
+/* (Outline view, ⌘Y, is drawn by the graphics card: see SceneOptions.outline.) */
 
 .mvs-app .mvs-dropper { display: grid; place-items: center; width: 28px; padding: 0; }
 
@@ -2640,6 +2638,11 @@ html[data-studio-theme='dark'] .mvs-app .mvs-perf-pop { --perf-warn: #fbbf24; }
    them, the editor's SVG (outlines, boxes, handles) on top (.mvs-world > .mvs-canvas is z-index 1). */
 .mvs-app .mvs-canvas-under { position: absolute; left: 0; top: 0; display: block; overflow: visible; pointer-events: none; color: var(--mvs-ink); }
 .mvs-app .mvs-gl-art { position: absolute; left: 0; top: 0; pointer-events: none; }
+/* No WebGL 2: the note in place of the editor. */
+.mvs-app .mvs-no-gpu { position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; padding: 24px; background: var(--mvs-field); color: var(--mvs-ink); pointer-events: auto; }
+.mvs-app .mvs-no-gpu-card { max-width: 360px; text-align: center; }
+.mvs-app .mvs-no-gpu-card h2 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
+.mvs-app .mvs-no-gpu-card p { margin: 0 0 16px; font-size: 13px; color: var(--mvs-muted); line-height: 1.5; }
 /* Both art layers sit under the editor's SVG; the rule above (`.mvs-world > :not(…)` z-index 2) would lift them over it. */
 .mvs-app .mvs-world > .mvs-canvas-under,
 .mvs-app .mvs-world > .mvs-gl-art { z-index: 0; }

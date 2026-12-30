@@ -521,7 +521,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
             {files.map((f) => (
               <article
                 key={f.id}
-                className={`sth-card${menuFor === f.id ? ' is-menu' : ''}`}
+                className={`sth-card${menuFor === f.id ? ' is-menu' : ''}${f.arriving ? ' is-arriving' : ''}`}
                 tabIndex={0}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && e.target === e.currentTarget && view !== 'trash') open(f);
@@ -539,7 +539,9 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                   onClick={() => (view === 'trash' ? setMenuFor(f.id) : open(f))}
                   aria-label={`Open ${f.name}`}
                 >
-                  {thumbs.get(f.id)?.url ? (
+                  {f.arriving ? (
+                    <span className="sth-thumb-wait" aria-label="Coming from Google Drive" />
+                  ) : thumbs.get(f.id)?.url ? (
                     // eslint-disable-next-line @next/next/no-img-element -- local SVG preview (data URL)
                     <img src={thumbs.get(f.id)!.url!} alt="" />
                   ) : (
@@ -583,7 +585,11 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                       </h3>
                     )}
                     <p>
-                      {view === 'trash' ? `Deleted ${relTime(f.trashedAt ?? f.updatedAt)}` : `Edited ${relTime(f.updatedAt)}`}
+                      {f.arriving
+                        ? 'Coming from Google Drive…'
+                        : view === 'trash'
+                          ? `Deleted ${relTime(f.trashedAt ?? f.updatedAt)}`
+                          : `Edited ${relTime(f.updatedAt)}`}
                       {!projectId && view !== 'trash' && f.projectId && projects.find((p) => p.id === f.projectId)
                         ? ` · ${projects.find((p) => p.id === f.projectId)!.name}`
                         : ''}

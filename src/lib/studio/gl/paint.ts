@@ -24,10 +24,14 @@ export type PaintFill =
       m: Matrix;
       /** What the stops and spread are, for sharing one strip on the card. */
       key: string;
+      /** A radial gradient's focal point and radius, in its space (the centre at 0, the edge at 1), when off the centre. */
+      focal?: [number, number, number];
     }
   | {
       kind: 'image';
       href: string;
+      /** Drawn pixel for pixel, never smoothed (the pixel preview). */
+      sharp?: true;
       /** The picture's box in its own units (its fit is worked out in these). */
       boxW: number;
       boxH: number;
@@ -147,6 +151,7 @@ export function paintFill(
     const W = userSpace ? view.w : 1;
     const H = userSpace ? view.h : 1;
     let space: Matrix;
+    let focal: [number, number, number] | null = null;
     if (ref.tag === 'linearGradient') {
       const x1 = len(attrs.x1, 0, W);
       const y1 = len(attrs.y1, 0, H);
@@ -166,13 +171,29 @@ export function paintFill(
       const fx = len(attrs.fx, cx, W);
       const fy = len(attrs.fy, cy, H);
       const fr = len(attrs.fr, 0, R);
-      // A focal point off the centre bends the rings: not drawn on the card yet.
-      if (Math.abs(fx - cx) > 1e-6 * Math.max(1, r) || Math.abs(fy - cy) > 1e-6 * Math.max(1, r) || fr > 1e-9) throw new PaintUnsupported('focal point');
       if (r <= 0) space = [0, 0, 0, 0, 1, 0];
-      else space = [1 / r, 0, 0, 1 / r, -cx / r, -cy / r];
+      else {
+        space = [1 / r, 0, 0, 1 / r, -cx / r, -cy / r];
+        // A focal point off the centre (or a focal radius) bends the rings: solved in the shader (see ArtLayer).
+        const ur = Math.max(0, fr / r);
+        let [ux, uy] = [(fx - cx) / r, (fy - cy) / r];
+        if (Math.abs(ux) > 1e-6 || Math.abs(uy) > 1e-6 || ur > 1e-9) {
+          // Browsers keep a focal point just inside the edge (SVG 1.1), when it has no radius of its own.
+          const d = Math.hypot(ux, uy);
+          if (ur <= 1e-9 && d > 0.99) [ux, uy] = [(ux * 0.99) / d, (uy * 0.99) / d];
+          focal = [ux, uy, Math.min(ur, 1)];
+        }
+      }
     }
-    const key = `${ref.tag}|${spread}|${list.map((s) => `${s.offset}:${s.color.join(',')}`).join(';')}`;
-    return { kind: ref.tag === 'linearGradient' ? 'linear' : 'radial', stops: list, spread, m: multiply(space, multiply(toGrad, toLocal)), key };
+    const key = `${ref.tag}|${spread}|${focal ? focal.join(',') : ''}|${list.map((s) => `${s.offset}:${s.color.join(',')}`).join(';')}`;
+    return {
+      kind: ref.tag === 'linearGradient' ? 'linear' : 'radial',
+      stops: list,
+      spread,
+      m: multiply(space, multiply(toGrad, toLocal)),
+      key,
+      ...(focal ? { focal } : {}),
+    };
   }
   if (ref.tag === 'pattern') {
     const a = own(ref);

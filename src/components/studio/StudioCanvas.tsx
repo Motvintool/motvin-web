@@ -81,7 +81,7 @@ import type { Guides } from '@/lib/studio/guides';
 import { handleSize, handleView } from '@/lib/studio/handleView';
 import { GlHandles, type GlHandlesApi } from './GlHandles';
 import { sideOf, strokeReach, type Piece as DrawnPiece } from '@/lib/studio/strokeSide';
-import { placedTransform, renderChildren, renderPiece, rootLook, ShapeGeometry } from './renderTree';
+import { placedTransform, rootLook, ShapeGeometry } from './renderTree';
 import type { splitPreview } from '@/lib/studio/edit';
 import { CutMark, VectorLayer, type VectorTool } from './VectorLayer';
 import { evenSpacing, nearestOnLines, wallsOf, type Box, type Gap } from '@/lib/studio/snap';
@@ -100,8 +100,8 @@ import { boolOf } from '@/lib/studio/boolLive';
 import { parseTransform } from '@/lib/studio/transform';
 import { GlArt, type GlArtHub, type GlArtScene } from './GlArt';
 import { GlOutlines, type GlOutlineItem } from './GlOutlines';
-import { cutLayers, planLayers, type Area, type SceneOptions } from '@/lib/studio/gl/scene';
-import { maskLayersIn } from '@/lib/studio/warp';
+import { cutLayers, picturePaint, planLayers, type Area, type SceneOptions } from '@/lib/studio/gl/scene';
+import { maskLayersIn, type LiveEffect } from '@/lib/studio/warp';
 import { flushSync } from 'react-dom';
 import { setDragShift } from './dragShift';
 import { gridPreview, noGridPreview, subscribeGridPreview } from './gridPreview';
@@ -398,7 +398,7 @@ type Props = {
   /** Component sets here (`ids`: this drawing's shapes in it): what's dragged in one lines up with its sides and middle. */
   sets?: { key: string; rect: Box; look?: SetLook; radius: number; angle: number; page: Box; ids: number[] }[];
   /** The open free layer is a variant of a set drawn as one: its opacity and effects. */
-  groupLook?: { opacity: number; filter: DrawnPiece | null };
+  groupLook?: { opacity: number; filter: DrawnPiece | null; effects: LiveEffect[] };
   /** A free layer: the other layers and artboards on the canvas, in its units, to line up with. */
   around?: Box[];
   /** A press on a component's name: true when it opened for typing (a double-click). */
@@ -450,7 +450,6 @@ function flipped(source: string, ids: number[], flips: { h: boolean; v: boolean 
 
 export function StudioCanvas({
   freeLayer = false,
-  artUnder = false,
   measureTo = null,
   cropGhost = null,
   onCropScale,
@@ -715,12 +714,14 @@ export function StudioCanvas({
 
   const selected = useMemo(() => new Set(selection.ids), [selection.ids]);
   const [glOk, setGlOk] = useState(true);
-  const glLost = useCallback(() => setGlOk(false), []);
+  const glDotsLost = useCallback(() => setGlOk(false), []);
   const glApi = useRef<GlHandlesApi | null>(null);
-  // The drawing itself on the graphics card (see GlArt); the SVG draws it again if the card can't.
-  // `mvs-gl-art` = off in this browser's storage keeps the SVG drawing (to compare, or if a card draws wrongly).
-  const [glArtOk, setGlArtOk] = useState(() => typeof localStorage === 'undefined' || localStorage.getItem('mvs-gl-art') !== 'off');
-  const glArtLost = useCallback(() => setGlArtOk(false), []);
+  // The drawing itself on the graphics card (see GlArt), like Figma: the only way it's drawn. Without WebGL 2 (or
+  // once the card is lost) the editor gives way to a note: turn hardware acceleration on and reload.
+  const [glLost, setGlLost] = useState(false);
+  const glArtLost = useCallback(() => setGlLost(true), []);
+  // Whether this browser has WebGL 2 at all, asked once on the page (the server has no card to ask).
+  const glHere = useSyncExternalStore(noSubscribe, hasWebgl2, () => true);
   // The card layers on screen, slid together while shapes are dragged.
   const [glHub] = useState<GlArtHub>(() => new Set());
   // What currentColor means on the canvas (the theme's ink), read from the page; again when the theme changes.
@@ -2507,24 +2508,34 @@ export function StudioCanvas({
   // The detail the card draws now. A new one (zoomed, or moved round a heavy drawing zoomed in) is cut in the
   // background a few milliseconds a frame, like Figma's tiles, while this one shows; then taken up at once.
   const [glCut, setGlCut] = useState<GlCut>(() => ({ tol: wantTol, near: null, forTol: wantTol, forNear: null }));
+  // (Only a drawing with a stroke that keeps its width on screen, or the outline view, is cut again as the zoom changes.)
+  const glZoom = outlineView || doc.source.includes('non-scaling-stroke') ? 1 / Math.max(1e-9, hitUnit) : 0;
+  // (The curves' detail is a quarter of a screen pixel, so the pictures' pixels per unit follow from it: twice the
+  // screen's, as the detail lags the zoom by up to a step.)
   const cutOpts = (c: Pick<GlCut, 'tol' | 'near'>): SceneOptions => ({
     tol: c.tol,
+    sharp: (typeof devicePixelRatio === 'number' ? devicePixelRatio : 1) / (2 * c.tol),
     color: cssColor,
     currentColor: ink ?? '#000',
+    ...(glZoom ? { zoom: glZoom } : {}),
+    ...(outlineView ? { outline: ink ?? '#000' } : {}),
+    ...(groupLook ? { wrapAll: { opacity: groupLook.opacity, effects: groupLook.effects } } : {}),
     ...(c.near ? { near: c.near, farTol: c.tol * 16 } : {}),
   });
   // The drawing at that detail, built when the file changes (only changed shapes are cut again) or the detail does.
   const glFull = useMemo((): ReturnType<typeof planParts> => {
-    if (!glArtOk) return { off: 'switched off' };
     if (!doc.root) return { off: 'empty' };
-    if (pixelImage) return { off: 'pixel preview' };
-    if (outlineView) return { off: 'outline view' };
-    if (groupLook || setWraps(doc).some((w) => !w.plain)) return { off: 'a component set drawn as one' };
     if (!inBrowser) return { off: 'server' };
-    if (ink === null && doc.source.includes('currentColor')) return { off: 'reading colours' };
+    // The theme's ink isn't read yet: nothing for a frame, rather than currentColor shapes in the wrong colour.
+    if (ink === null && doc.source.includes('currentColor')) return { parts: [], triangles: 0 };
+    // The pixel preview: the browser's picture of the drawing at its pixel size, pixel for pixel.
+    if (pixelImage) {
+      const p = picturePaint(pixelImage, [vx, vy, vw, vh], true);
+      return p ? { parts: [{ gpu: { paints: [p], clipped: 1 }, key: 'px' }], triangles: 2 } : { off: 'pixel preview' };
+    }
     return planParts(doc, doc.root, cutOpts(glCut), offFrame, clipOn);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- cutOpts reads only glCut and ink
-  }, [doc, glArtOk, pixelImage, outlineView, ink, glCut, offFrame, clipOn, inBrowser, groupLook]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cutOpts reads only glCut, ink, glZoom, outlineView and groupLook
+  }, [doc, pixelImage, outlineView, ink, glCut, offFrame, clipOn, inBrowser, groupLook, glZoom, vx, vy, vw, vh]);
   // The next detail, cut in the background: all of it in full; too much for the card, full detail only around the
   // view (like Figma; the rest, off screen, coarser); still too much, coarser all round. A heavy drawing that fits
   // isn't cut again when it's panned.
@@ -2569,10 +2580,10 @@ export function StudioCanvas({
     if ('off' in glFull) return glFull;
     if (glFull.triangles <= GL_ART_MAX_TRIANGLES) return { parts: glFull.parts };
     let plan: ReturnType<typeof planParts> = glFull;
-    for (let tol = glCut.tol * 2, tries = 0; 'triangles' in plan && plan.triangles > GL_ART_MAX_TRIANGLES && tries < 12; tol *= 2, tries++)
+    for (let tol = glCut.tol * 2, tries = 0; 'triangles' in plan && plan.triangles > GL_ART_MAX_TRIANGLES && tries < 24; tol *= 2, tries++)
       plan = planParts(doc, doc.root!, cutOpts({ tol, near: glCut.near }), offFrame, clipOn);
     if ('off' in plan) return plan;
-    if (plan.triangles > GL_ART_MAX_TRIANGLES) return { off: 'too many triangles' };
+    // (Still too many at the coarsest cut: drawn all the same; the card is all there is.)
     return { parts: plan.parts };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- cutOpts reads only its argument and ink
   }, [glFull, doc, glCut, ink, offFrame, clipOn]);
@@ -2624,23 +2635,6 @@ export function StudioCanvas({
     if (svg) svg.mvsShapeAt = (x, y) => shapeAtRef.current(x, y);
     if (svg) svg.mvsShapesAt = (x, y) => shapesAtRef.current(x, y);
   }, []);
-  // The layers the SVG draws between the card's: built when the file changes, like `art`.
-  const islands = useMemo(
-    () =>
-      glPlan && doc.root
-        ? glPlan.map((p) => ('svg' in p ? renderChildren(doc, doc.root!, `i${p.key}`, (id) => p.svg.has(id) || ART_DEFS.has(doc.nodes[id].tag), true) : null))
-        : [],
-    [doc, glPlan],
-  );
-  // The drawing only changes with the file: built once, so zooming and panning a 15,000-shape file skip it.
-  const art = useMemo(
-    () => (doc.root && !glPlan ? renderChildren(doc, doc.root, 'n', clipOn && offFrame.size ? (id) => !offFrame.has(id) : undefined, true) : null),
-    [doc, clipOn, offFrame, glPlan],
-  );
-  const artOutside = useMemo(
-    () => (doc.root && clipOn && offFrame.size && !glPlan ? renderChildren(doc, doc.root, 'o', (id) => offFrame.has(id), true) : null),
-    [doc, clipOn, offFrame, glPlan],
-  );
   // A fresh key per selection: React then builds the picked outlines off-page and adds them in one go. Adding thousands
   // into a live group one by one (Select all on a huge file) costs React a walk over the rest for each one.
   const selKey = selectionKey(selected);
@@ -2835,65 +2829,27 @@ export function StudioCanvas({
     </>
   );
 
-  const drawing = (
-    <>
-      <g clipPath={clipOn ? `url(#${frameClip})` : undefined} pointerEvents="none">
-        {pixelImage ? (
-          <image href={pixelImage} x={vx} y={vy} width={vw} height={vh} preserveAspectRatio="none" className="mvs-pixel-preview" />
-        ) : (
-          <g {...look} className="mvs-art" pointerEvents="none">
-            {groupLook ? (
-              <>
-                {groupLook.filter && renderPiece(groupLook.filter, 'gf')}
-                <g opacity={groupLook.opacity} filter={groupLook.filter ? 'url(#set-open-fx)' : undefined}>
-                  {art}
-                </g>
-              </>
-            ) : (
-              art
-            )}
-          </g>
-        )}
-      </g>
-      {clipOn && offFrame.size > 0 && (
-        // Layers wholly off the artboard sit on the canvas, like a Figma layer dragged out of its frame: shown
-        // in full, never clipped (the exported SVG still crops to the artboard).
-        <g {...look} className="mvs-art-outside" pointerEvents="none">
-          {artOutside}
-        </g>
-      )}
-    </>
-  );
-  const lowArt = artUnder && !outlineView && !glPlan;
-
   return (
     <>
       <svg className="mvs-canvas-under" style={svgStyle} viewBox={svgViewBox} aria-hidden="true">
         {underArt}
       </svg>
-      {lowArt && doc.root && (
-        <svg className="mvs-canvas-under" style={svgStyle} viewBox={svgViewBox} aria-hidden="true">
-          {drawing}
-        </svg>
-      )}
-      {glPlan?.map((p, i) =>
+      {glPlan?.map((p) =>
         'gpu' in p ? (
           <GlArt key={p.key} svgRef={svgRef} scene={p.gpu} clip={clipOn ? [vx, vy, vw, vh] : null} hub={glHub} onLost={glArtLost} onSettle={onGlSettle} />
-        ) : (
-          // A layer the card can't draw (an effect, a mask…), drawn by the SVG in its place.
-          <svg key={p.key} className="mvs-canvas-under mvs-canvas-island" style={svgStyle} viewBox={svgViewBox} aria-hidden="true">
-            {p.clip && (
-              <clipPath id={`${frameClip}-${p.key}`}>
-                <rect x={vx} y={vy} width={vw} height={vh} />
-              </clipPath>
-            )}
-            <g clipPath={p.clip ? `url(#${frameClip}-${p.key})` : undefined} pointerEvents="none">
-              <g {...look} className="mvs-art" pointerEvents="none">
-                {islands[i]}
-              </g>
-            </g>
-          </svg>
-        ),
+        ) : null,
+      )}
+      {(glLost || !glHere) && (
+        // No WebGL 2 (or the card was lost): the drawing can't be shown, so the editor steps aside, like Figma's note.
+        <div className="mvs-no-gpu" role="alert">
+          <div className="mvs-no-gpu-card">
+            <h2>Motvin Studio needs your graphics card</h2>
+            <p>Turn on hardware acceleration in your browser&apos;s settings, then reload this page.</p>
+            <button type="button" className="mvs-btn mvs-btn-primary" onClick={() => location.reload()}>
+              Reload
+            </button>
+          </div>
+        </div>
       )}
       {glPlan && !wholeSet && outlineItems.length > 0 && (
         <GlOutlines svgRef={svgRef} items={outlineItems} unit={hitUnit} hub={glHub} component={!!selComponent} onLost={glArtLost} />
@@ -2901,7 +2857,7 @@ export function StudioCanvas({
       <svg
         ref={svgRef}
         // Who draws the art: "gpu", or why the SVG does (for the Performance panel and tests).
-        data-gl-art={'off' in glArtState ? glArtState.off : glArtState.parts.length > 1 ? `gpu+svg ${glArtState.parts.length}` : 'gpu'}
+        data-gl-art={glLost || !glHere ? 'no webgl2' : 'off' in glArtState ? glArtState.off : 'gpu'}
         className={`mvs-canvas${tool === 'pen' ? ' is-pen' : ''}${tool === 'text' ? ' is-text' : ''}${isFree(tool) || tool === 'curve' ? ' is-pen' : ''}${outlineView ? ' is-outline' : ''}${isDraw(tool) ? ' is-draw' : ''}${vt ? ` is-v-${vt}` : ''}`}
         style={svgStyle}
         viewBox={svgViewBox}
@@ -2997,7 +2953,6 @@ export function StudioCanvas({
             <clipPath id={frameClip}>
               <rect x={vx} y={vy} width={vw} height={vh} />
             </clipPath>
-            {!lowArt && drawing}
           </>
         )}
         {previewMask && (
@@ -3351,7 +3306,7 @@ export function StudioCanvas({
               unit={hitUnit}
               passive={handlesPassive}
               apiRef={glApi}
-              onLost={glLost}
+              onLost={glDotsLost}
             />
           ) : (
             pointShapes.map((n) => (
@@ -3445,13 +3400,19 @@ function sameSpacing(doc: SvgDoc, ids: number[], tol: number) {
 
 /** A run of top-level layers: drawn by one card layer, or by an SVG layer between them (see glArtState). */
 type ArtPart = { gpu: GlArtScene; key: string } | { svg: Set<number>; clip: boolean; key: string };
-/** Most card layers on screen at once (each is a canvas and a WebGL context of its own). */
-const GL_ART_MAX_CARDS = 4;
-/** What the SVG layers between the card's need from the top of the file: its paints, clips and effects. */
-const ART_DEFS = new Set(['defs', 'linearGradient', 'radialGradient', 'pattern', 'clipPath', 'mask', 'filter']);
 /** Above this many triangles the drawing stays on the SVG (see glArtState). */
 const noSubscribe = () => () => {};
 const isBrowser = () => true;
+let webgl2: boolean | null = null;
+/** Whether the browser can draw with WebGL 2 (asked once; the context is given back at once). */
+const hasWebgl2 = () => {
+  if (webgl2 === null) {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    webgl2 = !!gl;
+    gl?.getExtension('WEBGL_lose_context')?.loseContext();
+  }
+  return webgl2;
+};
 const isServer = () => false;
 
 /** The detail the card's curves are cut to: how finely, and (zoomed into a heavy drawing) around where. */
@@ -3511,11 +3472,8 @@ function planParts(
       else parts.push({ gpu: { paints: l.gpu.paints, clipped: inFrame ? l.gpu.paints.length : 0 }, key: `g${parts.length}` });
     }
   }
-  const cards = parts.filter((p) => 'gpu' in p).length;
-  // Nothing for the card: the SVG draws it all, as before.
-  if (!cards) return { off: firstSvg ?? 'empty' };
-  // Each card layer is a canvas of its own: past a few, the SVG draws it all.
-  if (cards > GL_ART_MAX_CARDS) return { off: `${firstSvg} (too many mixed layers)` };
+  // (A layer the card can't draw at all is left out: the card is the only renderer, as in Figma.)
+  if (firstSvg) return { parts: parts.filter((p) => 'gpu' in p), triangles };
   return { parts, triangles };
 }
 

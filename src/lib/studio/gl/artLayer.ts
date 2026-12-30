@@ -16,7 +16,12 @@ import { effectsReach, FxPass, type Rect, type Target } from './fxPass';
 import { gradientStrip, imageFit } from './paint';
 import type { FxLayer, ScenePaint } from './scene';
 
-export const PAINT = { plain: 0, once: 1, nonzero: 2, evenodd: 3 } as const;
+/**
+ * How a paint is drawn: plain triangles; once (a see-through stroke, each pixel taken once); nonzero / evenodd (a fill
+ * by its rule through the stencil); inside / outside (a stroke kept to one side of its shape: the shape's windings go
+ * in the stencil first, then the stroke draws where they are, or aren't).
+ */
+export const PAINT = { plain: 0, once: 1, nonzero: 2, evenodd: 3, inside: 4, outside: 5 } as const;
 
 type Run = {
   first: number;
@@ -24,10 +29,16 @@ type Run = {
   mode: number;
   coverFirst: number;
   coverCount: number;
+  /** For a stroke on one side: the box to wipe the stencil with after, and the shape's fill rule. */
+  extraFirst: number;
+  extraCount: number;
+  evenOdd: boolean;
   clip: boolean;
   image?: ScenePaint['fill'] & { kind: 'image' };
   /** The layers it's drawn inside (see ScenePaint.fx), and their ids as text. */
   fx?: FxLayer[];
+  /** Drawn into the innermost masked layer's mask, not its picture (see FxLayer.mask). */
+  masker?: boolean;
   fxKey: string;
 };
 
@@ -37,8 +48,11 @@ type Run = {
  */
 type FxInfo = { layer: FxLayer; first: number; end: number; own: [number, number, number, number]; full: [number, number, number, number] };
 
-/** A layer being drawn into its own picture: where (`r`, device pixels), what its effects may cover (`cut`). */
-type Level = { info: FxInfo; t: Target | null; r: Rect; cut: Rect | null; clip: boolean; slid?: boolean };
+/**
+ * A layer being drawn into its own picture: where (`r`, device pixels), what its effects may cover (`cut`); for a
+ * masked layer, its mask's picture too (`mt`), and whether the mask is what's being drawn now (`masking`).
+ */
+type Level = { info: FxInfo; t: Target | null; r: Rect; cut: Rect | null; clip: boolean; slid?: boolean; mt: Target | null; masking: boolean };
 
 /** From this many layers with effects, a drawing keeps its drawn pictures too (each layer takes a few passes). */
 const KEEP_FX_FROM = 24;
@@ -156,13 +170,33 @@ in vec4 v_paint;
 uniform sampler2D u_grad;
 uniform float u_rows;
 uniform sampler2D u_img;
+uniform highp sampler2D u_foc;
 uniform vec4 u_fit;
 out vec4 o;
+// SVG's radial gradient with a focal point: the ring through p, from the focal circle (f, fr) out to the edge (0, 1).
+float conical(vec2 p, vec3 f) {
+  vec2 e = p - f.xy;
+  vec2 d = -f.xy;
+  float dr = 1.0 - f.z;
+  float a = dot(d, d) - dr * dr;
+  float b = dot(e, d) + f.z * dr;
+  float c = dot(e, e) - f.z * f.z;
+  if (abs(a) < 1e-6) return b != 0.0 ? c / (2.0 * b) : 0.0;
+  float disc = b * b - a * c;
+  if (disc < 0.0) return 0.0;
+  float q = sqrt(disc);
+  float t1 = (b + q) / a;
+  float t2 = (b - q) / a;
+  float t = max(t1, t2);
+  if (f.z + t * dr < 0.0) t = min(t1, t2);
+  return t;
+}
 void main() {
   float k = mod(v_paint.x, 10.0);
   if (k < 0.5) { o = v_col; return; }
   if (k < 2.5) {
-    float t = k < 1.5 ? v_paint.y : length(v_paint.yz);
+    vec4 foc = texelFetch(u_foc, ivec2(0, int(v_paint.w + 0.5)), 0);
+    float t = k < 1.5 ? v_paint.y : foc.w > 0.5 ? conical(v_paint.yz, foc.xyz) : length(v_paint.yz);
     float s = floor(v_paint.x / 10.0 + 0.01);
     t = s < 0.5 ? clamp(t, 0.0, 1.0) : s < 1.5 ? 1.0 - abs(mod(t, 2.0) - 1.0) : fract(t);
     o = texture(u_grad, vec2((t * 255.0 + 0.5) / 256.0, (v_paint.w + 0.5) / u_rows)) * v_col.a;
@@ -198,6 +232,12 @@ function compile(gl: WebGL2RenderingContext): WebGLProgram | null {
 /** How far a layer's effects reach past its shapes, in drawing units (x, y). */
 function reachOf(l: FxLayer): [number, number] {
   const r = effectsReach(l.effects);
+  // A background blur reads as far past the layer as it blurs (what it shows stays inside its shapes).
+  if (l.backdrop) {
+    const b = 3 * Math.max(l.backdrop.r, l.backdrop.to ?? 0) + (l.backdrop.glass ? l.backdrop.glass.deep : 0);
+    r.x += b;
+    r.y += b;
+  }
   return [r.x * l.unit + 1e-6, r.y * l.unit + 1e-6];
 }
 
@@ -208,6 +248,8 @@ export class ArtLayer {
   private ranges: { first: number; count: number }[] = [];
   private glideM: number[] | null = null;
   private gradTex: WebGLTexture;
+  /** Each strip's focal point (x, y, radius, 1) or none (0, 0, 0, 0), a row each, for the shader's conical solve. */
+  private focTex: WebGLTexture;
   private gradRows = 1;
   private pictures = new Map<string, Picture>();
   /** Which drawing is uploaded (a kept picture of an older one is stale). */
@@ -242,9 +284,11 @@ export class ArtLayer {
     private uTile: WebGLUniformLocation,
   ) {
     this.gradTex = gl.createTexture()!;
+    this.focTex = gl.createTexture()!;
     gl.useProgram(prog);
     gl.uniform1i(gl.getUniformLocation(prog, 'u_grad'), 0);
     gl.uniform1i(gl.getUniformLocation(prog, 'u_img'), 1);
+    gl.uniform1i(gl.getUniformLocation(prog, 'u_foc'), 2);
   }
 
   static create(canvas: HTMLCanvasElement): ArtLayer | null {
@@ -287,7 +331,7 @@ export class ArtLayer {
    */
   setScene(paints: ScenePaint[], clipped: number) {
     let n = 0;
-    for (const p of paints) n += (p.tris.length + (p.cover?.length ?? 0)) / 2;
+    for (const p of paints) n += (p.tris.length + (p.cover?.length ?? 0) + (p.extra?.length ?? 0)) / 2;
     const pos = new Float32Array(n * 2);
     const col = new Uint8Array(n * 4);
     const pnt = new Float32Array(n * 4);
@@ -297,6 +341,7 @@ export class ArtLayer {
     // One strip per different gradient.
     const rows = new Map<string, number>();
     const strips: Uint8Array[] = [];
+    const focals: number[] = [];
     const fxInfo = new Map<number, FxInfo>();
     // Each layer drawn as one picture, and the one it sits in.
     const inner = new Map<number, number>();
@@ -316,6 +361,7 @@ export class ArtLayer {
             r = strips.length;
             rows.set(fill.key, r);
             strips.push(gradientStrip(fill.stops));
+            focals.push(...(fill.focal ? [fill.focal[0], fill.focal[1], fill.focal[2], 1] : [0, 0, 0, 0]));
           }
           row = r;
         }
@@ -350,7 +396,9 @@ export class ArtLayer {
       const count = p.tris.length / 2;
       const coverFirst = p.cover ? put(p.cover, p.color, p.fill) : 0;
       const coverCount = p.cover ? p.cover.length / 2 : 0;
-      ranges.push({ first, count: count + coverCount });
+      const extraFirst = p.extra ? put(p.extra, p.color, p.fill) : 0;
+      const extraCount = p.extra ? p.extra.length / 2 : 0;
+      ranges.push({ first, count: count + coverCount + extraCount });
       const image = p.fill?.kind === 'image' ? p.fill : undefined;
       if (image) this.picture(image.href);
       const last = runs[runs.length - 1];
@@ -360,7 +408,7 @@ export class ArtLayer {
         let y0 = Infinity;
         let x1 = -Infinity;
         let y1 = -Infinity;
-        for (const t of [p.tris, p.cover])
+        for (const t of [p.tris, p.cover, p.extra])
           if (t)
             for (let j = 0; j < t.length; j += 2) {
               if (t[j] < x0) x0 = t[j];
@@ -370,8 +418,13 @@ export class ArtLayer {
             }
         for (const l of p.fx) {
           const f = fxInfo.get(l.id);
-          const end = first + count + coverCount;
-          if (!f) fxInfo.set(l.id, { layer: l, first, end, own: [x0, y0, x1, y1], full: [x0, y0, x1, y1] });
+          const end = first + count + coverCount + extraCount;
+          // A mask's shapes stretch the layer's run, not its box (a filter's region is the layer's own).
+          if (p.masker) {
+            if (!f)
+              fxInfo.set(l.id, { layer: l, first, end, own: [Infinity, Infinity, -Infinity, -Infinity], full: [Infinity, Infinity, -Infinity, -Infinity] });
+            else f.end = Math.max(f.end, end);
+          } else if (!f) fxInfo.set(l.id, { layer: l, first, end, own: [x0, y0, x1, y1], full: [x0, y0, x1, y1] });
           else {
             f.end = Math.max(f.end, end);
             f.own = [Math.min(f.own[0], x0), Math.min(f.own[1], y0), Math.max(f.own[2], x1), Math.max(f.own[3], y1)];
@@ -389,10 +442,26 @@ export class ArtLayer {
         !last.image &&
         last.clip === clip &&
         last.fxKey === fxKey &&
+        !!last.masker === !!p.masker &&
         last.first + last.count === first
       )
         last.count += count;
-      else runs.push({ first, count, mode: p.mode, coverFirst, coverCount, clip, image, fx: p.fx, fxKey });
+      else
+        runs.push({
+          first,
+          count,
+          mode: p.mode,
+          coverFirst,
+          coverCount,
+          extraFirst,
+          extraCount,
+          evenOdd: p.rule === 'evenodd',
+          clip,
+          image,
+          fx: p.fx,
+          fxKey,
+          masker: p.masker,
+        });
     });
     // Each layer's box takes in how far the effects of the layers inside it reach (innermost first).
     const depth = (id: number) => {
@@ -436,6 +505,17 @@ export class ArtLayer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    // The focal points, a row each (read by texel, so any filter will do).
+    const foc = new Float32Array(4 * this.gradRows);
+    foc.set(focals.slice(0, 4 * this.gradRows));
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.focTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, this.gradRows, 0, gl.RGBA, gl.FLOAT, foc);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.activeTexture(gl.TEXTURE0);
     // Pictures no longer used are let go.
     const used = new Set(paints.flatMap((p) => (p.fill?.kind === 'image' ? [p.fill.href] : [])));
     for (const [href, pic] of this.pictures)
@@ -459,6 +539,8 @@ export class ArtLayer {
     this.pictures.set(href, pic);
     const img = new Image();
     img.decoding = 'async';
+    // A picture from another site: asked for plainly, so the card may read it (one that says no stays blank).
+    if (!href.startsWith('data:')) img.crossOrigin = 'anonymous';
     img.src = href;
     const p = pic;
     img
@@ -865,7 +947,10 @@ export class ArtLayer {
     // Layers drawn as one picture, outermost first; what's drawn now goes into the innermost one's picture.
     const stack: Level[] = [];
     const into = () => {
-      for (let k = stack.length - 1; k >= 0; k--) if (stack[k].t) return stack[k].t;
+      for (let k = stack.length - 1; k >= 0; k--) {
+        if (stack[k].masking) return stack[k].mt;
+        if (stack[k].t) return stack[k].t;
+      }
       return base;
     };
     let clipOn = false;
@@ -879,6 +964,8 @@ export class ArtLayer {
       gl.bindVertexArray(this.vao);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.focTex);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.gradTex);
       gl.disable(gl.SCISSOR_TEST);
@@ -915,8 +1002,8 @@ export class ArtLayer {
       const info = this.fxInfo.get(layer.id)!;
       const fx = this.fx;
       const skip = !fx || stack.some((l) => !l.t);
-      if (skip) {
-        stack.push({ info, t: null, r: [0, 0, 0, 0], cut: null, clip: clipped });
+      if (skip || !Number.isFinite(info.own[0])) {
+        stack.push({ info, t: null, r: [0, 0, 0, 0], cut: null, clip: clipped, mt: null, masking: false });
         return;
       }
       const [rx, ry] = reachOf(layer);
@@ -946,21 +1033,82 @@ export class ArtLayer {
       const y0 = Math.floor(r[1] / 64) * 64;
       r = [x0, y0, Math.min(x0 + fx.max, Math.ceil(r[2])), Math.min(y0 + fx.max, Math.ceil(r[3]))];
       if (r[2] <= r[0] || r[3] <= r[1]) {
-        stack.push({ info, t: null, r, cut, clip: clipped });
+        stack.push({ info, t: null, r, cut, clip: clipped, mt: null, masking: false });
         return;
       }
       const t = fx.take(r[2] - r[0], r[3] - r[1], true, r[0], r[1]);
-      stack.push({ info, t, r, cut, clip: clipped, slid });
+      const mt = layer.mask || layer.backdrop ? fx.take(r[2] - r[0], r[3] - r[1], true, r[0], r[1]) : null;
+      stack.push({ info, t, r, cut, clip: clipped, slid, mt, masking: false });
       main();
     };
     const pop = () => {
       const l = stack.pop()!;
       const fx = this.fx;
-      if (!l.t || !fx) return;
+      if (!l.t || !fx) {
+        fx?.give(l.mt);
+        return;
+      }
+      const layer = l.info.layer;
       const src = fx.resolve(l.t, l.r);
       fx.give(l.t);
-      const out = fx.apply(src, l.r, l.info.layer, { ...view, glide: l.slid ? this.glideM : null }, pw, ph);
-      fx.put(out, l.r, l.info.layer.opacity, into(), pw, ph, l.cut);
+      let out = fx.apply(src, l.r, layer, { ...view, glide: l.slid ? this.glideM : null }, pw, ph);
+      let cut = l.cut;
+      if (layer.backdrop && l.mt) {
+        // What's behind, blurred, under the layer where its shapes are (then the layer itself over it).
+        const mk = fx.resolve(l.mt, l.r);
+        fx.give(l.mt);
+        const bd = layer.backdrop;
+        const zoom = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) * dpr;
+        const px = (n: number) => n * layer.unit * zoom;
+        const own = l.info.own;
+        const ob = toDevice(own, !!l.slid);
+        const line = bd.line
+          ? ([
+              ob[0] + bd.line[0] * (ob[2] - ob[0]),
+              ob[1] + bd.line[1] * (ob[3] - ob[1]),
+              ob[0] + bd.line[2] * (ob[2] - ob[0]),
+              ob[1] + bd.line[3] * (ob[3] - ob[1]),
+            ] as [number, number, number, number])
+          : undefined;
+        // (Device rows run upwards; the layer's line runs down its box, so its shares turn over.)
+        const dline = line ? ([line[0], ob[3] - (line[1] - ob[1]), line[2], ob[3] - (line[3] - ob[1])] as [number, number, number, number]) : undefined;
+        const glass = bd.glass
+          ? {
+              ks: [0, 1, 2].map((i) => 1 / (1 - Math.min(0.6, bd.glass!.bend + (bd.glass!.split > 0 ? (i - 1) * bd.glass!.split : 0)) * 0.6)) as [
+                number,
+                number,
+                number,
+              ],
+              deep: px(bd.glass.deep),
+              centre: [(ob[0] + ob[2]) / 2, (ob[1] + ob[3]) / 2] as [number, number],
+            }
+          : null;
+        fx.backdrop(
+          mk,
+          l.r,
+          into(),
+          pw,
+          ph,
+          cut,
+          { fill: bd.fill, board: toDevice(bd.board, false), sigma: px(bd.r), ...(bd.to !== undefined ? { sigma2: px(bd.to), line: dline } : {}) },
+          glass,
+        );
+        fx.give(mk);
+      } else if (layer.mask && l.mt) {
+        // Seen through its mask (after its effects, before its opacity, as SVG does), inside the mask's area.
+        const mk = fx.resolve(l.mt, l.r);
+        fx.give(l.mt);
+        const seen = fx.masked(out, mk, l.r, layer.mask.kind, pw, ph);
+        if (out !== src) fx.give(out);
+        fx.give(mk);
+        out = seen;
+        if (layer.mask.area) {
+          const ar = toDevice(layer.mask.area, !!l.slid);
+          cut = cut ? [Math.max(cut[0], ar[0]), Math.max(cut[1], ar[1]), Math.min(cut[2], ar[2]), Math.min(cut[3], ar[3])] : ar;
+        }
+      }
+      if (layer.blend) fx.blendPut(out, l.r, layer.opacity, into(), pw, ph, cut, layer.blend);
+      else fx.put(out, l.r, layer.opacity, into(), pw, ph, cut);
       if (out !== src) fx.give(out);
       fx.give(src);
       main();
@@ -981,6 +1129,24 @@ export class ArtLayer {
         while (stack.length < want.length) push(want[stack.length], run.clip);
         // A layer that can't show (off screen, or no effects on this card): nothing in it is drawn.
         if (stack.some((l) => !l.t)) continue;
+        // A mask's shapes go into the innermost masked layer's mask; anything else into the pictures.
+        let mi = -1;
+        if (run.masker)
+          for (let j = stack.length - 1; j >= 0; j--)
+            if (stack[j].info.layer.mask || stack[j].info.layer.backdrop) {
+              mi = j;
+              break;
+            }
+        if (run.masker && (mi < 0 || !stack[mi].mt)) continue;
+        let changed = false;
+        stack.forEach((l, j) => {
+          const want = j === mi;
+          if (l.masking !== want) {
+            l.masking = want;
+            changed = true;
+          }
+        });
+        if (changed) main();
       }
       const t = into();
       const wantClip = run.clip && !!board;
@@ -999,6 +1165,8 @@ export class ArtLayer {
         if (!pic?.tex) continue;
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, pic.tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, run.image.sharp ? gl.NEAREST : gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, run.image.sharp ? gl.NEAREST : gl.LINEAR_MIPMAP_LINEAR);
         gl.activeTexture(gl.TEXTURE0);
         gl.uniform4fv(this.uFit, imageFit(run.image.fit, run.image.boxW, run.image.boxH, pic.w, pic.h));
       }
@@ -1008,6 +1176,32 @@ export class ArtLayer {
         continue;
       }
       gl.enable(gl.STENCIL_TEST);
+      if (run.mode === PAINT.inside || run.mode === PAINT.outside) {
+        // The shape's windings into the stencil; the stroke where it's inside (or outside), each pixel once; then wiped.
+        gl.colorMask(false, false, false, false);
+        gl.stencilFunc(gl.ALWAYS, 0, 0xff);
+        if (run.evenOdd) gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
+        else {
+          gl.stencilOpSeparate(gl.FRONT, gl.KEEP, gl.KEEP, gl.INCR_WRAP);
+          gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.KEEP, gl.DECR_WRAP);
+        }
+        gl.drawArrays(gl.TRIANGLES, run.coverFirst, run.coverCount);
+        gl.colorMask(true, true, true, true);
+        if (run.mode === PAINT.inside) {
+          gl.stencilFunc(gl.NOTEQUAL, 0, 0xff);
+          gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
+        } else {
+          gl.stencilFunc(gl.EQUAL, 0, 0xff);
+          gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+        }
+        gl.drawArrays(gl.TRIANGLES, run.first, run.count);
+        gl.colorMask(false, false, false, false);
+        gl.stencilFunc(gl.ALWAYS, 0, 0xff);
+        gl.stencilOp(gl.ZERO, gl.ZERO, gl.ZERO);
+        gl.drawArrays(gl.TRIANGLES, run.extraFirst, run.extraCount);
+        gl.colorMask(true, true, true, true);
+        continue;
+      }
       if (run.mode === PAINT.once) {
         // Each pixel takes the stroke once, then the marks are wiped for the next shape.
         gl.stencilFunc(gl.EQUAL, 0, 0xff);
@@ -1061,6 +1255,7 @@ export class ArtLayer {
     gl.deleteBuffer(this.paint);
     gl.deleteBuffer(this.anchor);
     gl.deleteTexture(this.gradTex);
+    gl.deleteTexture(this.focTex);
     for (const pic of this.pictures.values()) if (pic.tex) gl.deleteTexture(pic.tex);
     this.pictures.clear();
     for (const k of Object.values(this.kept)) if (k && !k.big) gl.deleteTexture(k.tex);

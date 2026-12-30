@@ -1621,22 +1621,27 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   // Another tab of this browser saved this file: shown here when nothing's changed here, else kept in Version history
   // (the same as a change from another computer), so two tabs never silently write over each other.
   const knownAt = useRef(0);
-  useEffect(
-    () =>
-      onFilesChange((from) => {
-        if (from !== 'tab') return;
-        void getFile(file.owner, file.id).then((f) => {
-          // (The first time, the saved time is the one this tab opened with: only a later one is news.)
-          if (!knownAt.current && f) knownAt.current = Math.max(f.updatedAt, Date.now() - 1);
+  useEffect(() => {
+    // The saved time this tab opened with, read right away: only a later one is news (read on the first change
+    // instead, the other tab's first save was taken for it and never shown).
+    const seeded = knownAt.current
+      ? Promise.resolve()
+      : getFile(file.owner, file.id).then((f) => {
+          if (!knownAt.current) knownAt.current = f?.updatedAt ?? Date.now();
+        });
+    return onFilesChange((from) => {
+      if (from !== 'tab') return;
+      void seeded
+        .then(() => getFile(file.owner, file.id))
+        .then((f) => {
           if (!f || f.trashedAt !== null || f.updatedAt <= knownAt.current) return;
           knownAt.current = f.updatedAt;
           if (keyNowRef.current === savedRef.current) return onNewer?.();
           void saveVersion({ fileId: f.id, name: 'From another tab', ...asVersion(f) });
           flash('Another tab’s copy is in Version history');
         });
-      }),
-    [file, flash, onNewer],
-  );
+    });
+  }, [file, flash, onNewer]);
   useEffect(
     () =>
       onFilesSynced(({ ids, redrawn }) => {

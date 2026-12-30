@@ -38,7 +38,8 @@ void main() {
 }`;
 
 // Modes: 0 copy (× u_alpha), 1 blur along u_dir, 2 grow (u_alpha > 0) or shrink the alpha, 3 glow, 4 drop shadow,
-// 5 inner shadow, 6 noise, 7 texture. A is the picture so far, B the blurred alpha, S the layer as drawn. Noise and
+// 5 inner shadow, 6 noise, 7 texture, 8 mask (A seen through B's alpha, or its luminance when u_alpha is 0),
+// 9 blend (A × u_alpha laid over the backdrop B in the mode u_blend, as CSS compositing defines them). A is the picture so far, B the blurred alpha, S the layer as drawn. Noise and
 // texture use SVG's own turbulence (feTurbulence, as the SVG spec writes it, from the same seed), worked out at each
 // pixel's place in the layer's own units, so the grain is the one the exported SVG shows.
 const FS = `#version 300 es
@@ -64,7 +65,52 @@ uniform vec4 u_fwd;
 uniform float u_freq;
 uniform int u_oct;
 uniform float u_clip;
+uniform int u_blend;
+uniform mat4 u_m4;
+uniform vec4 u_k4;
 out vec4 o;
+float lum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+vec3 clipColor(vec3 c) {
+  float l = lum(c);
+  float n = min(c.r, min(c.g, c.b));
+  float x = max(c.r, max(c.g, c.b));
+  if (n < 0.0) c = l + (c - l) * l / max(l - n, 1e-6);
+  if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(x - l, 1e-6);
+  return c;
+}
+vec3 setLum(vec3 c, float l) { return clipColor(c + (l - lum(c))); }
+float sat(vec3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }
+vec3 setSat(vec3 c, float s) {
+  float mx = max(c.r, max(c.g, c.b));
+  float mn = min(c.r, min(c.g, c.b));
+  if (mx <= mn) return vec3(0.0);
+  return (c - mn) * s / (mx - mn);
+}
+float sep(int mode, float b, float s) {
+  if (mode == 1) return b * s;
+  if (mode == 2) return b + s - b * s;
+  if (mode == 3) return b <= 0.5 ? s * 2.0 * b : s + (2.0 * b - 1.0) - s * (2.0 * b - 1.0);
+  if (mode == 4) return min(b, s);
+  if (mode == 5) return max(b, s);
+  if (mode == 6) return b == 0.0 ? 0.0 : s >= 1.0 ? 1.0 : min(1.0, b / (1.0 - s));
+  if (mode == 7) return b >= 1.0 ? 1.0 : s <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - b) / s);
+  if (mode == 8) return s <= 0.5 ? b * 2.0 * s : b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0);
+  if (mode == 9) {
+    if (s <= 0.5) return b - (1.0 - 2.0 * s) * b * (1.0 - b);
+    float d = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b);
+    return b + (2.0 * s - 1.0) * (d - b);
+  }
+  if (mode == 10) return abs(b - s);
+  if (mode == 11) return b + s - 2.0 * b * s;
+  return s;
+}
+vec3 blendOf(int mode, vec3 b, vec3 s) {
+  if (mode == 12) return setLum(setSat(s, sat(b)), lum(b));
+  if (mode == 13) return setLum(setSat(b, sat(s)), lum(b));
+  if (mode == 14) return setLum(s, lum(b));
+  if (mode == 15) return setLum(b, lum(s));
+  return vec3(sep(mode, b.r, s.r), sep(mode, b.g, s.g), sep(mode, b.b, s.b));
+}
 vec2 grad(int ch, int i) {
   vec4 t = texelFetch(u_noise, ivec2(i, ch / 2), 0);
   return ch % 2 == 0 ? t.xy : t.zw;
@@ -117,6 +163,50 @@ vec4 B(vec2 p) { return texture(u_b, (p - u_bm.xy) * u_bm.zw); }
 vec4 S(vec2 p) { return texture(u_s, (p - u_sm.xy) * u_sm.zw); }
 void main() {
   if (u_mode == 0) { o = A(v_px) * u_alpha; return; }
+  if (u_mode == 9) {
+    vec4 s = A(v_px) * u_alpha;
+    vec4 b = B(v_px);
+    vec3 cs = s.a > 0.0 ? s.rgb / s.a : vec3(0.0);
+    vec3 cb = b.a > 0.0 ? b.rgb / b.a : vec3(0.0);
+    vec3 mixed = (1.0 - b.a) * cs + b.a * blendOf(u_blend, cb, cs);
+    o = vec4(s.a * mixed + (1.0 - s.a) * b.rgb, s.a + b.a * (1.0 - s.a));
+    return;
+  }
+  if (u_mode == 10) {
+    // A colour matrix on straight colour, then premultiplied again.
+    vec4 c = A(v_px);
+    vec4 u = c.a > 0.0 ? vec4(c.rgb / c.a, c.a) : vec4(0.0);
+    vec4 r = clamp(u_m4 * u + u_k4, 0.0, 1.0);
+    o = vec4(r.rgb * r.a, r.a);
+    return;
+  }
+  if (u_mode == 11) { o = u_color; return; }
+  if (u_mode == 12) {
+    // Two pictures mixed along a line (a progressive blur), made more solid by u_alpha (SVG's slope on the alpha).
+    float t = clamp(dot(v_px, u_dir) + u_sigma, 0.0, 1.0);
+    vec4 r = mix(A(v_px), B(v_px), t) * u_alpha;
+    float a = min(1.0, r.a);
+    o = vec4(r.rgb * (r.a > 0.0 ? a / r.a : 0.0), a);
+    return;
+  }
+  if (u_mode == 13) {
+    // A glass's rim: what's behind pulled in towards the middle, each colour by its own amount, where the rim is
+    // (the shape's alpha less its shrunk, softened copy).
+    float rm = clamp(B(v_px).a - S(v_px).a, 0.0, 1.0);
+    vec2 d = v_px - u_off;
+    vec4 c0 = A(u_off + d / u_ux.x);
+    vec4 c1 = A(u_off + d / u_ux.y);
+    vec4 c2 = A(u_off + d / u_ux.z);
+    o = vec4(c0.r, c1.g, c2.b, (c0.a + c1.a + c2.a) / 3.0) * rm;
+    return;
+  }
+  if (u_mode == 8) {
+    vec4 mk = B(v_px);
+    // (Premultiplied: the luminance comes out already scaled by the mask's alpha, as SVG wants it.)
+    float k = u_alpha > 0.5 ? mk.a : dot(mk.rgb, vec3(0.2125, 0.7154, 0.0721));
+    o = A(v_px) * k;
+    return;
+  }
   if (u_mode == 1) {
     vec4 sum = vec4(0.0);
     float ws = 0.0;
@@ -172,6 +262,25 @@ void main() {
   o = e + c * (1.0 - e.a);
 }`;
 
+/** CSS blend modes as the shader numbers them (normal is 0). */
+const BLEND_MODES: Record<string, number> = {
+  multiply: 1,
+  screen: 2,
+  overlay: 3,
+  darken: 4,
+  lighten: 5,
+  'color-dodge': 6,
+  'color-burn': 7,
+  'hard-light': 8,
+  'soft-light': 9,
+  difference: 10,
+  exclusion: 11,
+  hue: 12,
+  saturation: 13,
+  color: 14,
+  luminosity: 15,
+};
+
 /** How far a layer's effects reach past its shapes, in its own units (a blur reaches about three deviations). */
 export function effectsReach(effects: CardEffect[]): { x: number; y: number } {
   let x = 0;
@@ -187,7 +296,7 @@ export function effectsReach(effects: CardEffect[]): { x: number; y: number } {
       const g = 3 * e.r + Math.max(0, e.spread);
       x += g + Math.abs(e.dx);
       y += g + Math.abs(e.dy);
-    }
+    } else if (e.kind === 'matrix') continue;
   }
   return { x, y };
 }
@@ -301,6 +410,9 @@ export class FxPass {
       'u_color',
       'u_off',
       'u_alpha',
+      'u_blend',
+      'u_m4',
+      'u_k4',
     ])
       this.u[n] = gl.getUniformLocation(prog, n);
     gl.useProgram(prog);
@@ -561,6 +673,18 @@ export class FxPass {
         cur = next;
         continue;
       }
+      if (e.kind === 'matrix') {
+        const v = e.values;
+        const prev = cur;
+        cur = this.step(prev, r, 1, pw, ph, () => {
+          gl.uniform1i(this.u.u_mode, 10);
+          // Column-major: each row of SVG's matrix is a row here too.
+          gl.uniformMatrix4fv(this.u.u_m4, false, [v[0], v[5], v[10], v[15], v[1], v[6], v[11], v[16], v[2], v[7], v[12], v[17], v[3], v[8], v[13], v[18]]);
+          gl.uniform4f(this.u.u_k4, v[4], v[9], v[14], v[19]);
+        });
+        if (prev !== src) this.give(prev);
+        continue;
+      }
       let shape = src;
       if (e.kind !== 'glow' && e.spread) shape = this.morph(src, r, (e.kind === 'soft' ? 1 : -1) * px(e.spread), pw, ph);
       const b = this.blur(shape, r, px(e.r), pw, ph);
@@ -631,6 +755,155 @@ export class FxPass {
         gl.uniform1f(this.u.u_clip, e.clip ? 1 : 0);
       }
     });
+  }
+
+  /** `src` seen through `mask` (both covering `r`): by the mask's alpha, or its luminance. */
+  masked(src: Target, mask: Target, r: Rect, kind: 'alpha' | 'luma', pw: number, ph: number): Target {
+    const gl = this.gl;
+    const out = this.step(src, r, 1, pw, ph, () => {
+      gl.uniform1i(this.u.u_mode, 8);
+      this.source(4, 'b', mask);
+      gl.uniform1f(this.u.u_alpha, kind === 'alpha' ? 1 : 0);
+    });
+    gl.activeTexture(gl.TEXTURE0);
+    return out;
+  }
+
+  /** What's already drawn in `box` of `into` (null: the canvas), as a picture to read. */
+  private copyOut(into: Target | null, box: Rect, pw: number, ph: number): Target {
+    const gl = this.gl;
+    const w = box[2] - box[0];
+    const h = box[3] - box[1];
+    const out = this.take(w, h, false, box[0], box[1]);
+    if (into) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, into.fbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, out.fbo);
+      const x = box[0] - into.ox;
+      const y = box[1] - into.oy;
+      gl.blitFramebuffer(x, y, x + w, y + h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    } else {
+      // The canvas itself: read straight off it (within the canvas; what's past it stays clear).
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const x0 = Math.max(0, box[0]);
+      const y0 = Math.max(0, box[1]);
+      const x1 = Math.min(pw, box[2]);
+      const y1 = Math.min(ph, box[3]);
+      if (x1 > x0 && y1 > y0) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, out.tex);
+        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, x0 - box[0], y0 - box[1], x0, y0, x1 - x0, y1 - y0);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * What's behind a layer, seen through it: what's drawn so far in `into` within `r` (over the artboard's fill
+   * `look.fill` inside `board`), blurred by `sigma` device pixels (to `sigma2` along `line`, device points), shown
+   * where `mask` is, laid into `into`. A glass pulls it in at the rim too (`glass`, with sizes in device pixels).
+   */
+  backdrop(
+    mask: Target,
+    r: Rect,
+    into: Target | null,
+    pw: number,
+    ph: number,
+    cut: Rect | null,
+    look: { fill: [number, number, number, number] | null; board: Rect | null; sigma: number; sigma2?: number; line?: [number, number, number, number] },
+    glass: { ks: [number, number, number]; deep: number; centre: [number, number] } | null,
+  ) {
+    const gl = this.gl;
+    const bg = this.copyOut(into, r, pw, ph);
+    if (look.fill && look.board) {
+      // The artboard's own fill under what's drawn (only the canvas's board, which the SVG draws under the card).
+      const b: Rect = [Math.max(r[0], look.board[0]), Math.max(r[1], look.board[1]), Math.min(r[2], look.board[2]), Math.min(r[3], look.board[3])];
+      if (b[2] > b[0] && b[3] > b[1]) {
+        this.bind(bg, pw, ph);
+        this.use(bg, pw, ph);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+        gl.uniform1i(this.u.u_mode, 11);
+        gl.uniform4f(this.u.u_color, look.fill[0], look.fill[1], look.fill[2], look.fill[3]);
+        this.quad(b);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      }
+    }
+    // A progressive blur grows along the line: blurs at a few strengths, each faded into the next across its band.
+    const bands = look.sigma2 !== undefined && look.line ? 8 : 0;
+    const [lx1, ly1, lx2, ly2] = look.line ?? [0, 0, 0, 0];
+    const vx = lx2 - lx1;
+    const vy = ly2 - ly1;
+    const vv = vx * vx + vy * vy || 1;
+    const sigmaAt = (k: number) => look.sigma + ((look.sigma2 ?? look.sigma) - look.sigma) * (k / Math.max(1, bands));
+    let cur = this.blur(bg, r, sigmaAt(0), pw, ph);
+    for (let k = 1; k <= bands; k++) {
+      const next = this.blur(bg, r, sigmaAt(k), pw, ph);
+      const prev = cur;
+      // t runs 0 → 1 across band k alone: (t_line - (k - 1) / bands) * bands.
+      cur = this.step(prev, r, 1, pw, ph, () => {
+        gl.uniform1i(this.u.u_mode, 12);
+        this.source(4, 'b', next);
+        gl.uniform2f(this.u.u_dir, (vx / vv) * bands, (vy / vv) * bands);
+        gl.uniform1f(this.u.u_sigma, (-(lx1 * vx + ly1 * vy) / vv - (k - 1) / bands) * bands);
+        gl.uniform1f(this.u.u_alpha, 1);
+      });
+      if (prev !== bg) this.give(prev);
+      if (next !== bg) this.give(next);
+    }
+    // Solid again where it thinned (SVG's slope on the alpha).
+    const firm = this.step(cur, r, 1, pw, ph, () => {
+      gl.uniform1i(this.u.u_mode, 12);
+      this.source(4, 'b', cur);
+      gl.uniform2f(this.u.u_dir, 0, 0);
+      gl.uniform1f(this.u.u_sigma, 0);
+      gl.uniform1f(this.u.u_alpha, 2);
+    });
+    if (cur !== bg) this.give(cur);
+    const seen = this.masked(firm, mask, r, 'alpha', pw, ph);
+    this.give(firm);
+    this.put(seen, r, 1, into, pw, ph, cut);
+    this.give(seen);
+    if (glass) {
+      // The rim: the shape less its shrunk, softened copy; what's behind (frosted) pulled in through it.
+      const shrunk = this.morph(mask, r, -glass.deep * 0.35, pw, ph);
+      const softEdge = this.blur(shrunk, r, glass.deep * 0.3, pw, ph);
+      if (shrunk !== mask && shrunk !== softEdge) this.give(shrunk);
+      const frost = this.blur(bg, r, look.sigma * 0.6, pw, ph);
+      const rim = this.step(frost, r, 1, pw, ph, () => {
+        gl.uniform1i(this.u.u_mode, 13);
+        this.source(4, 'b', mask);
+        this.source(5, 's', softEdge);
+        gl.uniform2f(this.u.u_off, glass.centre[0], glass.centre[1]);
+        gl.uniform3f(this.u.u_ux, glass.ks[0], glass.ks[1], glass.ks[2]);
+      });
+      if (frost !== bg) this.give(frost);
+      if (softEdge !== mask) this.give(softEdge);
+      this.put(rim, r, 1, into, pw, ph, cut);
+      this.give(rim);
+    }
+    this.give(bg);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /** Lays `src` over what's bound in `mode` (a CSS blend mode), faded by `alpha`: the backdrop is read and written back blended. */
+  blendPut(src: Target, r: Rect, alpha: number, into: Target | null, pw: number, ph: number, cut: Rect | null, mode: string) {
+    const gl = this.gl;
+    const box: Rect = cut ? [Math.max(r[0], cut[0]), Math.max(r[1], cut[1]), Math.min(r[2], cut[2]), Math.min(r[3], cut[3])] : r;
+    if (box[2] <= box[0] || box[3] <= box[1]) return;
+    const back = this.copyOut(into, box, pw, ph);
+    this.bind(into, pw, ph);
+    this.use(into, pw, ph);
+    gl.disable(gl.BLEND);
+    this.source(3, 'a', src);
+    this.source(4, 'b', back);
+    gl.uniform1i(this.u.u_mode, 9);
+    gl.uniform1i(this.u.u_blend, BLEND_MODES[mode] ?? 0);
+    gl.uniform1f(this.u.u_alpha, alpha);
+    this.quad(box);
+    this.give(back);
+    gl.activeTexture(gl.TEXTURE0);
   }
 
   /** Lays `src` over what's bound, faded by `alpha`, in `r` (cut to `cut` when given). */

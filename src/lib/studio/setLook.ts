@@ -61,6 +61,9 @@ export type SetWrap = {
   ids: number[];
   /** Its opacity and filter, on a group round it all (none: it needs no group). */
   attrs: [string, string][];
+  /** The same, as the card draws them: its opacity and its effects (see the gl renderer). */
+  opacity: number;
+  effects: LiveEffect[];
   defs: Piece[];
   under: Piece[];
   over: Piece[];
@@ -93,6 +96,8 @@ export function drawSet(s: SetPlace, rect: Rect, u: number, room: Rect[]): Omit<
   const opacity = setOpacity(look);
   return {
     key: s.key,
+    opacity,
+    effects: setEffects(look).filter((e) => !e.off),
     attrs: [...(opacity < 1 ? ([['opacity', n4(opacity)]] as [string, string][]) : []), ...(filter ? ([['filter', `url(#${id})`]] as [string, string][]) : [])],
     defs: filter ? [filter] : [],
     under: fill ? [{ tag: 'rect', attrs: [...at, ['fill', fill], ['stroke', 'none']], kids: [] }] : [],
@@ -127,10 +132,10 @@ export function setWraps(doc: SvgDoc): SetWrap[] {
 }
 
 /** What an open variant is drawn with while the rest of its loose set is a picture under it. */
-export function memberLook(look: SetLook | undefined, box: Rect): { opacity: number; filter: Piece | null } {
+export function memberLook(look: SetLook | undefined, box: Rect): { opacity: number; filter: Piece | null; effects: LiveEffect[] } {
   // (The picture has its shadow already; one inside the edge is the box's, when that has a fill.)
   const list = setEffects(look).filter((e) => (e.kind === 'inner' ? !paint(look?.fill) : e.kind !== 'soft' && e.kind !== 'glow'));
-  return { opacity: setOpacity(look), filter: lookFilter(list, 'set-open-fx', box) };
+  return { opacity: setOpacity(look), filter: lookFilter(list, 'set-open-fx', box), effects: list.filter((e) => !e.off) };
 }
 
 /** The upright box round a turned one. */

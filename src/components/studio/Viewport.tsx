@@ -1109,7 +1109,7 @@ export function Viewport({
   const groupLook = useMemo(() => {
     const s = activeFree ? spots.find((x) => !x.home && asOne(x.look) && x.mains.some((m) => m.frame === frameAt.id)) : undefined;
     // (Picked whole, the open one is in the picture too.)
-    if (s && setPick?.key === s.key && !setPick.home) return { opacity: 0, filter: null };
+    if (s && setPick?.key === s.key && !setPick.home) return { opacity: 0, filter: null, effects: [] };
     return s && memberLook(s.look, [vx, vy, vx + vw, vy + vh]);
   }, [spots, setPick, activeFree, frameAt.id, vx, vy, vw, vh]);
   /** For the open drawing's smart guides: the sets it's in, and round a free layer the rest of the canvas, all in its units. */

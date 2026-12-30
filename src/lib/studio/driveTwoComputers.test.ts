@@ -168,6 +168,9 @@ async function computer(ME = 'me') {
   return {
     on,
     sync: (asked = false) => on(async () => (await backupToDrive(ME, { silent: !asked })).pulled),
+    syncTold: (onListed: () => void) => on(async () => (await backupToDrive(ME, { silent: true, onListed })).pulled),
+    want: (id: string) => on(async () => (await import('./driveFiles')).wantFirst(id)),
+    link: (patch: object) => on(async () => (await import('./driveSync')).writeLink(patch)),
     leave: () => on(async () => backupToDrive(ME, { silent: true, leaving: true })),
     list: (scope: string) => on(async (f) => (await f.listFiles({ owner: ME, scope })).items.map((x) => x.name)),
   };
@@ -579,13 +582,16 @@ describe('two computers and one Drive', () => {
     expect((await a.on((f) => f.getFile(ME, id)))!.source).toBe('<svg/>');
   });
 
-  it('what a stopped sync left behind goes a day later', async () => {
+  it('what a stopped sync left behind goes within the hour', async () => {
     const { a } = await start();
     const left = { ...mots()[0], id: 'left', name: 'Star.mot' };
     google.files.push(left);
     await a.sync(true);
-    expect(google.files).toContain(left);
-    vi.advanceTimersByTime(2 * 86_400_000);
+    expect(google.files).toContain(left); // (just made: another computer may be about to list it)
+    vi.advanceTimersByTime(30 * 60_000);
+    await a.sync();
+    expect(google.files).toContain(left); // (not looked for again yet)
+    vi.advanceTimersByTime(2 * 3_600_000);
     await a.sync();
     expect(google.files.some((f) => f.id === 'left')).toBe(false);
     expect(mots()).toHaveLength(1);
@@ -663,4 +669,51 @@ describe('two computers and one Drive', () => {
     google.refuse = [no(403, 'domainPolicy')];
     await expect(a.sync(true)).rejects.toThrow('Your company blocks');
   }, 10_000);
+  it('a new computer gets the list first, then each file lands; a placeholder never goes up', async () => {
+    const { a, id } = await start();
+    await a.on((f) => f.createFile(ME, { name: 'Moon', source: '<svg id="moon"/>' }));
+    await a.sync();
+    const c = await computer();
+    google.asked = [];
+    let readsAtListed = -1;
+    await c.syncTold(() => {
+      readsAtListed = google.asked.filter((x) => /^read .*\.mot$/.test(x)).length;
+    });
+    expect(readsAtListed).toBe(0); // (the page knows the files before any drawing is fetched)
+    expect((await c.list('all')).sort()).toEqual(['Moon', 'Star']);
+    const star = await c.on((f) => f.getFile(ME, id));
+    expect(star!.arriving).toBeUndefined();
+    expect(star!.source).toBe('<svg/>');
+    expect(google.asked.filter((x) => x.startsWith('save'))).toEqual([]);
+    expect(mots()).toHaveLength(2);
+  });
+
+  it('a file opened before it came down is fetched first', async () => {
+    const { a } = await start();
+    const ids: string[] = [];
+    for (const n of [1, 2, 3, 4, 5, 6]) ids.push((await a.on((f) => f.createFile(ME, { name: `F${n}`, source: `<svg id="${n}"/>` }))).id);
+    await a.sync();
+    const c = await computer();
+    await c.want(ids[5]);
+    google.asked = [];
+    await c.sync();
+    expect(google.asked.filter((x) => /^read .*\.mot$/.test(x))[0]).toBe('read F6.mot');
+    expect((await c.list('all')).sort()).toEqual(['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'Star']);
+  });
+
+  it('a placeholder a stopped sync left behind is fetched again, never sent', async () => {
+    const { a, id } = await start();
+    const star = (await a.on((f) => f.getFile(ME, id)))!;
+    await a.on((f) => f.deleteAllLocal(ME));
+    await a.on((f) => f.mergeIn(ME, { files: [], projects: [], gone: {} }, { files: [{ ...star, source: '', arriving: true }], projects: [], gone: {} }));
+    expect((await a.on((f) => f.getFile(ME, id)))!.arriving).toBe(true);
+    await a.link({ changedAt: 0 }); // (nothing waiting to go up, and the list in Drive unchanged: it still looks again)
+    google.asked = [];
+    await a.sync();
+    const back = (await a.on((f) => f.getFile(ME, id)))!;
+    expect(back.arriving).toBeUndefined();
+    expect(back.source).toBe('<svg/>');
+    expect(google.asked.filter((x) => x.startsWith('save'))).toEqual([]);
+    expect(mots()).toHaveLength(1);
+  });
 });

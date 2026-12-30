@@ -29,6 +29,8 @@ export type DriveLink = {
   seen?: string;
   /** A very big file changed and goes up after this. */
   later?: number;
+  /** Drive's list came down to this browser once: the files it names are here (some may still be arriving). */
+  listed?: boolean;
 };
 /** Google's access key, good for about an hour; shared by this browser's tabs. */
 export type DriveToken = { value: string; email: string; owner: string; expires: number };
@@ -43,6 +45,8 @@ export type DriveState = {
   pending: boolean;
   phase: 'idle' | 'saving' | 'paused' | 'error';
   error: string | null;
+  /** Drive's list came down to this browser once (a new computer's files are on the page, some maybe still arriving). */
+  listed: boolean;
 };
 
 const LINK_KEY = 'mvs-drive-account';
@@ -156,7 +160,7 @@ export function subscribeDrive(listener: () => void): () => void {
   };
 }
 
-const NONE: DriveState = { account: null, server: false, auto: false, last: null, pending: false, phase: 'idle', error: null };
+const NONE: DriveState = { account: null, server: false, auto: false, last: null, pending: false, phase: 'idle', error: null, listed: false };
 export const driveStateOnServer = (): DriveState => NONE;
 
 export function driveState(owner: string): DriveState {
@@ -173,6 +177,7 @@ export function driveState(owner: string): DriveState {
     pending: unsent(mine) || Boolean(mine.later),
     phase,
     error,
+    listed: Boolean(mine.listed),
   };
   snap = { key, value };
   return value;
@@ -279,7 +284,8 @@ export function startAutoBackup(owner: string): () => void {
     // Opening Studio syncs: changes left from last time go up, and other computers' changes come down
     // (not on every page change: only when the last sync was a while ago).
     const s = driveState(owner);
-    if (s.pending || Date.now() - (s.last ?? 0) > 120_000) schedule(owner, 3000, true);
+    // (A browser that never synced is waiting on the loading screen for its files: right away.)
+    if (s.pending || Date.now() - (s.last ?? 0) > 120_000) schedule(owner, s.last ? 3000 : 300, true);
     void checkServer(owner);
   }
   const mine = engine;
@@ -380,13 +386,13 @@ async function autoBackup(owner: string, force = false, leaving = false) {
     if (saving) setPhase('saving');
     try {
       const { backupToDrive } = await import('./google');
-      await backupToDrive(owner, { silent: true, leaving });
+      await backupToDrive(owner, { silent: true, leaving, onListed: () => writeLink({ listed: true }) });
     } catch (e) {
       if (e instanceof OldStudioError) tellOld();
       // Disconnected (here or on another computer):
       if (e instanceof OldStudioError || !readLink()) setPhase('idle');
       else if (!readToken(owner) && !driveState(owner).server) setPhase('paused');
-      else if (saving) setPhase('error', (e as Error).message || 'Google Drive backup failed.');
+      else if (saving || !readLink()?.last) setPhase('error', (e as Error).message || 'Google Drive backup failed.'); // (a first sync too: the page waits on it)
       return;
     }
     leaving = false;

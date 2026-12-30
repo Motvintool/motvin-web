@@ -107,6 +107,19 @@ export function StudioGate({ children }: { children: ReactNode }) {
     const here = window.location.pathname + window.location.search + window.location.hash;
     router.replace(`${LOGIN_PATH}?next=${encodeURIComponent(here)}`);
   }, [ready, owner, router]);
+  const known = useDriveKnown(owner ?? '');
+  const drive = useDriveState(owner ?? '');
+  // (Motvin's server not answering whether Drive is connected: the page goes on without.)
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    const t = window.setTimeout(() => setWaited(true), 4000);
+    return () => window.clearTimeout(t);
+  }, []);
+  // A browser that never synced (a new computer): the files come down from Drive first, then the page.
+  const asking = !known && !waited;
+  // (Once the list is down the page shows the files, those still on their way as arriving.)
+  const arriving = drive.account !== null && drive.last === null && !drive.listed && drive.auto && drive.phase !== 'paused' && drive.phase !== 'error';
+  if (owner && (asking || arriving)) return <StudioLoading />;
   if (owner)
     return (
       <>
@@ -116,6 +129,30 @@ export function StudioGate({ children }: { children: ReactNode }) {
       </>
     );
   return <div className="sth-gate" aria-busy="true" />;
+}
+
+/** Figma-style: logo and a moving bar while a new computer's files come down from Google Drive. */
+export function StudioLoading() {
+  return (
+    <div className="sth-gate sth-loading" role="status" aria-label="Loading your files">
+      <div className="sth-loading-box">
+        {/* eslint-disable-next-line @next/next/no-img-element -- small static logo */}
+        <img src="/ASSET/Icons/studio-loading-logo.svg" alt="" width={60} height={60} />
+        <div className="sth-loading-bar">
+          <span />
+        </div>
+      </div>
+      <div className="sth-loading-foot">
+        <p>
+          By proceeding you acknowledge that you have read, understood and agree to our <Link href="/terms">Terms of Service</Link>.
+        </p>
+        <p>
+          <span>© {new Date().getFullYear()} Motvin</span>
+          <Link href="/privacy">Privacy Policy</Link>
+        </p>
+      </div>
+    </div>
+  );
 }
 
 /** Anything that couldn't be kept (the computer is full, the file too big) says so, wherever it was asked for. */

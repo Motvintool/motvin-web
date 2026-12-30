@@ -43,7 +43,8 @@ const pick = (f: StudioFile, notes: boolean) =>
 function mergeFile(here: StudioFile, there: StudioFile): StudioFile {
   // (At the very same moment: every computer picks the same one, so they settle.)
   const later = (a: number, b: number, notes: boolean) => (b > a || (a === b && pick(there, notes) > pick(here, notes)) ? there : here);
-  const drawn = later(drawnAt(here), drawnAt(there), false);
+  // (One still coming down from Drive holds no drawing: the other side's is the one.)
+  const drawn = here.arriving && !there.arriving ? there : there.arriving && !here.arriving ? here : later(drawnAt(here), drawnAt(there), false);
   const noted = later(here.notedAt ?? 0, there.notedAt ?? 0, true);
   const next: StudioFile = { ...drawn };
   for (const k of NOTES) {

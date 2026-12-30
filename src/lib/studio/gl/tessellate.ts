@@ -316,6 +316,66 @@ export function fillTriangles(contours: Contour[], rule: 'nonzero' | 'evenodd'):
   return out;
 }
 
+/**
+ * Contours cut into dashes, as SVG's stroke-dasharray does: `dashes` the on/off lengths (an even count), `offset`
+ * where the pattern starts. A closed contour that's dashed at its start and its end keeps them as one piece, joined.
+ */
+export function dashed(contours: Contour[], dashes: number[], offset: number): Contour[] {
+  const total = dashes.reduce((a, b) => a + b, 0);
+  if (!(total > 0) || dashes.some((d) => d < 0)) return contours;
+  const out: Contour[] = [];
+  for (const c of contours) {
+    const pts = c.closed && c.pts.length > 1 ? [...c.pts, c.pts[0]] : c.pts;
+    if (pts.length < 2) continue;
+    // Where the pattern stands at the start: which dash, and how far into it.
+    let k = 0;
+    let left = dashes[0];
+    let phase = ((offset % total) + total) % total;
+    while (phase > 0) {
+      if (phase >= left) {
+        phase -= left;
+        k = (k + 1) % dashes.length;
+        left = dashes[k];
+      } else {
+        left -= phase;
+        phase = 0;
+      }
+    }
+    const pieces: Point[][] = [];
+    let cur: Point[] | null = k % 2 === 0 ? [pts[0]] : null;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const [ax, ay] = pts[i];
+      const [bx, by] = pts[i + 1];
+      const len = Math.hypot(bx - ax, by - ay);
+      let done = 0;
+      while (len - done > left) {
+        done += left;
+        const t = done / len;
+        const at: Point = [ax + (bx - ax) * t, ay + (by - ay) * t];
+        if (cur) {
+          cur.push(at);
+          pieces.push(cur);
+          cur = null;
+        } else cur = [at];
+        k = (k + 1) % dashes.length;
+        left = dashes[k];
+        // (A zero-length gap or dash just moves on.)
+        if (left === 0 && dashes.every((d) => d === 0)) break;
+      }
+      left -= len - done;
+      if (cur) cur.push(pts[i + 1]);
+    }
+    if (cur && cur.length > 1) pieces.push(cur);
+    // A closed line dashed across its start: the last piece runs on into the first.
+    if (c.closed && pieces.length > 1 && cur && pieces[0].length > 1) {
+      const last = pieces.pop()!;
+      pieces[0] = [...last, ...pieces[0].slice(1)];
+    }
+    for (const p of pieces) if (p.length > 1) out.push({ pts: p, closed: false });
+  }
+  return out;
+}
+
 export type StrokeStyle = { width: number; join: 'miter' | 'round' | 'bevel'; cap: 'butt' | 'round' | 'square'; miterLimit: number };
 
 /** A stroke widened into triangles, with SVG's joins and caps. `tol` sets how finely round joins and caps are cut. */

@@ -4,14 +4,16 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { IconStudio, type StudioFileRef } from '@/components/studio/IconStudio';
-import { addFromMot, blankIcon, createFile, getFile, readSettings } from '@/lib/studio/files';
+import { wantFirst } from '@/lib/studio/driveFiles';
+import { driveState, subscribeDrive } from '@/lib/studio/driveSync';
+import { addFromMot, blankIcon, createFile, getFile, onFilesChange, readSettings } from '@/lib/studio/files';
 import { flattened } from '@/lib/studio/flatten';
 import { masksAsLayers } from '@/lib/studio/masks';
 import { inPixelUnits, linkedGradientsFilled, stylesAsAttributes } from '@/lib/studio/pixelUnits';
 import { textToLayers } from '@/lib/studio/svgText';
 import { decodeValue, slugName, takeHandoff, decodeFileLink } from '@/lib/studio/share';
 import { prettifySvg } from '@/lib/studio/tidy';
-import { StudioGate, useOwner } from './common';
+import { StudioGate, StudioLoading, useOwner } from './common';
 import { StudioHome } from './StudioHome';
 import { StudioSettings } from './StudioSettings';
 
@@ -112,17 +114,40 @@ export function StudioFileRoute({ id }: { id: string }) {
 }
 
 function FileLoader({ owner, id }: { owner: string; id: string }) {
-  const [state, setState] = useState<{ file: StudioFileRef; round: number } | 'loading' | 'missing'>('loading');
+  const [state, setState] = useState<{ file: StudioFileRef; round: number } | 'loading' | 'arriving' | 'missing'>('loading');
   // Goes up when Drive brought in a newer drawing of it: read again and opened afresh.
   const [round, setRound] = useState(0);
   const newer = useCallback(() => setRound((n) => n + 1), []);
+  // Goes up while the file isn't here yet, as files land or the sync's state changes: read again.
+  const [tick, setTick] = useState(0);
+  const waiting = state === 'arriving' || state === 'missing';
+  useEffect(() => {
+    if (!waiting) return;
+    const again = () => setTick((n) => n + 1);
+    const offFiles = onFilesChange(again);
+    const offDrive = subscribeDrive(again);
+    return () => {
+      offFiles();
+      offDrive();
+    };
+  }, [waiting]);
 
   useEffect(() => {
     let live = true;
     getFile(owner, id)
       .then((f) => {
         if (!live) return;
-        if (!f || f.trashedAt !== null) return setState('missing');
+        if (!f || f.arriving) {
+          // A new computer: its files are still coming down from Drive. This one goes first.
+          const d = driveState(owner);
+          const syncing = d.account !== null && d.auto && d.phase !== 'paused' && d.phase !== 'error';
+          if (syncing && (f?.arriving || (d.last === null && !d.listed))) {
+            wantFirst(id);
+            return setState('arriving');
+          }
+          return setState('missing');
+        }
+        if (f.trashedAt !== null) return setState('missing');
         const s = readSettings();
         setState({
           round,
@@ -158,13 +183,14 @@ function FileLoader({ owner, id }: { owner: string; id: string }) {
     return () => {
       live = false;
     };
-  }, [owner, id, round]);
+  }, [owner, id, round, tick]);
 
   useEffect(() => {
     if (typeof state === 'object') document.title = `${state.file.name} · Motvin Studio`;
   }, [state]);
 
   if (state === 'loading') return <div className="sth-gate" aria-busy="true" />;
+  if (state === 'arriving') return <StudioLoading />;
   if (state === 'missing')
     return (
       <div className="sth-gate">

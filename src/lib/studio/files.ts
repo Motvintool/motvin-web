@@ -35,6 +35,8 @@ export type StudioFile = {
   savedAt?: number;
   /** Set when moved to Trash; null while the file is live. */
   trashedAt: number | null;
+  /** Only what Drive's list says of it: its drawing is still coming down (a new computer). Never sent up. */
+  arriving?: true;
   /** Starred, like Figma's favourites: listed under Favourites in the sidebar. */
   favourite?: boolean;
   /** A logo's saved colours (its brand palette), like Illustrator's document swatches. */
@@ -542,7 +544,7 @@ export async function exportBackup(owner: string): Promise<StudioBackup> {
 const KNOWN = new Set(
   (
     'id owner tool name source frames pages pageId swatches colourStyles textStyles effectStyles variables brushes published libraries reference ' +
-    'gridStyles thumbId favourite projectId createdAt updatedAt notedAt savedAt trashedAt'
+    'gridStyles thumbId favourite projectId createdAt updatedAt notedAt savedAt trashedAt arriving'
   ).split(' '),
 );
 
@@ -723,7 +725,8 @@ export function forgetSynced(owner: string) {
 /** Whether everything the last sync left here is still here or was deleted on purpose (not: this browser was cleared). */
 export async function holdsSynced(owner: string): Promise<boolean> {
   const [files, projects] = await Promise.all([allOf<StudioFile>(FILES, owner), allOf<StudioProject>(PROJECTS, owner)]);
-  const here = new Set([...files, ...projects].map((x) => x.id));
+  // (One still arriving isn't here yet: the list is read again, and its drawing fetched.)
+  const here = new Set([...files.filter((f) => !f.arriving), ...projects].map((x) => x.id));
   const gone = readGone(owner);
   return Object.keys(readBase(owner)).every((id) => here.has(id) || gone[id] !== undefined);
 }
@@ -756,6 +759,14 @@ export function writeGone(owner: string, gone: Gone) {
 /** Deleted for good. A file counts from when it went to Trash, so work done on it elsewhere after that is kept. */
 export const noteGone = (owner: string, list: { id: string; at: number }[]) =>
   writeGone(owner, { ...readGone(owner), ...Object.fromEntries(list.map((x) => [x.id, x.at])) });
+
+/** One still coming down from Drive whose .mot turned out to be gone: nothing to wait for. */
+export async function dropArriving(owner: string, id: string): Promise<void> {
+  const f = await getFile(owner, id);
+  if (!f?.arriving) return;
+  await dropAll(FILES, [id]);
+  changed('drive');
+}
 
 /** Deletes every file and project this account keeps in this browser. */
 export async function deleteAllLocal(owner: string): Promise<void> {
