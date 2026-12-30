@@ -791,3 +791,21 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 @media (hover: none) {
   .sth-app .sth-star { opacity: 1; }
 }
+
+/* ------------------------------------------------- polish (QA, Dec 2026) */
+/* The project list scrolls on its own, so Storage and Settings stay in view with many projects. */
+.sth-projects { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* One visible focus ring everywhere, in the accent, instead of the browser's. */
+.sth-app :focus-visible { outline: 2px solid var(--sth-accent); outline-offset: 2px; }
+/* A rename sits where the name was: same type, no jump. */
+.sth-card-meta .sth-name-input { height: 20px; margin: -1px -6px; font-size: 14px; font-weight: 600; }
+.sth-card-meta h3:hover { cursor: text; }
+@media (max-width: 640px) {
+  /* Narrow screens: a setting's label above its control, not squeezed beside it. */
+  .sth-field { flex-direction: column; align-items: stretch; gap: 10px; }
+}
+
+/* List view column headers sort (a second click turns the order round). */
+.sth-col-sort { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.sth-col-sort:hover, .sth-col-sort.is-on { color: var(--sth-ink); }
+.sth-row:focus-visible, .sth-card:focus-visible { outline: 2px solid var(--sth-accent); outline-offset: -2px; }

@@ -77,14 +77,16 @@ export function Pagination({ page, totalPages, onPageChange }: Props) {
               {ELLIPSIS}
             </div>
           ) : (
-            <div
+            <button
               key={entry}
+              type="button"
               className={`mi-page-btn${entry === page ? ' is-active' : ''}`}
               data-page={entry}
+              aria-current={entry === page ? 'page' : undefined}
               onClick={() => change(entry)}
             >
               {entry}
-            </div>
+            </button>
           ),
         )}
 

@@ -5,6 +5,8 @@ import { sideDrawing, type Piece } from './strokeSide';
 import { backdropOf } from './backdrop';
 import { backdropLook } from './warp';
 import { setWraps } from './setLook';
+import { packMot, readMot } from './mot';
+import type { StudioFile } from './files';
 import {
   attr,
   nameOf,
@@ -51,6 +53,37 @@ export function decodeValue(value: string | null | undefined): string | null {
     const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
     const text = new TextDecoder().decode(bytes);
     return text.includes('<svg') ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Longest link to a whole file (`?file=`); longer than this, servers refuse the address (HTTP 431). */
+const MAX_FILE_LINK = 7000;
+
+/**
+ * A link to a copy of the whole file (every page and artboard, its styles and variables), not just one artboard:
+ * the `.mot` form of it, compressed, in the address. Null when the file is too big for an address; then a local
+ * copy (`.mot`) is the way to pass it on.
+ */
+export async function fileHref(file: Omit<StudioFile, 'owner'> & { owner?: string }): Promise<string | null> {
+  const { owner: _owner, ...bare } = file;
+  void _owner;
+  const bytes = new Uint8Array(await (await packMot({ ...bare, owner: '' } as StudioFile)).arrayBuffer());
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  const params = new URLSearchParams({ file: btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), name: file.name });
+  const href = `${STUDIO_PATH}?${params.toString()}`;
+  return href.length <= MAX_FILE_LINK ? href : null;
+}
+
+/** The file a `?file=` link carries, or null when it isn't one. */
+export async function decodeFileLink(value: string | null | undefined): Promise<Omit<StudioFile, 'owner'> | null> {
+  if (!value) return null;
+  try {
+    const b64 = value.trim().replace(/-/g, '+').replace(/_/g, '/');
+    const binary = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+    return await readMot(new Blob([Uint8Array.from(binary, (c) => c.charCodeAt(0))]));
   } catch {
     return null;
   }

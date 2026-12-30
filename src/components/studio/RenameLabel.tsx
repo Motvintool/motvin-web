@@ -13,9 +13,12 @@ export function RenameLabel({
   autoEdit,
   onAutoEdit,
   onTab,
+  allowEmpty,
 }: {
   value: string;
   onRename: (next: string) => void;
+  /** An emptied name is passed on (the owner then gives the default name back). */
+  allowEmpty?: boolean;
   className?: string;
   /** Start editing right away (e.g. after double-clicking another icon's name, which opens it). */
   autoEdit?: boolean;
@@ -64,7 +67,8 @@ export function RenameLabel({
   const done = (keep: boolean) => {
     setEditing(false);
     const next = draft.trim();
-    if (keep && next && next !== value) onRename(next);
+    // An empty name is allowed where the owner gives a default back (a layer's numbered name), like Figma.
+    if (keep && (next || allowEmpty) && next !== value) onRename(next);
   };
 
   return (

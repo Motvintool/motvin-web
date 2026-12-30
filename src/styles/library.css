@@ -4379,7 +4379,7 @@ body.mi-full .mi-editor {
   }
 }
 
-@media (max-width: 1300px) {
+@media (max-width: 1180px) {
   :where(html:has(.mi-app-shell)) body {
     overflow: auto;
   }
@@ -6215,7 +6215,7 @@ body.mi-full .topbar-close svg {
 /* =========================================================
    MOBILE RESPONSIVE — Detail/Edit modal + other modals
    ========================================================= */
-@media (max-width: 1300px) {
+@media (max-width: 1180px) {
   /* Modal shell goes full-bleed so the 3-column editor has room to stack */
   .mi-modal {
     padding: 0;
@@ -6465,3 +6465,12 @@ body.mi-full .topbar-close svg {
     max-height: 100%;
   }
 }
+
+/* ------------------------------------------------- polish (QA, Dec 2026) */
+/* Keyboard focus shows on the search box and the style tabs, in the brand colour. */
+html body .mi-search-pill:focus-within { box-shadow: 0 0 0 2px var(--mi-accent, #5c4ae4); }
+html body .mi-style-tab:focus-visible, html body .mi-card-cmp:focus-visible, html body .mi-page-btn:focus-visible { outline: 2px solid var(--mi-accent, #5c4ae4); outline-offset: 2px; }
+/* The compare toggle is a button now: no button chrome. */
+html body .mi-card-cmp { appearance: none; font: inherit; }
+/* Page numbers never touch. */
+html body .mi-pagination-bar { gap: 6px; }

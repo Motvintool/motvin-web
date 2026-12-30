@@ -39,8 +39,8 @@ import {
 } from '@/lib/studio/edit';
 import { fmt, parsePath, pathBounds, type Point } from '@/lib/studio/pathData';
 import { scaleLooks } from '@/lib/studio/scaleTool';
-import { isUnmirrored } from '@/lib/studio/mirroring';
-import { layerHover, noLayerHover, subscribeLayerHover } from './layerHover';
+import { isUnmirrored, keptMirroring } from '@/lib/studio/mirroring';
+import { layerHover, noLayerHover, setCanvasHover, subscribeLayerHover } from './layerHover';
 import { straightEnds } from '@/lib/studio/ends';
 import { ratioLocked } from '@/lib/studio/ratio';
 import { knobsOf, turnKnob, type KnobKind } from '@/lib/studio/knobs';
@@ -166,6 +166,8 @@ type Drag =
       tapLayer?: number;
       /** An ⌥-drag: where the originals sit (their top-left corner), for ⌘D to repeat the distance. */
       copiedFrom?: Point;
+      /** The file and selection before ⌥ made a copy: letting go of ⌥ before the drop goes back to moving these. */
+      plain?: { base: string; ids: number[] };
       base: string;
       ids: number[];
       started: boolean;
@@ -757,6 +759,11 @@ export function StudioCanvas({
   // instances, even inside what's selected.
   const [deep, setDeep] = useState(false);
   const rowHover = useSyncExternalStore(subscribeLayerHover, layerHover, noLayerHover);
+  // The hovered shape's row lights up in Layers, like Figma's.
+  useEffect(() => {
+    setCanvasHover(tool === 'select' && hover !== null && doc.nodes[hover] ? hover : null);
+    return () => setCanvasHover(null);
+  }, [hover, tool, doc]);
   const hoverIds = (() => {
     // A row pointed at in Layers: that layer lights up.
     if (rowHover?.open && rowHover.ids) return rowHover.ids.filter((id) => doc.nodes[id] && !selected.has(id));
@@ -941,6 +948,8 @@ export function StudioCanvas({
   const [penAim, setPenAim] = useState<{ at: Point; guides: Guide[] } | null>(null);
   /** The freehand line being drawn, shown live before it becomes a clean path. */
   const sideTap = useRef<{ id: number; side: string; at: number } | null>(null);
+  /** When a text box's side was last double-clicked (to change how it fits): that double-click starts no typing. */
+  const sideFitAt = useRef(0);
   const [freeLine, setFreeLine] = useState<Point[] | null>(null);
   /** The arriving side's handle: the leaving one's mirror, or where ⌥ left it. */
   const penIn: Point | null = !penHandle
@@ -1143,16 +1152,8 @@ export function StudioCanvas({
         drag.targets = targetsFor(drag.ids);
         drag.boxes = boxesFor(drag.ids);
         drag.glide = !event.altKey && canGlide(drag.ids);
-        // Option-drag, like Figma: leave the originals and drag a copy.
-        if (event.altKey) {
-          const copy = duplicateOrInstance(drag.base, drag.ids);
-          if (copy.select?.length) {
-            drag.copiedFrom = drag.anchor;
-            drag.base = copy.source;
-            drag.ids = copy.select;
-            onSelect({ ids: copy.select, point: null });
-          }
-        }
+        // Option-drag, like Figma: leave the originals and drag a copy. (⌥ pressed or let go mid-drag: see dragKeys.)
+        if (event.altKey) copyForDrag(drag);
       } else if (drag.mode === 'point') {
         drag.targets = withPoints(targetsFor([drag.id]), [{ id: drag.id, key: drag.key }, ...(drag.glued ?? [])]);
         if (!drag.control && drag.start) drag.pieces = piecesFor([drag.start]);
@@ -1478,8 +1479,8 @@ export function StudioCanvas({
       }
       if (event.shiftKey) d[Math.abs(raw[0]) >= Math.abs(raw[1]) ? 1 : 0] = 0;
       if (!drag.copiedFrom) drag.base = onMoving?.(drag.ids, toSvg(event), drag.base) || drag.base;
+      drag.shift = d;
       if (drag.glide) {
-        drag.shift = d;
         glideTo(drag.ids, d);
         setDragShift(d);
       } else onLive(translateNodes(drag.base, drag.ids, d[0], d[1]));
@@ -1557,6 +1558,21 @@ export function StudioCanvas({
         const [x, y] = toSvg(event);
         onSelect(!freeLayer && x >= vx && x <= vx + vw && y >= vy && y <= vy + vh ? FRAME_SELECTION : EMPTY_SELECTION);
       }
+    } else if (d && !d.started && !vt && (d.mode === 'scale' || d.mode === 'rotate' || d.mode === 'swap' || d.mode === 'gap')) {
+      // A click (no drag) on a handle, a spacing bar or a swap dot is a click on the shape under it, like Figma: out of
+      // several picked, it picks that one alone (Shift: takes it out).
+      const at = toSvg(event);
+      const seen = pickAt(
+        hitShapes.filter((h) => !h.isMask && selected.has(h.node.id)).map((h) => ({ ...h, inside: h.solid, within: h.masks })),
+        at,
+        hitUnit * 12,
+      );
+      if (seen !== null) {
+        const to = clickLayer(doc, selection.ids, seen, selection.layer);
+        const mine = shapesWithin(doc, to);
+        if (event.shiftKey) onSelect({ ids: selection.ids.filter((id) => !mine.includes(id)), point: null });
+        else if (mine.length !== selection.ids.length) onSelect({ ids: mine, layer: to.id, point: null });
+      }
     }
     if (d?.mode === 'draw') {
       if (d.started) onDrawn?.(d.select ?? []);
@@ -1587,9 +1603,39 @@ export function StudioCanvas({
     setOnLine(null);
   };
 
+  /** Swaps the moving shapes for a copy of them, leaving the originals where they were (⌥-drag). */
+  const copyForDrag = (drag: Extract<Drag, { mode: 'move' }>) => {
+    const copy = duplicateOrInstance(drag.base, drag.ids);
+    if (!copy.select?.length) return;
+    drag.plain = { base: drag.base, ids: drag.ids };
+    drag.copiedFrom = drag.anchor;
+    drag.base = copy.source;
+    drag.ids = copy.select;
+    onSelect({ ids: copy.select, point: null });
+  };
+
   useEffect(() => {
     dragKeys.current = (e) => {
       const d = dragRef.current;
+      // ⌥ pressed during a move leaves the originals and moves a copy from here; let go, and it's a plain move again,
+      // like Figma.
+      if (e.key === 'Alt' && d?.mode === 'move' && d.started && !e.repeat) {
+        const press = e.type === 'keydown';
+        if (press === !!d.copiedFrom) return;
+        if (gliding.current) endGlide();
+        d.glide = false;
+        if (press) copyForDrag(d);
+        else if (d.plain) {
+          d.base = d.plain.base;
+          d.ids = d.plain.ids;
+          d.plain = undefined;
+          d.copiedFrom = undefined;
+          onSelect({ ids: d.ids, point: null });
+        }
+        const [dx, dy] = d.shift ?? [0, 0];
+        onLive(translateNodes(d.base, d.ids, dx, dy));
+        return;
+      }
       if (e.code === 'Space') {
         if (e.type === 'keyup') spaceHeld.current = false;
         else if (d?.mode === 'draw' || d?.mode === 'pen') {
@@ -1637,13 +1683,17 @@ export function StudioCanvas({
     if (tool !== 'select' || event.button !== 0) return;
     event.stopPropagation();
     const from = toSvg(event);
-    if (vt && event.shiftKey) {
-      // Editing points: Shift-click adds a point to the picked points, or takes it out, like Figma.
+    if (vt && event.shiftKey && shapeHandles(node).find((h) => h.key === key)?.kind !== 'control') {
+      // Editing points: Shift-click adds a point to the picked points, or takes it out, like Figma. (Shift on a curve
+      // handle keeps its drag straight instead, below.)
       const cur = selection.points ?? (selection.point ? [selection.point] : []);
       const has = cur.some((p) => p.id === node.id && p.key === key);
-      const next = has ? cur.filter((p) => !(p.id === node.id && p.key === key)) : [...cur, { id: node.id, key }];
-      onSelect({ ids: [...new Set([...selection.ids, node.id])], point: next[next.length - 1] ?? null, points: next.length > 1 ? next : undefined });
-      return;
+      if (!has) {
+        const next = [...cur, { id: node.id, key }];
+        onSelect({ ids: [...new Set([...selection.ids, node.id])], point: next[next.length - 1] ?? null, points: next.length > 1 ? next : undefined });
+        return;
+      }
+      // (A picked point: Shift-drag moves the picked points straight, below; a click without a move takes it out.)
     }
     if (vt && event.altKey && shapeHandles(node).find((h) => h.key === key)?.kind === 'point') {
       // Option-click a point: its curve handles go, so it's a sharp corner, like Figma.
@@ -1666,8 +1716,8 @@ export function StudioCanvas({
       });
       return;
     }
-    if (event.shiftKey) {
-      // Shift-click selects the whole element (and drags it).
+    if (event.shiftKey && !vt) {
+      // Shift-click selects the whole element (and drags it). Editing points, Shift keeps a handle's drag straight instead.
       onSelect({ ids: [node.id], point: null });
       startDrag(event, { mode: 'move', base: doc.source, ids: [node.id], started: false, from });
       return;
@@ -1700,7 +1750,7 @@ export function StudioCanvas({
       glued,
       control,
       start: control ? me?.anchor : me?.at,
-      twin: me?.anchor && isUnmirrored(node, me.anchor) ? undefined : smoothTwin(node.tag, handles, me),
+      twin: me?.anchor && isUnmirrored(node, me.anchor) ? undefined : keptTwin(node, handles, me),
     });
   };
 
@@ -1764,7 +1814,8 @@ export function StudioCanvas({
     event.stopPropagation();
     if (grabSegment(event, node)) return;
     // Point editing, like Figma: a click on a boolean group's result goes on with the shape under the pointer.
-    if (vt && attr(node, 'data-mvs-made') === 'bool') {
+    // So does ⌘-click (deep select): the result itself can't be moved.
+    if ((vt || event.metaKey || event.ctrlKey) && attr(node, 'data-mvs-made') === 'bool') {
       const inner = boolSourceAt(doc, node, toSvg(event));
       if (inner !== null) return onSelect({ ids: [inner], point: null });
     }
@@ -1881,7 +1932,9 @@ export function StudioCanvas({
       onPickReference();
       return;
     }
-    if (!event.shiftKey) onSelect(!freeLayer && x >= vx && x <= vx + vw && y >= vy && y <= vy + vh ? FRAME_SELECTION : EMPTY_SELECTION);
+    // Editing points, a press on empty canvas lets go of the points but stays in the edit, like Figma.
+    if (!event.shiftKey)
+      onSelect(vt ? { ids: selection.ids, point: null } : !freeLayer && x >= vx && x <= vx + vw && y >= vy && y <= vy + vh ? FRAME_SELECTION : EMPTY_SELECTION);
   };
 
   /*
@@ -1899,6 +1952,7 @@ export function StudioCanvas({
     if (!font) return false;
     e.stopPropagation();
     sideTap.current = null;
+    sideFitAt.current = e.timeStamp;
     onLive(setText(onBeginEdit(), node.id, font, { ...t, wrap: side === 'n' || side === 's' ? t.wrap : 0, boxH: 0 }));
     return true;
   };
@@ -2063,7 +2117,7 @@ export function StudioCanvas({
           const px = (doc.root && parseFloat(attr(doc.root, 'width') ?? '')) || vw;
           const per = px / vw;
           // While turning it shows the angle instead, like Figma.
-          const text = knobText || turn !== null ? knobText || `${turn}°` : `${fmt(Math.abs(w) * per, 2)} × ${fmt(Math.abs(h) * per, 2)}`;
+          const text = knobText || turn !== null ? knobText || `${turn === null ? 0 : -turn}°` : `${fmt(Math.abs(w) * per, 2)} × ${fmt(Math.abs(h) * per, 2)}`;
           // A turned box: the pill sits under the whole turned shape, level.
           const cx = turnedBox ? (bb[0] + bb[2]) / 2 : (x1 + x2) / 2;
           // Below the stroke too, not just the outline, so it never sits on the drawing.
@@ -2868,7 +2922,7 @@ export function StudioCanvas({
           if (id === null) return;
           // Like Figma, a press on a picked shape under another one drags the picked one (picked in Layers, say); a click
           // that doesn't move goes to the one on top.
-          if (tool === 'select' && !e.button && !vt && !selection.point && !e.shiftKey && !e.metaKey && !e.ctrlKey && !selected.has(id)) {
+          if (tool === 'select' && !e.button && !vt && !selection.point && !e.shiftKey && !selected.has(id)) {
             const mine = pickAt(
               hitShapes.filter((h) => selected.has(h.node.id)).map((h) => ({ ...h, inside: h.solid })),
               toSvg(e),
@@ -2876,7 +2930,8 @@ export function StudioCanvas({
             );
             if (mine !== null) {
               e.stopPropagation();
-              const to = clickLayer(doc, selection.ids, id, selection.layer);
+              // ⌘-click: the shape itself, through its groups and instances, like Figma's deep select.
+              const to = e.metaKey || e.ctrlKey ? doc.nodes[id] : clickLayer(doc, selection.ids, id, selection.layer);
               startDrag(e, {
                 mode: 'move',
                 base: doc.source,
@@ -2906,6 +2961,7 @@ export function StudioCanvas({
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         onDoubleClick={(e) => {
+          if (e.timeStamp - sideFitAt.current < 400) return;
           if (vt === 'move' && pointDoubleClick(e)) return;
           // Double-click a shape to edit its points, like Figma's vector edit mode. On a picked group it first goes
           // inside, picking just the shape clicked.
@@ -3866,6 +3922,13 @@ function SizePill({ x, y, unit, text }: { x: number; y: number; unit: number; te
  * A path's curve handle whose point is smooth (its other handle points straight the opposite way): that other
  * handle, so dragging one turns both and the curve stays smooth, like Figma.
  */
+/** The other handle to carry along, following the mirroring chosen for the point when one was (else as the handles lie). */
+function keptTwin(node: SvgNode, handles: ReturnType<typeof shapeHandles>, me: ReturnType<typeof shapeHandles>[number] | undefined) {
+  const twin = smoothTwin(node.tag, handles, me);
+  const kept = me?.anchor ? keptMirroring(node, me.anchor) : undefined;
+  return twin && kept ? { ...twin, same: kept === 'length' } : twin;
+}
+
 function smoothTwin(tag: string, handles: ReturnType<typeof shapeHandles>, me: ReturnType<typeof shapeHandles>[number] | undefined) {
   if (tag !== 'path' || !me || me.kind !== 'control' || !me.anchor) return undefined;
   const a = me.anchor;

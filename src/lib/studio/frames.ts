@@ -62,8 +62,10 @@ export function tidyFrames(boxes: FrameBox[]): FrameMove[] {
   const rows: FrameBox[][] = [];
   for (const b of byY) {
     const row = rows[rows.length - 1];
-    const mid = b.y + b.h / 2;
-    if (row && Math.abs(mid - (row[0].y + row[0].h / 2)) <= Math.max(...row.map((r) => r.h), b.h) / 2) row.push(b);
+    // The same row: it overlaps the row's band (a slightly uneven row stays one row).
+    const top = row ? Math.min(...row.map((r) => r.y)) : 0;
+    const bottom = row ? Math.max(...row.map((r) => r.y + r.h)) : 0;
+    if (row && b.y < bottom && b.y + b.h > top) row.push(b);
     else rows.push([b]);
   }
   rows.forEach((r) => r.sort((a, b) => a.x - b.x));
@@ -71,7 +73,7 @@ export function tidyFrames(boxes: FrameBox[]): FrameMove[] {
   const gaps = rows.flatMap((r) => r.slice(1).map((b, i) => b.x - (r[i].x + r[i].w)));
   for (let i = 1; i < rows.length; i++) gaps.push(Math.min(...rows[i].map((b) => b.y)) - Math.max(...rows[i - 1].map((b) => b.y + b.h)));
   const sorted = gaps.filter((g) => g >= 0).sort((a, b) => a - b);
-  const gap = Math.round(sorted.length ? sorted[Math.floor((sorted.length - 1) / 2)] : 16);
+  const gap = Math.round(sorted.length ? sorted[Math.floor((sorted.length - 1) / 2)] : 0);
   const cols = Math.max(...rows.map((r) => r.length));
   const colW = Array.from({ length: cols }, (_, c) => Math.max(0, ...rows.map((r) => r[c]?.w ?? 0)));
   const all = framesBounds(boxes)!;

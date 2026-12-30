@@ -89,7 +89,7 @@ export function setSpiky(source: string, id: number, patch: Partial<Pick<Spiky, 
   const next: Spiky = {
     ...spec,
     count: Math.min(60, Math.max(3, Math.round(patch.count ?? spec.count))),
-    ratio: Math.min(0.99, Math.max(0.05, patch.ratio ?? spec.ratio)),
+    ratio: Math.min(1, Math.max(0, patch.ratio ?? spec.ratio)),
   };
   const pts = (attr(node, 'points') ?? '')
     .trim()
@@ -464,10 +464,22 @@ export function setGradient(source: string, ids: number[], g: Gradient | null, p
   const refs = nodes.map((n) => gradientRef(attr(n, prop)));
   if (!g) {
     const first = refs[0] ? gradientOf(doc, nodes[0], prop) : null;
-    return applyEdits(
+    const out = applyEdits(
       source,
       nodes.map((n) => setAttrEdit(n, prop, first?.stops[0]?.color ?? 'currentColor')),
     );
+    // A gradient nothing refers to any more is taken out of <defs>, so the file doesn't collect them.
+    const after = parseSvg(out);
+    const orphans = [...new Set(refs.filter((r): r is string => !!r))]
+      .filter((id) => !after.nodes.some((n) => gradientRef(attr(n, 'fill')) === id || gradientRef(attr(n, 'stroke')) === id))
+      .map((id) => gradientNode(after, id))
+      .filter((n): n is SvgNode => !!n);
+    return orphans.length
+      ? applyEdits(
+          out,
+          orphans.map((n) => ({ start: n.start, end: n.end, text: '' })),
+        )
+      : out;
   }
   const shared = refs[0] && refs.every((r) => r === refs[0]) ? refs[0] : null;
   const usedElsewhere =

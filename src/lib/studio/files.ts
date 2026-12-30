@@ -95,6 +95,8 @@ export type FileQuery = {
   tool?: StudioTool | 'all';
   search?: string;
   sort?: FileSort;
+  /** The other way round: Z–A, oldest first. */
+  desc?: boolean;
   offset?: number;
   limit?: number;
 };
@@ -224,7 +226,7 @@ export function changed(from: ChangeFrom = 'click') {
 
 /** One page of files, newest first unless `sort` says otherwise. */
 export async function listFiles(query: FileQuery): Promise<FilePage> {
-  const { owner, scope, tool = 'all', search = '', sort = 'updated', offset = 0, limit = 48 } = query;
+  const { owner, scope, tool = 'all', search = '', sort = 'updated', desc = false, offset = 0, limit = 48 } = query;
   await purgeTrash(owner);
   const needle = search.trim().toLowerCase();
   const rows = (await allOf<StudioFile>(FILES, owner)).filter((f) => {
@@ -244,6 +246,7 @@ export async function listFiles(query: FileQuery): Promise<FilePage> {
           ? (b.trashedAt ?? 0) - (a.trashedAt ?? 0)
           : b.updatedAt - a.updatedAt,
   );
+  if (desc) rows.reverse();
   return { items: rows.slice(offset, offset + limit), total: rows.length };
 }
 
@@ -477,7 +480,8 @@ async function purgeTrash(owner: string) {
 /* --------------------------------------------------------------- projects */
 
 export async function listProjects(owner: string): Promise<StudioProject[]> {
-  return (await allOf<StudioProject>(PROJECTS, owner)).sort((a, b) => a.name.localeCompare(b.name));
+  // "Project 2" before "Project 10", like the Finder.
+  return (await allOf<StudioProject>(PROJECTS, owner)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
 }
 
 export async function createProject(owner: string, name: string): Promise<StudioProject> {
@@ -791,6 +795,8 @@ export type StudioSettings = {
   bigNudge: number;
   view: 'grid' | 'list';
   sort: FileSort;
+  /** The list's sort the other way round (a second click on a column header). */
+  sortDesc: boolean;
   /** Light, dark (like Spline) or follow the computer. */
   theme: 'light' | 'dark' | 'system';
   /** The home page's Icon / Logo tab, kept between visits. */
@@ -814,6 +820,7 @@ export const DEFAULT_SETTINGS: StudioSettings = {
   bigNudge: 10,
   view: 'grid',
   sort: 'updated',
+  sortDesc: false,
   theme: 'dark',
   homeTool: 'icon',
   keepTool: false,

@@ -125,9 +125,16 @@ export function flipNodes(source: string, ids: number[], axis: 'h' | 'v'): strin
   const cx = (Math.min(...boxes.map((b) => b[0])) + Math.max(...boxes.map((b) => b[2]))) / 2;
   const cy = (Math.min(...boxes.map((b) => b[1])) + Math.max(...boxes.map((b) => b[3]))) / 2;
   const map = (p: Point): Point => (axis === 'h' ? [2 * cx - p[0], p[1]] : [p[0], 2 * cy - p[1]]);
+  // A turned shape's own angle mirrors with it (30° reads -30° after a horizontal flip), like Figma's, so its W and H
+  // stay its own.
+  const turn = (n: SvgNode): TextEdit[] => {
+    const deg = rotOf(n);
+    if (!deg) return [];
+    return [setAttrEdit(n, ROT_ATTR, fmt(normDeg(axis === 'h' ? -deg : 180 - deg), 2))];
+  };
   return applyEdits(
     source,
-    [...nodes, ...clipShapes(doc, ids)].flatMap((n) => attrEdits(n, mapShape(n, map, true))),
+    [...nodes, ...clipShapes(doc, ids)].flatMap((n) => [...attrEdits(n, mapShape(n, map, true)), ...turn(n)]),
   );
 }
 
@@ -229,7 +236,8 @@ export function shapesWithin(doc: SvgDoc, node: SvgNode): number[] {
 function groupsAbove(doc: SvgDoc, id: number): SvgNode[] {
   const out: SvgNode[] = [];
   for (let p = doc.nodes[id]?.parent; p !== null && p !== undefined; p = doc.nodes[p].parent) {
-    if (doc.nodes[p].tag === 'g') out.unshift(doc.nodes[p]);
+    // An instance's drawing wrapper isn't a layer (Layers skips it too): a double-click goes straight to the layer in it.
+    if (doc.nodes[p].tag === 'g' && attr(doc.nodes[p], 'data-mvs-made') !== 'symbol') out.unshift(doc.nodes[p]);
   }
   return out;
 }
@@ -1382,7 +1390,7 @@ export function iconSize(source: string): { w: number; h: number } {
 /* --------------------------------------------------- order and groups */
 
 /** Chosen elements with no chosen ancestor (moving a group moves what's inside). */
-function outermost(doc: SvgDoc, ids: number[]): SvgNode[] {
+export function outermost(doc: SvgDoc, ids: number[]): SvgNode[] {
   const chosen = new Set(ids);
   return [...chosen]
     .sort((a, b) => a - b)
@@ -1446,7 +1454,8 @@ export function reorderNodes(source: string, ids: number[], order: LayerOrder): 
 /** ⌘G: wraps the elements in a group, where the topmost of them was (like Figma). */
 export function groupNodes(source: string, ids: number[]): EditResult {
   const doc = parseSvg(source);
-  const nodes = outermost(doc, ids);
+  // A group picked whole goes in as one layer, like Figma (not its shapes one by one).
+  const nodes = pickedLayers(doc, ids);
   if (!nodes.length) return { source };
   const top = nodes[nodes.length - 1];
   const indent = indentOf(source, top);
@@ -1514,12 +1523,35 @@ export type DropPlace = 'before' | 'after' | 'inside';
  */
 export function moveNodesTo(source: string, ids: number[], targetId: number, place: DropPlace): EditResult {
   const doc = parseSvg(source);
-  const nodes = outermost(doc, ids);
+  // A group picked whole moves as one layer, like Figma.
+  const nodes = pickedLayers(doc, ids);
   const target = doc.nodes[targetId];
   if (!nodes.length || !target || target.parent === null) return { source, select: ids };
   // Not onto or into itself.
   const moving = new Set(nodes.map((n) => n.id));
-  for (let cur: number | null = target.id; cur !== null; cur = doc.nodes[cur].parent) if (moving.has(cur)) return { source, select: ids };
+  const targetLine = new Set<number>();
+  for (let cur: number | null = target.id; cur !== null; cur = doc.nodes[cur].parent) {
+    if (moving.has(cur)) return { source, select: ids };
+    targetLine.add(cur);
+  }
+  // A plain group left with nothing in it goes too, like Figma's (not one the target sits in).
+  const emptied = new Set<number>();
+  for (const n of nodes) {
+    for (let p = n.parent; p !== null; p = doc.nodes[p].parent) {
+      const g = doc.nodes[p];
+      if (g.parent === null || g.tag !== 'g' || targetLine.has(p) || !g.children.every((c) => moving.has(c) || emptied.has(c))) break;
+      emptied.add(p);
+    }
+  }
+  const tops = [
+    ...new Set(
+      nodes.map((n) => {
+        let top = n;
+        while (top.parent !== null && emptied.has(top.parent)) top = doc.nodes[top.parent];
+        return top;
+      }),
+    ),
+  ];
   let at: number;
   let indent: string;
   let before: boolean;
@@ -1535,7 +1567,7 @@ export function moveNodesTo(source: string, ids: number[], targetId: number, pla
     before = place === 'before';
   }
   const markups = nodes.map((n) => source.slice(n.start, n.end));
-  const removals = nodes.map((n) => removeNodeEdit(source, n));
+  const removals = tops.map((n) => removeNodeEdit(source, n));
   if (removals.some((r) => at > r.start && at < r.end)) return { source, select: ids };
   const block = markups.join(`\n${indent}`);
   const insert = { start: at, end: at, text: before ? `${block}\n${indent}` : `\n${indent}${block}` };

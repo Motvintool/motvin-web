@@ -929,13 +929,22 @@ export function componentKind(node: SvgNode): 'component' | 'instance' | null {
  * hidden instead, an override that stays. A whole instance picked, and anything outside instances, is deleted.
  * Gives the ids to delete and the ids to hide.
  */
-export function deleteOrHide(doc: SvgDoc, ids: number[]): { remove: number[]; hide: number[] } {
+export function deleteOrHide(doc: SvgDoc, ids: number[], layer?: number): { remove: number[]; hide: number[] } {
   const picked = new Set(ids);
   const remove: number[] = [];
   const hide: number[] = [];
   for (const id of ids) {
     const inst = instanceOf(doc, id, picked);
-    if (!inst || shapesWithin(doc, inst).every((s) => picked.has(s))) remove.push(id);
+    // A layer picked inside the instance (`layer` is not the instance itself) is hidden, even when it's the instance's
+    // only layer, like Figma: only the instance picked whole is removed.
+    const inside =
+      layer !== undefined &&
+      inst !== null &&
+      layer !== inst.id &&
+      doc.nodes[layer] !== undefined &&
+      doc.nodes[layer].start > inst.start &&
+      doc.nodes[layer].end <= inst.end;
+    if (!inst || (!inside && shapesWithin(doc, inst).every((s) => picked.has(s)))) remove.push(id);
     else hide.push(id);
   }
   return { remove, hide };

@@ -113,6 +113,8 @@ export type SearchOptions = {
   license?: string[];
   /** Explicit item ids — used to fetch a saved collection. */
   ids?: string[];
+  /** The sort menu's order, applied by the backend over the whole result set. */
+  sort?: string;
 };
 
 /** Returned instead of results when a newer search superseded this one. */

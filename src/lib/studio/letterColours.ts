@@ -50,8 +50,21 @@ export function asLetterColour(v: string): string | null {
   if (isLetterColour(v)) return v.toLowerCase();
   const ctx = typeof document === 'undefined' || v === 'currentColor' || v === 'none' ? null : document.createElement('canvas').getContext('2d');
   if (!ctx) return null;
-  ctx.fillStyle = v;
-  const out = String(ctx.fillStyle);
+  // A value the browser can't read leaves the colour as it was: a sentinel tells that apart from black.
+  const typed = String(v);
+  ctx.fillStyle = '#010203';
+  ctx.fillStyle = typed;
+  let out = String(ctx.fillStyle);
+  if (out === '#010203' && typed.replace(/\s/g, '').toLowerCase() !== '#010203' && !/^rgba?\(1,\s*2,\s*3/.test(typed)) return null;
+  // A see-through colour comes back as rgba(r, g, b, a): kept as #rrggbbaa.
+  const m = /^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/.exec(out);
+  if (m)
+    out =
+      '#' +
+      [m[1], m[2], m[3]].map((c) => Number(c).toString(16).padStart(2, '0')).join('') +
+      Math.round(Number(m[4]) * 255)
+        .toString(16)
+        .padStart(2, '0');
   return isLetterColour(out) ? out : null;
 }
 

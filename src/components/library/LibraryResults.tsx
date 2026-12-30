@@ -86,6 +86,31 @@ export function LibraryResults({
   const servedCompleteRef = useRef(served?.complete ?? false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
   const [detailId, setDetailId] = useState<string | null>(null);
+  /** The item a shared link names (`?icon=<id>`) when it isn't on the page shown: fetched by its id. */
+  const [linked, setLinked] = useState<LibraryItem | null>(null);
+  useEffect(() => {
+    const id = new URL(window.location.href).searchParams.get('icon');
+    if (!id) return;
+    let live = true;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reads the address on arriving
+    setDetailId(id);
+    loadItems({
+      category: config.slug,
+      query: '',
+      page: 1,
+      sources: [],
+      styles: [],
+      categories: [],
+      licenses: [],
+      savedIds: [id],
+    })
+      .then((r) => live && r.items[0] && setLinked(r.items[0]))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the link is read once, on arrival
+  }, []);
   const [compareOpen, setCompareOpen] = useState(false);
   const [saveModalItemId, setSaveModalItemId] = useState<string | null>(null);
   const [localFolderOpen, setLocalFolderOpen] = useState(false);
@@ -148,6 +173,7 @@ export function LibraryResults({
       categories: params.categories,
       licenses: params.licenses,
       savedIds: params.saved ? savedIdList : undefined,
+      sort: params.sort,
     })
       .then((result) => {
         if (cancelled || requestId !== requestIdRef.current) return;
@@ -172,7 +198,7 @@ export function LibraryResults({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- filterKey and
     // savedKey stand in for arrays that are new references every render.
-  }, [config.slug, params.query, params.page, filterKey, savedKey, reloadToken]);
+  }, [config.slug, params.query, params.page, params.sort, filterKey, savedKey, reloadToken]);
 
   const loading = results.status === 'loading';
   const rawItems = results.status === 'ready' ? results.items : [];
@@ -186,9 +212,14 @@ export function LibraryResults({
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const detailItem = useMemo(
-    () => items.find((i) => i.id === detailId) ?? null,
-    [items, detailId],
+    () => items.find((i) => i.id === detailId) ?? (linked && linked.id === detailId ? linked : null),
+    [items, detailId, linked],
   );
+
+  // A page past the end (an old link, a typed number) goes to the last page there is.
+  useEffect(() => {
+    if (results.status === 'ready' && params.page > totalPages) setParams({ page: totalPages });
+  }, [results.status, params.page, totalPages, setParams]);
 
   /** Arrow keys and the modal's chevrons step through the current page. */
   const navigateDetail = useCallback(
@@ -298,7 +329,7 @@ export function LibraryResults({
     <>
       {/* Header and search sit outside the scrolling column so they span the
           full width above the Filters column and the grid (library-layout.css). */}
-          <LibraryTopHeader config={config} onSelectSidebarTab={onSelectTab} />
+          <LibraryTopHeader config={config} total={stats.total} onSelectSidebarTab={onSelectTab} />
 
           <LibraryToolbar
           config={config}

@@ -1670,7 +1670,7 @@ export function wrapTextTo(source: string, id: number, font: Font, left: number,
   const f = textFrame(node);
   // Fixed size (the top or bottom was dragged): the box keeps that height; the words sit at its top, like Figma.
   const top = fixed ? fixed.top : f.y;
-  const next = settleCut(font, t, { ...t, wrap: Math.max(t.size * 0.5, width), boxH: fixed ? Math.max(1, fixed.height) : t.boxH });
+  const next = settleCut(font, t, { ...t, wrap: Math.max(1, width), boxH: fixed ? Math.max(1, fixed.height) : t.boxH });
   const probe = layoutText(font, next, [0, 0]);
   const x = t.align === 'center' ? left + next.wrap! / 2 - probe.width / 2 : t.align === 'right' ? left + next.wrap! - probe.width : left;
   const lay = layoutText(font, next, [x, top]);

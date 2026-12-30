@@ -42,8 +42,8 @@ export function parseLibraryParams(get: (key: string) => string | null): Library
 }
 
 /**
- * Identifies the result set a set of params asks for (sort is applied to the
- * page afterwards, so it isn't part of it). The server stamps its first page
+ * Identifies the result set a set of params asks for, the sort included (the
+ * backend orders the whole set by it). The server stamps its first page
  * with this; the browser only reuses that page when its own key matches.
  */
 export function resultsKey(category: string, params: LibraryParams): string {
@@ -56,5 +56,6 @@ export function resultsKey(category: string, params: LibraryParams): string {
     params.categories.join(','),
     params.licenses.join(','),
     params.saved ? '1' : '0',
+    params.sort,
   ].join('|');
 }

@@ -17,6 +17,8 @@ export type LoadParams = {
   licenses: string[];
   /** When set, only these ids are fetched — the saved-collections view. */
   savedIds?: string[];
+  /** The sort menu's order (the backend orders the whole result set). */
+  sort?: string;
   /**
    * The server render passes a client of its own per request: the shared one
    * aborts "older" searches, and two visitors must never cancel each other.
@@ -52,7 +54,7 @@ function isAbortError(error: unknown): boolean {
 }
 
 export async function loadItems(params: LoadParams): Promise<LoadResult> {
-  const { category, query, page, sources, styles, categories, licenses, savedIds } =
+  const { category, query, page, sources, styles, categories, licenses, savedIds, sort } =
     params;
 
   const client = params.client ?? getApiClient(category);
@@ -86,6 +88,7 @@ export async function loadItems(params: LoadParams): Promise<LoadResult> {
         category: categories,
         license: licenses,
         ids: savedIds,
+        sort,
       });
     } catch (error) {
       // A newer search aborted this one. Propagate so the caller can drop the

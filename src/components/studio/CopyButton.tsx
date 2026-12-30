@@ -13,7 +13,7 @@ type Extra = { label: string; onSelect: () => void } | null;
 type Props = {
   format: CodeFormat;
   onFormat: (format: CodeFormat) => void;
-  onCopy: () => void;
+  onCopy: (format?: CodeFormat) => void;
   extras: Extra[];
 };
 
@@ -38,7 +38,7 @@ export function CopyButton({ format, onFormat, onCopy, extras }: Props) {
 
   return (
     <div ref={boxRef} className="mvs-split">
-      <button type="button" className="mvs-split-main" onClick={onCopy} title={`Copy ${label} (C)`}>
+      <button type="button" className="mvs-split-main" onClick={() => onCopy()} title={`Copy ${label} (C)`}>
         Copy {label}
       </button>
       <button
@@ -69,7 +69,9 @@ export function CopyButton({ format, onFormat, onCopy, extras }: Props) {
               aria-checked={format === f.value}
               className="mvs-menu-item"
               onClick={() => {
+                // Picking a format copies in it at once, like Figma's Copy as menu.
                 onFormat(f.value);
+                onCopy(f.value);
                 setOpen(false);
               }}
             >

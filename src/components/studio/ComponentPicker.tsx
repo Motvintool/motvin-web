@@ -74,6 +74,8 @@ export function ComponentsList({
   const [q, setQ] = useState('');
   const [ghost, setGhost] = useState<{ c: ComponentRow; x: number; y: number } | null>(null);
   const dragged = useRef(false);
+  /** When a row last placed an instance. */
+  const lastInsert = useRef(0);
   const search = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!focus) return;
@@ -129,7 +131,12 @@ export function ComponentsList({
             type="button"
             className="mvs-style-row mvs-comp-item"
             onPointerDown={(e) => press(e, c)}
-            onClick={() => !dragged.current && onInsert(c.key)}
+            onClick={() => {
+              // One instance per click: a double-click's second press (on a list that may have been redrawn) places nothing more.
+              if (dragged.current || Date.now() - lastInsert.current < 400) return;
+              lastInsert.current = Date.now();
+              onInsert(c.key);
+            }}
             aria-label={`Place ${c.name}`}
             title={c.desc}
           >

@@ -8,12 +8,11 @@ import type { Density } from '@/hooks/useDisplaySettings';
 /**
  * Result count, "Sort by" menu, compare badge and density toggle (`.mi-sort-bar`).
  *
- * Note on sorting: the original sorted only the items already on screen, not
- * the whole result set, because sorting happens client-side after the API has
- * returned one page. Sorting 60 of 390,508 icons by name doesn't give you the
- * alphabetical first page — it reorders the page you happen to be on. That
- * behaviour is preserved here; fixing it properly means a sort parameter on the
- * API, which the backend doesn't currently accept.
+ * Note on sorting: the backend orders the whole result set for Name A–Z / Z–A
+ * and Trending (its `sort` parameter), so page 1 is the alphabetical first
+ * page. `sortItems` below orders the page again the same way: it keeps a page
+ * right against an older backend, and "Most popular" (popularity comes from
+ * the position in the curated order, so the default order already is it).
  */
 
 export const SORT_OPTIONS = [

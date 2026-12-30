@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { useStoredValue, writeStoredValue } from '@/hooks/useStoredValue';
 import { CONSENT_EVENT, COOKIE_PREF_KEY, initializeGoogleAnalytics } from '@/lib/analytics';
 
@@ -63,8 +64,14 @@ export function CookieBanner() {
   // page that keeps loading still asks.
   const pageReady = usePageSettled();
 
+  // Not inside the Studio app (its editor and home): the card would sit over
+  // the edit panel and the toasts. Studio sets no analytics cookie of its own,
+  // and the visitor is asked on the site's pages.
+  const pathname = usePathname();
+  const inStudio =
+    pathname === '/studio' || pathname.startsWith('/studio/') || pathname.startsWith('/icons/studio');
   // The server render shows no banner; it appears once the stored preference is read.
-  const showCookies = forceOpen || (consent === 'unset' && pageReady);
+  const showCookies = !inStudio && (forceOpen || (consent === 'unset' && pageReady));
 
   useEffect(() => {
     if (consent === 'all') initializeGoogleAnalytics();

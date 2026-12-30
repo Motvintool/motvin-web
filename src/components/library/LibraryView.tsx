@@ -22,7 +22,7 @@ import { TooltipRuntime } from './TooltipRuntime';
  * Breakpoint below which the Filters column becomes an off-canvas drawer
  * instead of a docked column. Matches legacy motvin-icons.js:1737.
  */
-const MOBILE_PANEL_BREAKPOINT = 1300;
+const MOBILE_PANEL_BREAKPOINT = 1180;
 
 function isMobilePanelLayout() {
   if (typeof window === 'undefined') return false;

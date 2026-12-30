@@ -288,8 +288,35 @@ export function DetailModal({
       // Modifier keys carry other meanings (undo, save-page, etc.) — pass.
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Escape') {
+        // A dialog over this one (Save to collection, folder, compare) takes the Esc itself.
+        if (document.querySelector('#collection-modal, #local-folder-modal, #compare-modal')) return;
         if (menu) setMenu(null);
+        else if (helpOpen) setHelpOpen(false);
+        else if (codeOpen) setCodeOpen(false);
         else onClose();
+        return;
+      }
+      // Tab stays inside the dialog, like a native one.
+      if (e.key === 'Tab') {
+        const box = document.getElementById('detail-modal');
+        const items = box
+          ? [
+              ...box.querySelectorAll<HTMLElement>(
+                'a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
+              ),
+            ].filter((el) => el.offsetParent !== null)
+          : [];
+        if (!items.length) return;
+        const at = items.indexOf(document.activeElement as HTMLElement);
+        const next = e.shiftKey
+          ? at <= 0
+            ? items[items.length - 1]
+            : items[at - 1]
+          : at < 0 || at === items.length - 1
+            ? items[0]
+            : items[at + 1];
+        e.preventDefault();
+        next.focus();
         return;
       }
       // In a slider or a text field the arrows belong to that field.
@@ -340,7 +367,18 @@ export function DetailModal({
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [item, menu, onClose, onNavigate, onToggleSave, reset, showSimilar]);
+  }, [item, menu, helpOpen, codeOpen, onClose, onNavigate, onToggleSave, reset, showSimilar]);
+
+  // The dialog takes focus when it opens (so Esc and Tab are its own) and gives it back where it was on close.
+  useEffect(() => {
+    if (!item) return;
+    const before = document.activeElement as HTMLElement | null;
+    const t = window.setTimeout(() => document.getElementById('detail-modal')?.focus(), 0);
+    return () => {
+      window.clearTimeout(t);
+      before?.focus?.();
+    };
+  }, [item]);
 
   // Lock page scroll behind the modal.
   useEffect(() => {
@@ -409,6 +447,15 @@ export function DetailModal({
     () => (item ? currentSvgString(item, editor, config.slug) : ''),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- inlineReady bumps after fetch
     [item, editor, config.slug, inlineReady],
+  );
+  // In Studio, the library's default ink becomes the editor's own (currentColor), so the
+  // icon reads on a dark board too.
+  const studioSvg = useMemo(
+    () =>
+      editor.color.toLowerCase() === DEFAULT_EDITOR.color.toLowerCase()
+        ? svgSource.replace(new RegExp(DEFAULT_EDITOR.color, 'gi'), 'currentColor')
+        : svgSource,
+    [svgSource, editor.color],
   );
 
 
@@ -568,7 +615,14 @@ export function DetailModal({
 
   return (
     <ModalPortal>
-    <div className="mi-modal is-open" id="detail-modal" role="dialog" aria-modal="true">
+    <div
+      className="mi-modal is-open"
+      id="detail-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={item.name}
+      tabIndex={-1}
+    >
       <div
         className="mi-modal-backdrop"
         onClick={onClose}
@@ -710,7 +764,7 @@ export function DetailModal({
                 the source name as a plain crumb instead. */}
             {item.category && onCategoryClick ? (
               <a
-                href="#"
+                href={`${categoryHref(config.slug)}?categories=${encodeURIComponent(item.category)}`}
                 className="mi-new-crumb"
                 id="crumb-category"
                 onClick={(e) => {
@@ -860,10 +914,10 @@ export function DetailModal({
                     // stay. A logo or illustration opens on a free canvas (Logo mode).
                     <a
                       className="mi-new-btn mi-edit-in-studio"
-                      href={studioHref(svgSource, item.name, studioTool)}
+                      href={studioHref(studioSvg, item.name, studioTool)}
                       // A big drawing goes through storage on click, so the address stays short.
                       onClick={(e) => {
-                        e.currentTarget.href = studioOpenHref(svgSource, item.name, studioTool);
+                        e.currentTarget.href = studioOpenHref(studioSvg, item.name, studioTool);
                       }}
                       target="_blank"
                       rel="noopener"

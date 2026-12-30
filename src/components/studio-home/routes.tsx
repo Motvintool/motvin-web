@@ -4,12 +4,12 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { IconStudio, type StudioFileRef } from '@/components/studio/IconStudio';
-import { blankIcon, createFile, getFile, readSettings } from '@/lib/studio/files';
+import { addFromMot, blankIcon, createFile, getFile, readSettings } from '@/lib/studio/files';
 import { flattened } from '@/lib/studio/flatten';
 import { masksAsLayers } from '@/lib/studio/masks';
 import { inPixelUnits, linkedGradientsFilled, stylesAsAttributes } from '@/lib/studio/pixelUnits';
 import { textToLayers } from '@/lib/studio/svgText';
-import { decodeValue, slugName, takeHandoff } from '@/lib/studio/share';
+import { decodeValue, slugName, takeHandoff, decodeFileLink } from '@/lib/studio/share';
 import { prettifySvg } from '@/lib/studio/tidy';
 import { StudioGate, useOwner } from './common';
 import { StudioHome } from './StudioHome';
@@ -35,21 +35,36 @@ export function StudioSettingsRoute() {
  * and opens in the Studio editor, so it is the same editor everywhere (saved, versions, settings), like opening a
  * shared Figma file as your own copy. Signs in first if needed.
  */
-export function StudioLinkRoute({ value, keyId, name, tool }: { value: string | null; keyId: string | null; name: string | null; tool: 'logo' | null }) {
+export function StudioLinkRoute({
+  value,
+  keyId,
+  fileLink,
+  name,
+  tool,
+}: {
+  value: string | null;
+  keyId: string | null;
+  fileLink: string | null;
+  name: string | null;
+  tool: 'logo' | null;
+}) {
   const { owner } = useOwner();
-  return <StudioGate>{owner && <LinkToFile owner={owner} value={value} keyId={keyId} name={name} tool={tool} />}</StudioGate>;
+  return <StudioGate>{owner && <LinkToFile owner={owner} value={value} keyId={keyId} fileLink={fileLink} name={name} tool={tool} />}</StudioGate>;
 }
 
 function LinkToFile({
   owner,
   value,
   keyId,
+  fileLink,
   name,
   tool,
 }: {
   owner: string;
   value: string | null;
   keyId: string | null;
+  /** A whole file (Share in the editor, Copy share link on a card): opens as a copy of it, every page and artboard. */
+  fileLink: string | null;
   name: string | null;
   tool: 'logo' | null;
 }) {
@@ -59,8 +74,21 @@ function LinkToFile({
     // Once, even when React runs effects twice in development.
     if (made.current) return;
     made.current = true;
+    if (fileLink) {
+      void decodeFileLink(fileLink).then(async (from) => {
+        if (!from) return router.replace('/studio');
+        const f = await addFromMot(owner, { ...from, name: (name ?? from.name).trim() || from.name }, null);
+        router.replace(`/studio/icon/${f.id}`);
+      });
+      return;
+    }
     // A big drawing comes through storage (`key`), a small one in the address (`value`).
     const svg = takeHandoff(keyId) ?? decodeValue(value);
+    // No drawing in the link (opened by hand, or a broken link): nothing to make; My files instead of a blank file.
+    if (!svg) {
+      router.replace('/studio');
+      return;
+    }
     const { defaultSize, defaultStroke } = readSettings();
     void (async () => {
       // A resized library drawing opens at its picked size and stroke, in pixels (an icon at 80 × 80 with stroke 3, an
@@ -74,7 +102,7 @@ function LinkToFile({
       });
       router.replace(`/studio/icon/${f.id}`);
     })();
-  }, [owner, value, keyId, name, tool, router]);
+  }, [owner, value, keyId, fileLink, name, tool, router]);
   return <div className="sth-gate" aria-busy="true" />;
 }
 

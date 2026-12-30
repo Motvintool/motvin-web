@@ -154,12 +154,19 @@ export function isPastableSvg(text: string): boolean {
  * place (a copy from another canvas layer lands where it was), like pasting on Figma's canvas, instead of being
  * fitted into the target's box.
  */
-export function pasteShapes(target: string, clip: string, { canvas = false }: { canvas?: boolean } = {}): EditResult | null {
+export function pasteShapes(
+  target: string,
+  clip: string,
+  {
+    canvas = false,
+    same = false,
+  }: { canvas?: boolean; /** A copy from this editor: it keeps its size, like Figma's (only its place is re-based). */ same?: boolean } = {},
+): EditResult | null {
   let text = clip.trim();
   let from = parseSvg(text);
   const doc = parseSvg(target);
   if (!topLevel(from).length || !doc.root || !from.root) return null;
-  let fit = canvas ? canvasMatrix(from) : fitMatrix(viewBoxOf(from), viewBoxOf(doc));
+  let fit = canvas ? canvasMatrix(from) : same ? sameSizeMatrix(viewBoxOf(from), viewBoxOf(doc)) : fitMatrix(viewBoxOf(from), viewBoxOf(doc));
   // With gradients, clips or effects: each is worked in at the new place with its shape, and clips become mask groups.
   if (refsIn(text).length) {
     const flat = flattenTransforms(text, fit);
@@ -213,6 +220,11 @@ function fitMatrix(from: [number, number, number, number], to: [number, number, 
   if (Math.abs(fw - tw) < 1e-6 && Math.abs(fh - th) < 1e-6) return [1, 0, 0, 1, tx - fx, ty - fy];
   const k = Math.min(tw / fw, th / fh);
   return [k, 0, 0, k, tx + (tw - fw * k) / 2 - fx * k, ty + (th - fh * k) / 2 - fy * k];
+}
+
+/** The same size in the new icon: the shapes move with the viewBox origin only. */
+function sameSizeMatrix(from: [number, number, number, number], to: [number, number, number, number]): Matrix {
+  return [1, 0, 0, 1, to[0] - from[0], to[1] - from[1]];
 }
 
 /** Canvas pixels from a pasted SVG's units: its width over its viewBox (1 for a copy from a canvas layer). */

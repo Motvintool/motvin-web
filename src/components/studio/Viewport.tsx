@@ -30,6 +30,7 @@ import { behindPieces, canvasSvg, layerBoxes, seesBehind, setArea } from '@/lib/
 import { asOne, memberLook, turnedBounds } from '@/lib/studio/setLook';
 import { nameOf, attr, FRAME_FILL, inherited, isLocked, parseSvg, PREVIEW_BG, PREVIEW_MASK, viewBoxOf, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
 import { pickAt } from '@/lib/studio/picker';
+import { readSettings } from '@/lib/studio/files';
 import { sideOf } from '@/lib/studio/strokeSide';
 import { TEXT_ATTR } from '@/lib/studio/text';
 import { placedTransform } from './renderTree';
@@ -240,6 +241,8 @@ type Props = {
 const ownMoves = new WeakSet<Event>();
 
 const ZOOMS = [50, 200, 400, 800, 1600, 3200];
+/** The shortcut modifier as the menus print it. */
+const modKey = typeof navigator !== 'undefined' && /Mac|iP(hone|ad|od)/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 
 /** A red alignment line between icon frames while one is dragged, in icon pixels. */
 type FrameGuide = { axis: 'x' | 'y'; at: number; from: number; to: number };
@@ -403,9 +406,11 @@ export function Viewport({
   showKeylines,
   splitGuide,
 }: Props) {
-  const themeInk = iconInk(useStudioTheme().resolved);
-  // On a page colour of its own, currentColor shows in the ink that reads on it (dark on light, light on dark).
-  const ink = canvasBg ? (lightColour(canvasBg) ? '#0b0c0e' : '#ececee') : themeInk;
+  const resolvedTheme = useStudioTheme().resolved;
+  const themeInk = iconInk(resolvedTheme);
+  // On a page colour of its own, currentColor shows in the ink that reads on it (dark on light, light on dark). A page
+  // colour as light or dark as the theme follows the theme's ink, so switching the theme redraws "Auto" shapes with it.
+  const ink = canvasBg && lightColour(canvasBg) !== (resolvedTheme === 'light') ? (lightColour(canvasBg) ? '#0b0c0e' : '#ececee') : themeInk;
   // Pixel preview: the artboard drawn at its real size (times 1 or 2) into pixels, then shown blown up, square-edged.
   const [pixelDrawn, setPixelDrawn] = useState<{ svg: string; url: string } | null>(null);
   const pixelSvg = useMemo(() => (pixelPreview ? exportSvg(doc).replace(/currentColor/g, ink) : ''), [pixelPreview, doc, ink]);
@@ -615,13 +620,23 @@ export function Viewport({
   const zoomTo = useCallback(
     (next: number, cx = size.w / 2, cy = size.h / 2) => {
       const { scale: s0, pan: p0 } = liveView.current;
-      const clamped = Math.min(Math.max(next, 0.05), 400);
+      // 2% to 25600%, like Figma's limits.
+      const clamped = Math.min(Math.max(next, 0.02 * (iconPx / vw)), 256 * (iconPx / vw));
       const moved = { x: cx - (cx - p0.x) * (clamped / s0), y: cy - (cy - p0.y) * (clamped / s0) };
       liveView.current = { scale: clamped, pan: moved };
       setPan(moved);
       setScale(clamped);
     },
-    [size.w, size.h],
+    [size.w, size.h, iconPx, vw],
+  );
+  /** The next zoom level up or down: 100% doubled or halved, like Figma's ⌘+ and ⌘− (…50, 100, 200, 400%…). */
+  const zoomStep = useCallback(
+    (from: number, up: boolean) => {
+      const one = iconPx / vw;
+      const k = Math.log2(from / one);
+      return one * 2 ** (up ? Math.floor(k + 1e-6) + 1 : Math.ceil(k - 1e-6) - 1);
+    },
+    [iconPx, vw],
   );
 
   // Wheel: scroll pans, ⌘/Ctrl + scroll (and trackpad pinch) zooms. Needs a non-passive listener.
@@ -641,7 +656,9 @@ export function Viewport({
         zoomTo(liveView.current.scale * Math.exp((invertZoom ? e.deltaY : -e.deltaY) * 0.01), e.clientX - rect.left, e.clientY - rect.top);
       } else {
         const p0 = liveView.current.pan;
-        const moved = { x: p0.x - e.deltaX, y: p0.y - e.deltaY };
+        // ⇧ + wheel scrolls sideways, whatever the mouse sends.
+        const [dx, dy] = e.shiftKey && !e.deltaX ? [e.deltaY, 0] : [e.deltaX, e.deltaY];
+        const moved = { x: p0.x - dx, y: p0.y - dy };
         liveView.current = { ...liveView.current, pan: moved };
         setPan(moved);
       }
@@ -694,16 +711,16 @@ export function Viewport({
         setSpace(true);
       }
       if ((e.metaKey || e.ctrlKey) && !typing(e.target)) {
-        // Like Figma, ⌘+ and ⌘− double or halve the zoom.
+        // Like Figma, ⌘+ and ⌘− step to the next zoom level; ⌘0 is 100%.
         if (e.key === '=' || e.key === '+') {
           e.preventDefault();
-          zoomTo(scale * 2);
+          zoomTo(zoomStep(scale, true));
         } else if (e.key === '-') {
           e.preventDefault();
-          zoomTo(scale / 2);
+          zoomTo(zoomStep(scale, false));
         } else if (e.key === '0') {
           e.preventDefault();
-          fit();
+          zoomTo(iconPx / vw);
         }
       } else if (e.shiftKey && !e.altKey && !typing(e.target)) {
         // Figma's zoom keys: ⇧0 100%, ⇧1 fit everything, ⇧2 the selection.
@@ -719,7 +736,7 @@ export function Viewport({
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
     };
-  }, [scale, zoomTo, fit, zoomToSelection, iconPx, vw]);
+  }, [scale, zoomTo, zoomStep, fit, zoomToSelection, iconPx, vw]);
 
   /** Figma's Zoom tool, while Z is held: a click zooms in (⌥ out), a drag zooms to the box. */
   const [zKey, setZKey] = useState<'in' | 'out' | null>(null);
@@ -833,6 +850,11 @@ export function Viewport({
     if (e.button === 0 && tool === 'select') {
       // Off the canvas drawing, a click deselects (the canvas picks frame/none itself).
       const onCanvas = (e.target as Element).closest('.mvs-canvas');
+      // The picked artboard moves by a drag on its empty part, like Figma's frame (Shift still draws the drag-select box).
+      if (frameOn && onCanvas && !e.shiftKey && !vectorTool && !picked.length) {
+        const [ux, uy] = toIconPx(e.clientX, e.clientY);
+        if (ux >= frameAt.x && ux <= frameAt.x + iconPx && uy >= frameAt.y && uy <= frameAt.y + iconPx * (vh / vw)) return beginFrameDrag(e, [frameAt.id]);
+      }
       if (!e.shiftKey && !onCanvas) onSelect(EMPTY_SELECTION);
       if (!e.shiftKey && picked.length) onPick([]);
       const r = boxRef.current!.getBoundingClientRect();
@@ -1306,7 +1328,14 @@ export function Viewport({
     const at = toIconPx(e.clientX, e.clientY);
     const onOpen = !activeFree && at[0] >= frameAt.x && at[0] <= frameAt.x + iconPx && at[1] >= frameAt.y && at[1] <= frameAt.y + iconPx * (vh / vw);
     const over = otherAt(e.clientX, e.clientY, (f) => (mine ? !!f.front : f.free || !onOpen));
-    if (!over || picked.includes(over.f.id)) return;
+    if (!over) {
+      // A right-click on empty canvas: nothing's picked, so the menu is the canvas's, like Figma.
+      const onEmpty = !mine && (e.target as Element).matches('.mvs-canvas, .mvs-viewport, .mvs-grid, .mvs-frame-other, .mvs-stage');
+      // Inside the open artboard it's the artboard's menu (picked, as a left click would); outside, nothing's picked.
+      if (onEmpty) onSelect(onOpen ? FRAME_SELECTION : { ids: [], point: null });
+      return;
+    }
+    if (picked.includes(over.f.id)) return;
     // Opening it redraws the element under the pointer, so the click can't go on to the studio's own handler.
     e.preventDefault();
     e.stopPropagation();
@@ -1925,7 +1954,7 @@ export function Viewport({
     };
   }, [layoutRef, onMoveFrames]);
 
-  // Arrow keys move the selected icon (or picked icons) by a pixel, ten with Shift, like nudging Figma frames.
+  // Arrow keys move the selected icon (or picked icons) by the Nudge amounts from Settings, like nudging Figma frames.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -1934,7 +1963,8 @@ export function Viewport({
       const ids = picked.length ? picked : selection.frame ? [frameAt.id] : [];
       if (!ids.length) return;
       e.preventDefault();
-      const step = e.shiftKey ? 10 : 1;
+      const by = readSettings();
+      const step = e.shiftKey ? by.bigNudge : by.nudge;
       const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
       const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
       const rects = [{ id: frameAt.id, x: frameAt.x, y: frameAt.y }, ...others].filter((f) => ids.includes(f.id));
@@ -2129,7 +2159,7 @@ export function Viewport({
     '--g-unit': `${pxOnScreen}px`,
     '--g-x': `${pan.x + pad * scale}px`,
     '--g-y': `${pan.y + pad * scale}px`,
-    '--g-minor': String(Math.max(0, Math.min(1, (pxOnScreen - 5) / 7))),
+    '--g-minor': String(Math.max(0, Math.min(1, (pxOnScreen - 3) / 3))),
   } as React.CSSProperties;
 
   /** The tool's pointer, on the whole canvas and every artboard, like Figma's (not only over the open one). */
@@ -2159,7 +2189,13 @@ export function Viewport({
                 e.stopPropagation();
                 const z = parseFloat(e.currentTarget.value);
                 if (e.key === 'Enter' && z > 0) zoomTo(((z / 100) * iconPx) / vw);
+                if (e.key === 'Escape') e.currentTarget.value = `${percent}%`;
                 if (e.key === 'Enter' || e.key === 'Escape') setZoomOpen(false);
+              }}
+              onBlur={(e) => {
+                // Leaving the box keeps what was typed, like Figma's.
+                const z = parseFloat(e.currentTarget.value);
+                if (z > 0 && Math.round(z) !== percent) zoomTo(((z / 100) * iconPx) / vw);
               }}
             />
           </div>
@@ -2197,21 +2233,21 @@ export function Viewport({
             type="button"
             role="menuitem"
             onClick={() => {
-              zoomTo(scale * 2);
+              zoomTo(zoomStep(scale, true));
               setZoomOpen(false);
             }}
           >
-            Zoom in <kbd>⌘+</kbd>
+            Zoom in <kbd>{modKey}+</kbd>
           </button>
           <button
             type="button"
             role="menuitem"
             onClick={() => {
-              zoomTo(scale / 2);
+              zoomTo(zoomStep(scale, false));
               setZoomOpen(false);
             }}
           >
-            Zoom out <kbd>⌘−</kbd>
+            Zoom out <kbd>{modKey}−</kbd>
           </button>
           <div className="mvs-menu-sep" />
           {ZOOMS.map((z) => (

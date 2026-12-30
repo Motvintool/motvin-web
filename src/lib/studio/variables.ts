@@ -445,6 +445,19 @@ export function shiftFxLinks(source: string, ownerId: number, removed: number): 
   return edit ? applyEdits(source, [edit]) : source;
 }
 
+/** After an effect moved in its list (from one index to another): its colour link moves with it. */
+export function moveFxLinks(source: string, ownerId: number, from: number, to: number): string {
+  const doc = parseSvg(source);
+  const n = doc.nodes[ownerId];
+  if (!n || from === to || attr(n, FX_VAR_ATTR) === undefined) return source;
+  const place = (i: number) => (i === from ? to : from < to ? (i > from && i <= to ? i - 1 : i) : i >= to && i < from ? i + 1 : i);
+  const links: Record<number, string> = {};
+  for (const [i, id] of Object.entries(fxLinks(n))) links[place(Number(i))] = id;
+  const value = fxValue(links);
+  const edit = value ? setAttrEdit(n, FX_VAR_ATTR, value) : removeAttrEdit(source, n, FX_VAR_ATTR);
+  return edit ? applyEdits(source, [edit]) : source;
+}
+
 /** The value a number property shows for `v` (opacity: a % variable as 0–1). */
 const numberAttr = (prop: string, v: number) => (prop === 'opacity' ? fmt(Math.max(0, Math.min(100, v)) / 100, 3) : fmt(Math.max(0, v), 3));
 

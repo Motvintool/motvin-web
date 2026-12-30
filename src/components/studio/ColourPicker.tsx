@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent } from 'react';
+import { typedNumber } from '@/lib/studio/typedNumber';
 import { ContextMenu, type MenuItem } from './MenuBar';
 import { besidePanel, useDismiss, type PopAt } from './popover';
 import {
@@ -19,6 +20,7 @@ import {
   type Hsv,
 } from '@/lib/studio/colour';
 import { asLetterColour, splitColour } from '@/lib/studio/letterColours';
+import { useShownValue } from './fieldSync';
 
 /** What the picker can offer under its sliders: the page's colours, and (in a paint's card) the libraries' to follow. */
 export type PickerShelf = { id: string; label: string; items: { id: string; colour: string; name: string }[]; onPick: (id: string) => void };
@@ -155,10 +157,11 @@ function Typed({
   step?: (by: number) => void;
   className?: string;
 }) {
+  const { el, steppedRef } = useShownValue(value);
   // prettier-ignore
   return (
     <input
-      key={value}
+      ref={el}
       className={`mvs-field ${className ?? ''}`}
       defaultValue={value}
       spellCheck={false}
@@ -173,6 +176,7 @@ function Typed({
         }
         if (step && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
           e.preventDefault();
+          steppedRef.current = true;
           step((e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1));
         }
       }}
@@ -185,19 +189,42 @@ function Typed({
 }
 
 /** A colour's opacity as a small % field. */
-export function PercentField({ alpha, onChange, label = 'Opacity' }: { alpha: number; onChange: (alpha: number, key: string | null) => void; label?: string }) {
+/**
+ * A percentage field (opacity, a stop's position). Takes maths like the panel's number fields ("+10", "/2"). Over a
+ * mixed selection it reads Mixed, and ↑/↓ or "+10" move each layer by that much (`onStep`), like Figma.
+ */
+export function PercentField({
+  alpha,
+  onChange,
+  label = 'Opacity',
+  mixed,
+  onStep,
+}: {
+  alpha: number;
+  onChange: (alpha: number, key: string | null) => void;
+  label?: string;
+  mixed?: boolean;
+  onStep?: (by: number) => void;
+}) {
   const pct = Math.round(alpha * 100);
   return (
     <span className="mvs-pick-pct">
       <Typed
-        value={String(pct)}
+        value={mixed ? 'Mixed' : String(pct)}
         label={label}
-        step={(by) => onChange(clamp(pct + by, 0, 100) / 100, 'alpha')}
+        step={(by) => (mixed && onStep ? onStep(by) : onChange(clamp(pct + by, 0, 100) / 100, 'alpha'))}
         onDone={(v) => {
-          const n = parseFloat(v.replace('%', ''));
-          if (!Number.isFinite(n)) return false;
+          const text = v.trim();
+          if (mixed && onStep && /^[+-]\d/.test(text)) {
+            const by = typedNumber(text.slice(1));
+            if (by === null) return false;
+            onStep(text[0] === '-' ? -by : by);
+            return true;
+          }
+          const n = typedNumber(text, mixed ? undefined : pct);
+          if (n === null || !Number.isFinite(n)) return false;
           onChange(clamp(n, 0, 100) / 100, null);
-          return Math.round(clamp(n, 0, 100)) !== pct;
+          return mixed || Math.round(clamp(n, 0, 100)) !== pct;
         }}
       />
       <em>%</em>
@@ -449,8 +476,9 @@ export function ColourPicker({
                 label={names[i]}
                 step={(by) => put(fromParts(format, parts.map((x, k) => (k === i ? x + by : x)) as [number, number, number]))}
                 onDone={(v) => {
-                  const x = parseFloat(v);
-                  if (!Number.isFinite(x)) return false;
+                  // Maths like the panel's fields: "+10" adds to this part, "/2" halves it.
+                  const x = typedNumber(v, n);
+                  if (x === null || !Number.isFinite(x)) return false;
                   put(fromParts(format, parts.map((o, k) => (k === i ? x : o)) as [number, number, number]), null);
                   return true;
                 }}

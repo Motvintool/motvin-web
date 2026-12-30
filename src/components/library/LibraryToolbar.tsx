@@ -187,6 +187,7 @@ export function LibraryToolbar({
         e.preventDefault();
         inputRef.current?.focus();
       }
+      if (e.key === 'Escape') setCatMenuOpen(false);
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);

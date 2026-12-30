@@ -5,7 +5,20 @@ import type { EditResult } from './edit';
 import { pathMarkup, setAttrsOn } from './edit';
 import { fmt, type Point } from './pathData';
 import { shapeToPathData } from './shapes';
-import { applyEdits, attr, escapeAttr, inherited, parseSvg, pruneDefs, setAttrEdit, SHAPE_TAGS, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
+import {
+  applyEdits,
+  attr,
+  escapeAttr,
+  inherited,
+  parseSvg,
+  pruneDefs,
+  removeAttrEdit,
+  setAttrEdit,
+  SHAPE_TAGS,
+  type SvgDoc,
+  type SvgNode,
+  type TextEdit,
+} from './svgDoc';
 import { normalizePath } from './vector';
 
 /**
@@ -272,8 +285,17 @@ export function logoColors(source: string): string[] {
  * `shift` turns every hue by `amount`°; the harmonies keep each colour's lightness and move its hue to fit the rule,
  * from the most used colour: complement (opposite), analogous (neighbours), triad (thirds), mono (one hue).
  */
-export function recolour(source: string, harmony: Harmony, amount = 0, map?: Record<string, string>): string {
-  const colors = logoColors(source);
+export function recolour(source: string, harmony: Harmony, amount = 0, map?: Record<string, string>, ids?: number[]): string {
+  // With shapes picked, only they change (their text ranges, groups' children included), like Figma's selection colours.
+  const picked = ids?.length ? parseSvg(source) : null;
+  const ranges = picked
+    ? ids!
+        .map((id) => picked.nodes[id])
+        .filter(Boolean)
+        .map((n) => [n.start, n.end] as const)
+    : null;
+  const inRange = (at: number) => !ranges || ranges.some(([a, b]) => at >= a && at < b);
+  const colors = ranges ? logoColors(ranges.map(([a, b]) => source.slice(a, b)).join(' ')) : logoColors(source);
   if (!colors.length && !map) return source;
   const baseHue = colors.length ? toHsl(toRgb(colors[0])!)[0] : 0;
   const next = new Map<string, string>();
@@ -294,7 +316,8 @@ export function recolour(source: string, harmony: Harmony, amount = 0, map?: Rec
     else if (harmony === 'gray') out = [h, 0, l];
     next.set(c, toHex(fromHsl(out)));
   });
-  return source.replace(/ (fill|stroke|stop-color)="(#[0-9a-fA-F]{3,6})"/g, (all, name: string, hex: string) => {
+  return source.replace(/ (fill|stroke|stop-color)="(#[0-9a-fA-F]{3,6})"/g, (all, name: string, hex: string, at: number) => {
+    if (!inRange(at)) return all;
     const key = toHex(toRgb(hex) ?? [0, 0, 0]);
     const to = next.get(key);
     return to ? ` ${name}="${to}"` : all;
@@ -514,18 +537,19 @@ export function blendOf(node: SvgNode | undefined): BlendMode {
 
 export function setBlend(source: string, ids: number[], mode: BlendMode): string {
   const doc = parseSvg(source);
+  // Only the blend declaration changes; the rest of a style attribute stays.
   const edits = ids
     .map((id) => doc.nodes[id])
     .filter((n): n is SvgNode => !!n)
-    .map((n) => (mode === 'normal' ? null : setAttrEdit(n, 'style', `mix-blend-mode:${mode}`)))
+    .map((n) => {
+      const rest = (attr(n, 'style') ?? '')
+        .split(';')
+        .map((d) => d.trim())
+        .filter((d) => d && !/^mix-blend-mode\s*:/.test(d));
+      const next = [...rest, ...(mode === 'normal' ? [] : [`mix-blend-mode:${mode}`])].join(';');
+      if (next === (attr(n, 'style') ?? '')) return null;
+      return next ? setAttrEdit(n, 'style', next) : removeAttrEdit(source, n, 'style');
+    })
     .filter((e): e is TextEdit => !!e);
-  if (mode === 'normal') {
-    const drops = ids
-      .map((id) => doc.nodes[id])
-      .map((n) => n?.attrs.find((a) => a.name === 'style'))
-      .filter((a): a is NonNullable<typeof a> => !!a)
-      .map((a) => ({ start: a.start, end: a.end, text: '' }));
-    return drops.length ? applyEdits(source, drops) : source;
-  }
   return edits.length ? applyEdits(source, edits) : source;
 }

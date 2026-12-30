@@ -9,6 +9,8 @@ import { asLetterColour, splitTints } from '@/lib/studio/letterColours';
 import { useDismiss, type PopAt } from './popover';
 import { IconBtn } from './VariablesUI';
 import { dragByHead } from './popDrag';
+import { useShownValue } from './fieldSync';
+import { leadingNow } from '@/lib/studio/textKeys';
 import {
   fontNow,
   layoutText,
@@ -702,6 +704,7 @@ export function TypeSettings({
 /** A number that reads Auto at 0 (type 0, "auto" or nothing to go back to it). */
 export function AutoNumber({ value, onChange }: { value: number; onChange: (v: number) => void }) {
   const shown = value ? String(Math.round(value * 100) / 100) : 'Auto';
+  const { el, steppedRef } = useShownValue(shown);
   const put = (raw: string) => {
     const n = parseFloat(raw);
     const v = Number.isFinite(n) && n > 0 ? n : 0;
@@ -710,7 +713,7 @@ export function AutoNumber({ value, onChange }: { value: number; onChange: (v: n
   };
   return (
     <input
-      key={shown}
+      ref={el}
       className="mvs-field mvs-type-num"
       defaultValue={shown}
       onFocus={(e) => e.currentTarget.select()}
@@ -718,6 +721,7 @@ export function AutoNumber({ value, onChange }: { value: number; onChange: (v: n
         if (e.key === 'Enter') e.currentTarget.blur();
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault();
+          steppedRef.current = true;
           put(String(Math.max(0, (parseFloat(e.currentTarget.value) || 0) + (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1))));
         }
       }}
@@ -728,9 +732,10 @@ export function AutoNumber({ value, onChange }: { value: number; onChange: (v: n
   );
 }
 
-/** Line height, like Figma's: "Auto", a percentage ("120%"), or pixels ("24px", kept as a share of the size). */
+/** Line height, like Figma's: "Auto", a percentage ("120%"), or pixels ("24" or "24px", kept as a share of the size). */
 export function LineHeight({ t, onChange }: { t: LogoText; onChange: (p: Patch) => void }) {
   const shown = t.autoLead ? 'Auto' : `${Math.round(t.leading * 100) / 100}%`;
+  const { el, steppedRef } = useShownValue(shown);
   const put = (raw: string) => {
     const s = raw.trim().toLowerCase();
     if (s === shown.toLowerCase()) return true;
@@ -740,14 +745,14 @@ export function LineHeight({ t, onChange }: { t: LogoText; onChange: (p: Patch) 
     }
     const n = parseFloat(s);
     if (!Number.isFinite(n) || n <= 0) return false;
-    const pct = /px$/.test(s) ? (n / t.size) * 100 : n;
+    const pct = /%$/.test(s) ? n : (n / t.size) * 100;
     onChange({ leading: Math.round(pct * 100) / 100, autoLead: false });
     return true;
   };
   return (
     <label className="mvs-num" title="Line height: Auto, 120% or 24px">
       <input
-        key={shown}
+        ref={el}
         className="mvs-field mvs-type-lead"
         defaultValue={shown}
         aria-label="Line height"
@@ -756,7 +761,9 @@ export function LineHeight({ t, onChange }: { t: LogoText; onChange: (p: Patch) 
           if (e.key === 'Enter') e.currentTarget.blur();
           if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             e.preventDefault();
-            onChange({ leading: Math.max(1, t.leading + (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1)), autoLead: false });
+            steppedRef.current = true;
+            // From Auto, the steps start at what Auto comes to.
+            onChange({ leading: Math.max(1, leadingNow(t) + (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1)), autoLead: false });
           }
         }}
         onBlur={(e) => {

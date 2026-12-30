@@ -324,7 +324,11 @@ type LiveKind =
   | { kind: 'soft'; dx: number; dy: number; r: number; color: string; opacity: number; spread?: number; under?: false }
   /** Figma's inner shadow: the same settings as a drop shadow, drawn inside the shape's edge. */
   | { kind: 'inner'; dx: number; dy: number; r: number; color: string; opacity: number; spread?: number }
-  | { kind: 'grain'; amount: number; size?: number; color?: string }
+  /**
+   * Figma's Noise: `amount` is the density; `size` the grain (and `sizeY` when it differs across); mono (one colour,
+   * the default), duo (speckles between two colours) or multi (every colour); `opacity` fades the whole layer of it.
+   */
+  | { kind: 'grain'; amount: number; size?: number; sizeY?: number; color?: string; mode?: 'duo' | 'multi'; color2?: string; opacity?: number }
   /** Figma's Texture: the edges roughened (`size` is the grain of the roughness, `radius` how far edges move). */
   | { kind: 'texture'; size: number; radius: number; clip: boolean };
 
@@ -391,10 +395,23 @@ function parsePart(part: string): LiveEffect | null {
           ...(kind === 'soft' && args[6] === '0' ? { under: false as const } : {}),
         } as LiveEffect;
       if (kind === 'grain') {
-        // Figma's Noise: density, noise size and colour (black when none is set).
+        // Figma's Noise: density, noise size and colour (black when none is set); then the Y size, Duo / Multi, the
+        // second colour and the opacity, written only when they're set.
+        const hex = (v: string | undefined) => (v && /^#[0-9a-f]{6}$/i.test(v) ? v : undefined);
         const size = num(args[1], 1, 0.1, 100);
-        const color = args[2] && /^#[0-9a-f]{6}$/i.test(args[2]) ? args[2] : undefined;
-        return { kind, amount: num(args[0], 0.35, 0, 1), ...(size !== 1 ? { size } : {}), ...(color ? { color } : {}) };
+        const sizeY = args[3] ? num(args[3], size, 0.1, 100) : size;
+        const mode = args[4] === 'duo' || args[4] === 'multi' ? args[4] : undefined;
+        const opacity = args[6] ? num(args[6], 1, 0, 1) : 1;
+        return {
+          kind,
+          amount: num(args[0], 0.35, 0, 1),
+          ...(size !== 1 ? { size } : {}),
+          ...(sizeY !== size ? { sizeY } : {}),
+          ...(hex(args[2]) ? { color: hex(args[2]) } : {}),
+          ...(mode ? { mode } : {}),
+          ...(mode === 'duo' && hex(args[5]) ? { color2: hex(args[5]) } : {}),
+          ...(opacity < 1 ? { opacity } : {}),
+        };
       }
       if (kind === 'texture') return { kind, size: num(args[0], 4, 0.1, 400), radius: num(args[1], 2, 0, 400), clip: args[2] !== '0' };
       if (kind === 'extrude') return { kind: 'extrude', depth: Math.max(1, Math.min(200, Number(args[0]) || 8)), color: safeHex(args[1]) };
@@ -437,8 +454,11 @@ function partValue(e: LiveEffect): string {
         case 'soft':
         case 'inner':
           return `${e.kind}:${fmt(e.dx)},${fmt(e.dy)},${fmt(e.r)},${e.color},${fmt(e.opacity, 2)}${e.kind === 'soft' && e.under === false ? `,${fmt(e.spread ?? 0)},0` : e.spread ? ',' + fmt(e.spread) : ''}`;
-        case 'grain':
-          return `grain:${fmt(e.amount, 2)}${e.size || e.color ? `,${fmt(e.size ?? 1, 2)}` : ''}${e.color ? `,${e.color}` : ''}`;
+        case 'grain': {
+          const more = e.sizeY !== undefined || e.mode || e.opacity !== undefined;
+          if (!more) return `grain:${fmt(e.amount, 2)}${e.size || e.color ? `,${fmt(e.size ?? 1, 2)}` : ''}${e.color ? `,${e.color}` : ''}`;
+          return `grain:${fmt(e.amount, 2)},${fmt(e.size ?? 1, 2)},${e.color ?? '#000000'},${fmt(e.sizeY ?? e.size ?? 1, 2)},${e.mode ?? 'mono'},${e.mode === 'duo' ? (e.color2 ?? '#ffffff') : ''},${fmt(e.opacity ?? 1, 2)}`;
+        }
         case 'texture':
           return `texture:${fmt(e.size, 2)},${fmt(e.radius, 2)},${e.clip ? 1 : 0}`;
       }
@@ -503,15 +523,22 @@ export function addLive(source: string, ids: number[], effect: LiveEffect): Edit
   const lone = ids.length === 1 ? doc.nodes[ids[0]] : undefined;
   const plainGroup = (n: SvgNode) =>
     n.tag === 'g' && ['data-mvs-bool', 'data-mvs-symbol', 'data-mvs-instance', MADE_ATTR].every((k) => attr(n, k) === undefined);
-  const owner =
-    lone && SHAPE_TAGS.has(lone.tag) && (FILTER_KINDS.has(effect.kind) || effect.kind === 'backdrop' || effect.kind === 'glass') && !insideMade(doc, lone)
-      ? lone
-      : nodes.length === 1 && plainGroup(nodes[0])
-        ? nodes[0]
-        : null;
+  const filterKind = FILTER_KINDS.has(effect.kind) || effect.kind === 'backdrop' || effect.kind === 'glass';
+  const owner = lone && SHAPE_TAGS.has(lone.tag) && filterKind && !insideMade(doc, lone) ? lone : nodes.length === 1 && plainGroup(nodes[0]) ? nodes[0] : null;
   if (owner) {
     const next = refreshLive(applyEdits(source, [setAttrEdit(owner, LIVE_ATTR, liveValue([effect]))]));
     return { source: next, select: ids };
+  }
+  // Several layers: a layer effect goes on each of them, like Figma's (they stay where they are, no group made).
+  if (nodes.length > 1 && filterKind && nodes.every((n) => (SHAPE_TAGS.has(n.tag) && !insideMade(doc, n)) || plainGroup(n))) {
+    const edits = nodes.map((n) =>
+      setAttrEdit(
+        n,
+        LIVE_ATTR,
+        liveValue([...parseLive(attr(n, LIVE_ATTR)).filter((e) => e.kind !== effect.kind || effect.kind === 'soft' || effect.kind === 'inner'), effect]),
+      ),
+    );
+    return { source: refreshLive(applyEdits(source, edits)), select: ids };
   }
   const first = nodes[0];
   const indent = source.slice(source.lastIndexOf('\n', first.start - 1) + 1, first.start).match(/^\s*/)?.[0] ?? '  ';
@@ -760,6 +787,21 @@ export function removeLive(source: string, ids: number[], index: number): EditRe
   return { source: next, select: ng ? shapesWithin(after, ng) : ids };
 }
 
+/** Moves an applied effect to another place in its list (dragging a row), like Figma's effect order. */
+export function moveLive(source: string, ids: number[], from: number, to: number): EditResult {
+  const doc = parseSvg(source);
+  const g = liveGroupOf(doc, ids);
+  if (!g) return { source, select: ids };
+  const list = parseLive(attr(g, LIVE_ATTR));
+  if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return { source, select: ids };
+  const [e] = list.splice(from, 1);
+  list.splice(to, 0, e);
+  const next = refreshLive(applyEdits(source, [setAttrEdit(g, LIVE_ATTR, liveValue(list))]));
+  const after = parseSvg(next);
+  const ng = after.nodes[g.id];
+  return { source: next, select: ng ? shapesWithin(after, ng) : ids };
+}
+
 /** Changes one applied live effect (its settings, or its type), keeping its place in the list. */
 export function setLiveAt(source: string, ids: number[], index: number, effect: LiveEffect): EditResult {
   const doc = parseSvg(source);
@@ -835,7 +877,12 @@ function refreshShapeFx(source: string): string {
   const old = doc.root.children.map((c) => doc.nodes[c]).find((c) => c.tag === 'defs' && attr(c, MADE_ATTR) === SHAPE_FX);
   if (old) {
     if (source.slice(old.start, old.end) !== block) edits.push({ start: old.start, end: old.end, text: block });
-  } else if (block) edits.push({ start: doc.root.closeStart, end: doc.root.closeStart, text: block });
+  } else if (block) {
+    // Right before the file's own close (not the root's `closeStart`: with a group as the last layer that lands
+    // inside the group).
+    const at = source.lastIndexOf('</svg>');
+    edits.push({ start: at < 0 ? doc.root.closeStart : at, end: at < 0 ? doc.root.closeStart : at, text: block });
+  }
   return edits.length ? applyEdits(source, edits) : source;
 }
 
@@ -865,6 +912,9 @@ function refreshGroups(source: string): string {
     if (masks.length && !masker) {
       list = list.filter((e) => !isMasking(e));
       edits.push(setAttrEdit(g, LIVE_ATTR, liveValue(list)));
+      // An ordinary group again: back to its numbered name.
+      const named = attr(g, 'data-name') === 'Mask group' ? removeAttrEdit(source, g, 'data-name') : null;
+      if (named) edits.push(named);
     }
     if (masker) {
       maskers.add(masker);
@@ -1053,10 +1103,23 @@ export function filterChain(list: LiveEffect[], box: () => Bounds | null): strin
         `<feOffset in="SourceAlpha" dx="${fmt(e.dx)}" dy="${fmt(e.dy)}" result="o${k}"/>${e.spread ? `<feMorphology in="o${k}" operator="${e.spread > 0 ? 'erode' : 'dilate'}" radius="${fmt(Math.abs(e.spread))}" result="p${k}"/>` : ''}<feGaussianBlur in="${e.spread ? `p${k}` : `o${k}`}" stdDeviation="${fmt(e.r)}" result="b${k}"/><feComposite in="SourceAlpha" in2="b${k}" operator="arithmetic" k2="1" k3="-1" result="i${k}"/><feFlood flood-color="${e.color}" flood-opacity="${fmt(e.opacity, 2)}" result="c${k}"/><feComposite in="c${k}" in2="i${k}" operator="in" result="s${k}"/><feMerge result="${out}"><feMergeNode in="${cur}"/><feMergeNode in="s${k}"/></feMerge>`,
       );
     else if (e.kind === 'grain') {
-      // Figma's Noise: speckles of one colour over the layer, kept inside it; a bigger size means coarser grain.
+      // Figma's Noise: speckles over the layer, kept inside it; a bigger size means coarser grain (X and Y apart).
+      // Mono tints every speckle one colour; Duo runs them from one colour to a second (the noise picks the mix);
+      // Multi keeps the noise's own colours. The alpha row turns the density into how many speckles show.
       const [r, g, b] = hexRgb(e.color ?? '#000000');
+      const alpha = `${fmt(e.amount * 1.6, 2)} 0 0 0 ${fmt(-e.amount * 0.5, 2)}`;
+      const rgb =
+        e.mode === 'multi'
+          ? '1 0 0 0 0 0 1 0 0 0 0 0 1 0 0'
+          : e.mode === 'duo'
+            ? (() => {
+                const [r2, g2, b2] = hexRgb(e.color2 ?? '#ffffff');
+                return `${fmt(r2 - r, 3)} 0 0 0 ${fmt(r, 3)} 0 ${fmt(g2 - g, 3)} 0 0 ${fmt(g, 3)} 0 0 ${fmt(b2 - b, 3)} 0 ${fmt(b, 3)}`;
+              })()
+            : `0 0 0 0 ${fmt(r, 3)} 0 0 0 0 ${fmt(g, 3)} 0 0 0 0 ${fmt(b, 3)}`;
+      const fade = e.opacity !== undefined && e.opacity < 1;
       parts.push(
-        `<feTurbulence type="fractalNoise" baseFrequency="${fmt(0.85 / (e.size ?? 1), 4)}" numOctaves="3" seed="7" result="t${k}"/><feColorMatrix in="t${k}" type="matrix" values="0 0 0 0 ${fmt(r, 3)} 0 0 0 0 ${fmt(g, 3)} 0 0 0 0 ${fmt(b, 3)} ${fmt(e.amount * 1.6, 2)} 0 0 0 ${fmt(-e.amount * 0.5, 2)}" result="n${k}"/><feComposite in="n${k}" in2="SourceAlpha" operator="in" result="m${k}"/><feMerge result="${out}"><feMergeNode in="${cur}"/><feMergeNode in="m${k}"/></feMerge>`,
+        `<feTurbulence type="fractalNoise" baseFrequency="${fmt(0.85 / (e.size ?? 1), 4)} ${fmt(0.85 / (e.sizeY ?? e.size ?? 1), 4)}" numOctaves="3" seed="7" result="t${k}"/><feColorMatrix in="t${k}" type="matrix" values="${rgb} ${alpha}" result="n${k}"/>${fade ? `<feComponentTransfer in="n${k}" result="f${k}"><feFuncA type="linear" slope="${fmt(e.opacity ?? 1, 2)}"/></feComponentTransfer>` : ''}<feComposite in="${fade ? `f${k}` : `n${k}`}" in2="SourceAlpha" operator="in" result="m${k}"/><feMerge result="${out}"><feMergeNode in="${cur}"/><feMergeNode in="m${k}"/></feMerge>`,
       );
     } else if (e.kind === 'texture')
       // Figma's Texture: the layer's edges pushed about by noise; Clip to shape keeps it inside the layer's own outline.

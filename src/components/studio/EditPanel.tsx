@@ -64,6 +64,7 @@ import {
   type PickerShelf,
 } from './ColourPicker';
 import { besidePanel, type PopAt } from './popover';
+import { useShownValue } from './fieldSync';
 import { joinColour as withAlpha, letterBlend, linkOf, splitColour as partsOf, withBlend } from '@/lib/studio/letterColours';
 import { canSide, SIDE_ATTR } from '@/lib/studio/strokeSide';
 import { Eye, layerNames } from './LayersPanel';
@@ -103,6 +104,7 @@ import {
   textOf,
   lettersStyle,
   oneColour,
+  RUN_KEYS,
   type RunKey,
   type RunStyle,
   type LogoText,
@@ -145,7 +147,7 @@ import {
   type StrokeStyle,
 } from '@/lib/studio/strokeStyle';
 import { STYLE_EFFECT_KINDS, unlinkChangedPicture, type ColourStyle } from '@/lib/studio/styles';
-import { BLEND_MODES, logoColors, type ArrowStyle, type BlendMode, type BrushMode, type Harmony, type PatternKind, setStrokeSide } from '@/lib/studio/paint';
+import { BLEND_MODES, blendOf, logoColors, setBlend as setBlendMode, type ArrowStyle, type BlendMode, type BrushMode, type Harmony, type PatternKind, setStrokeSide } from '@/lib/studio/paint';
 import { setFxOpen, setPaintOpen } from './paintEditing';
 import { ContextMenu, type MenuItem } from './MenuBar';
 import { pickRows } from './MenuBar';
@@ -378,8 +380,13 @@ export type LogoAction =
   | 'symbol'
   | 'symbol-copy'
   | 'symbol-detach'
-  | 'live-remove';
+  | 'live-remove'
+  | 'live-move';
 export type LogoOpts = {
+  /** live-move: the place the effect goes to. */
+  to?: number;
+  /** An undo key: quick repeats with the same key join into one step (a scrub on a field). */
+  join?: string;
   /** With nothing picked: act on the whole icon. */
   all?: boolean;
   amount?: number;
@@ -453,8 +460,9 @@ export function EditPanel(props: Props) {
         <button type="button" role="tab" aria-selected={tab === 'edit'} className={tab === 'edit' ? 'is-on' : ''} onClick={() => setTab('edit')}>
           Edit
         </button>
+        {/* Named for what it holds (downloads): Figma's "Assets" is its component browser, which here is the Components section. */}
         <button type="button" role="tab" aria-selected={tab === 'assets'} className={tab === 'assets' ? 'is-on' : ''} onClick={() => setTab('assets')}>
-          Assets
+          Export
         </button>
       </div>
       {tab === 'edit' ? (
@@ -676,7 +684,10 @@ function EditTab({
   // The live effects on the picked art (Figma's Effects section).
   // With nothing picked, the whole icon's: a live group holding all its layers.
   const liveGroup = liveGroupOf(doc, hasSel ? selection.ids : (root?.children ?? []));
-  const applied = liveGroup ? parseLive(attr(liveGroup, LIVE_ATTR)) : [];
+  // Several layers each with effects of their own: the rows show when their lists are the same, and act on all of
+  // them, like Figma's (different lists show nothing to edit).
+  const ownLists = !liveGroup && hasSel && selection.ids.length > 1 ? selection.ids.map((id) => attr(doc.nodes[id], LIVE_ATTR) ?? '') : null;
+  const applied = liveGroup ? parseLive(attr(liveGroup, LIVE_ATTR)) : ownLists && ownLists[0] && ownLists.every((v) => v === ownLists[0]) ? parseLive(ownLists[0]) : [];
   const box = hasSel ? selectionBounds(doc, selection.ids) : null;
   const title = !hasSel
     ? 'Icon'
@@ -737,6 +748,7 @@ function EditTab({
   const fillMade = hasSel && fill !== MIXED ? madeText(doc, doc.nodes[paintIds[0]], 'fill') : null;
   const strokeMade = hasSel && stroke !== MIXED ? madeText(doc, doc.nodes[paintIds[0]], 'stroke') : null;
   const opacity = shared('opacity', '1');
+  const blend = sharedBlend(doc, targets);
   // Boolean groups, like Figma: the group picked whole hides as one (on the group); its own shapes are never drawn,
   // so for them Visible means "used in the result" (the layer eye does the same).
   const boolParts = !!boolG && !boolWhole;
@@ -770,8 +782,10 @@ function EditTab({
   const spacing = layerCount > 1 && layerCount <= 200 && !selection.point ? smartSpacing(doc, selection.ids, snapStep(doc) / 100) : null;
   const keepsRatio = ratioLocked(doc, selection.ids);
   const textPicked = selection.ids.length === 1 && !!textOf(doc.nodes[selection.ids[0]]);
-  const setBox = (field: 'x' | 'y' | 'w' | 'h', value: number) => {
+  const setBox = (field: 'x' | 'y' | 'w' | 'h', value: number, how: FieldChange = 'typed') => {
     if (!box) return;
+    // A typed value is an undo step of its own; ↑/↓ steps and scrubs run together, like Figma's.
+    const key = how === 'typed' ? null : `box:${field}`;
     // Text's W and H are its box's, like Figma's: the words wrap in it instead of stretching.
     const words = logo && selection.ids.length === 1 ? textOf(doc.nodes[selection.ids[0]]) : null;
     if (words && !words.onPath && (field === 'w' || field === 'h')) {
@@ -782,21 +796,25 @@ function EditTab({
     if (turned && (field === 'w' || field === 'h')) {
       const id = selection.ids[0];
       const [w, h] = keepRatio(doc, selection.ids, turned.w, turned.h, field === 'w' ? value : turned.w, field === 'h' ? value : turned.h, field);
-      apply((src) => setLocalSize(src, id, w, h), `box:${field}`);
+      apply((src) => setLocalSize(src, id, w, h), key);
       return;
     }
     const now = { x: box[0], y: box[1], w: box[2] - box[0], h: box[3] - box[1] };
     if (field === 'w' || field === 'h') {
       const [w, h] = keepRatio(doc, selection.ids, now.w, now.h, field === 'w' ? Math.max(0, value) : now.w, field === 'h' ? Math.max(0, value) : now.h, field);
-      return apply((src) => setSelectionBox(src, selection.ids, { ...now, w, h }), `box:${field}`);
+      return apply((src) => setSelectionBox(src, selection.ids, { ...now, w, h }), key);
     }
-    apply((src) => setSelectionBox(src, selection.ids, { ...now, [field]: value }), `box:${field}`);
+    apply((src) => setSelectionBox(src, selection.ids, { ...now, [field]: value }), key);
   };
 
   // Independent corners (a rectangle's own radius per corner), read from the first picked rectangle.
   // One turned shape is read and changed turned back level, so a turned rectangle or arc keeps its own settings.
   const flat = turned ? parseSvg(rotateNodes(doc.source, selection.ids, -turned.deg, turned.center)) : null;
   const rectsPicked = !slices && targets.length > 0 && targets.every((id) => (flat ?? doc).nodes[id]?.tag === 'rect');
+  // A corner radius can't pass half the shorter side (Figma clamps it there too).
+  const radiusMax = rectsPicked
+    ? Math.min(...targets.map((id) => Math.min(numOr(attr((flat ?? doc).nodes[id], 'width') ?? '0', 0), numOr(attr((flat ?? doc).nodes[id], 'height') ?? '0', 0)) / 2))
+    : undefined;
   const sharedFlat = (name: string, fallback: string) => (flat ? (inherited(flat, flat.nodes[selection.ids[0]], name) ?? fallback) : shared(name, fallback));
   const applyFlat = (fn: (src: string) => string, key: string | null = null) =>
     turned ? apply((src) => inFrame(src, selection.ids, turned.deg, turned.center, fn), key) : apply(fn, key);
@@ -814,6 +832,19 @@ function EditTab({
   })();
   /** Logos: a solid colour or a gradient, for the fill or the stroke, like Illustrator's paint types. */
   const alphaOf = (prop: 'fill' | 'stroke') => numOr(shared(`${prop}-opacity`, '1'), 1);
+  /** Whether the picked shapes' fill (or stroke) opacities differ, and a step that moves each by its own amount. */
+  const alphaMixed = (prop: 'fill' | 'stroke') => shared(`${prop}-opacity`, '1') === MIXED;
+  const stepAlpha = (prop: 'fill' | 'stroke', by: number) =>
+    apply(
+      (src) =>
+        targets.reduce((s, id) => {
+          const d = parseSvg(s);
+          const own = numOr(inherited(d, d.nodes[id], `${prop}-opacity`) ?? '1', 1);
+          const next = clamp(Math.round(own * 100) + by, 0, 100) / 100;
+          return setAttrsOn(s, [id], { [`${prop}-opacity`]: next >= 1 ? null : fmt(next, 2) });
+        }, src),
+      null,
+    );
   const paintChange =
     (prop: 'fill' | 'stroke'): PaintChange =>
     (n, key) =>
@@ -1012,7 +1043,7 @@ function EditTab({
                 value={numOr(shared('stroke-dasharray', '0').split(/[\s,]+/)[0], 0)}
                 suffix="Dash"
                 min={0}
-                step={unit / 2}
+                step={1}
                 onChange={(v) => {
                   const gap = numOr(shared('stroke-dasharray', '0').split(/[\s,]+/)[1] ?? '', v);
                   setStroke({ 'stroke-dasharray': v > 0 ? `${fmt(v, 2)} ${fmt(gap || v, 2)}` : null }, 'dash');
@@ -1022,10 +1053,11 @@ function EditTab({
                 value={numOr(shared('stroke-dasharray', '0').split(/[\s,]+/)[1] ?? '', 0)}
                 suffix="Gap"
                 min={0}
-                step={unit / 2}
+                step={1}
                 onChange={(v) => {
-                  const dash = numOr(shared('stroke-dasharray', '0').split(/[\s,]+/)[0], 0) || v;
-                  setStroke({ 'stroke-dasharray': dash > 0 ? `${fmt(dash, 2)} ${fmt(v, 2)}` : null }, 'gap');
+                  // A gap with no dash yet is kept as typed (0 dash: dots at round caps), like Figma; both 0 is no dashes.
+                  const dash = numOr(shared('stroke-dasharray', '0').split(/[\s,]+/)[0], 0);
+                  setStroke({ 'stroke-dasharray': dash > 0 || v > 0 ? `${fmt(dash, 2)} ${fmt(v, 2)}` : null }, 'gap');
                 }}
               />
             </Row>
@@ -1051,7 +1083,7 @@ function EditTab({
                 suffix="°"
                 min={1}
                 max={180}
-                step={5}
+                step={1}
                 onChange={(v) => setStroke({ 'stroke-miterlimit': fmt(miterLimit(v), 3) }, 'miter')}
               />
             </Row>
@@ -1169,6 +1201,13 @@ function EditTab({
         onClick={() => setStroke({ stroke: 'currentColor', 'stroke-width': shared('stroke-width', '') === '' ? fmt(unit * 2) : null })}
       />
     );
+  /** Hiding a paint keeps its opacity aside, so showing it again brings that back (not 100%), like Figma's eye. */
+  const eyeToggle = (op: 'fill-opacity' | 'stroke-opacity'): Record<string, string | null> => {
+    const kept = `data-mvs-${op}-was`;
+    const now = shared(op, '1');
+    if (now === '0') return { [op]: shared(kept, '') || null, [kept]: null };
+    return { [op]: '0', [kept]: now === '1' || now === MIXED ? null : now };
+  };
   const fillAction = () =>
     one !== null ? (
       <AddRemove kind="add" label="Add fill" onClick={() => (hasFill ? apply((src) => addFillLayer(src, one)) : set({ fill: 'currentColor' }))} />
@@ -1390,17 +1429,17 @@ function EditTab({
     return (
       <Section title={point && pts.length > 1 ? `${pts.length} points` : 'Point'}>
         <Row label="Position">
-          <NumberField value={spots[0]?.[0] ?? 0} suffix="X" step={unit / 2} blank={!point} mixed={!same(0)} onChange={(v) => move(0, v)} />
-          <NumberField value={spots[0]?.[1] ?? 0} suffix="Y" step={unit / 2} blank={!point} mixed={!same(1)} onChange={(v) => move(1, v)} />
+          <NumberField value={spots[0]?.[0] ?? 0} suffix="X" step={1} blank={!point} mixed={!same(0)} onChange={(v) => move(0, v)} />
+          <NumberField value={spots[0]?.[1] ?? 0} suffix="Y" step={1} blank={!point} mixed={!same(1)} onChange={(v) => move(1, v)} />
         </Row>
         {(editing || mirror) && (
           <Row label="Mirroring">
-            <MirrorPicker value={mirror} onChange={(v) => point && apply((src) => setMirroring(src, point.id, point.key, v), null)} />
+            <MirrorPicker value={mirror} point={!!point && pts.length === 1} onChange={(v) => point && apply((src) => setMirroring(src, point.id, point.key, v), null)} />
           </Row>
         )}
         {showRadius && (
           <Row label="Radius">
-            <NumberField value={live?.r ?? (rounded ? Number(rounded.r.toFixed(2)) : 0)} suffix="R" min={0} step={unit / 2} onChange={setRadius} />
+            <NumberField value={live?.r ?? (rounded ? Number(rounded.r.toFixed(2)) : 0)} suffix="R" min={0} step={1} onChange={setRadius} />
           </Row>
         )}
       </Section>
@@ -1463,11 +1502,13 @@ function EditTab({
                 value: strokeGrad || strokeMade || stroke === MIXED ? null : stroke || 'currentColor',
                 text: strokeMade ?? paintText(stroke || 'currentColor', strokeGrad),
                 alpha: alphaOf('stroke'),
+                alphaMixed: alphaMixed('stroke'),
+                onAlphaStep: (by) => stepAlpha('stroke', by),
                 onChange: paintChange('stroke'),
               }}
               meta={mixedWidth ? 'Mixed' : `${round2(numOr(shared('stroke-width', '1'), 1))} px`}
               hidden={shared('stroke-opacity', '1') === '0'}
-              onToggle={() => setStroke({ 'stroke-opacity': shared('stroke-opacity', '1') === '0' ? null : '0' })}
+              onToggle={() => setStroke(eyeToggle('stroke-opacity'))}
               onRemove={() => setStroke({ stroke: 'none', 'stroke-opacity': null, [VAR_ATTR.stroke]: null })}
               vars={varFor('stroke', targets, stroke, shared('stroke-opacity', '1'))}
               styles={hasSel ? styles : undefined}
@@ -1511,7 +1552,7 @@ function EditTab({
               text="Image"
               meta={IMAGE_MODE_LABEL[imgFill.mode]}
               hidden={shared('fill-opacity', '1') === '0'}
-              onToggle={() => set({ 'fill-opacity': shared('fill-opacity', '1') === '0' ? null : '0' })}
+              onToggle={() => set(eyeToggle('fill-opacity'))}
               onRemove={() => set({ fill: 'none', 'fill-opacity': null })}
             >
               {paintBody(
@@ -1532,7 +1573,7 @@ function EditTab({
               text={manyPics.every((f) => f.href === manyPics[0].href) ? 'Image' : 'Mixed images'}
               meta={manyPics.every((f) => f.mode === manyPics[0].mode) ? IMAGE_MODE_LABEL[manyPics[0].mode] : 'Mixed'}
               hidden={shared('fill-opacity', '1') === '0'}
-              onToggle={() => set({ 'fill-opacity': shared('fill-opacity', '1') === '0' ? null : '0' })}
+              onToggle={() => set(eyeToggle('fill-opacity'))}
               onRemove={() => set({ fill: 'none', 'fill-opacity': null })}
             >
               {paintBody(
@@ -1569,10 +1610,12 @@ function EditTab({
                 value: fillGrad || fillMade || fill === MIXED ? null : fill,
                 text: fillMade ?? paintText(fill, fillGrad),
                 alpha: alphaOf('fill'),
+                alphaMixed: alphaMixed('fill'),
+                onAlphaStep: (by) => stepAlpha('fill', by),
                 onChange: paintChange('fill'),
               }}
               hidden={shared('fill-opacity', '1') === '0'}
-              onToggle={() => set({ 'fill-opacity': shared('fill-opacity', '1') === '0' ? null : '0' })}
+              onToggle={() => set(eyeToggle('fill-opacity'))}
               onRemove={() => set({ fill: 'none', 'fill-opacity': null, [VAR_ATTR.fill]: null })}
               vars={varFor('fill', targets, fill, shared('fill-opacity', '1'))}
               styles={styles}
@@ -1655,8 +1698,8 @@ function EditTab({
                   turn={posTurn?.angle}
                   value={posTurn ? posTurn.at[axis] : box[axis] - posFrom[axis]}
                   suffix={axis ? 'Y' : 'X'}
-                  onChange={(v) => {
-                    if (!posTurn) return setBox(axis ? 'y' : 'x', v + posFrom[axis]);
+                  onChange={(v, how) => {
+                    if (!posTurn) return setBox(axis ? 'y' : 'x', v + posFrom[axis], how);
                     const by = v - posTurn.at[axis];
                     const [dx, dy] = turnPoint(axis ? [0, by] : [by, 0], posTurn.angle, [0, 0]);
                     apply(
@@ -1664,7 +1707,7 @@ function EditTab({
                       `box:${axis ? 'y' : 'x'}`,
                     );
                   }}
-                  step={unit / 2}
+                  step={1}
                 />
               ))}
             </Row>
@@ -1672,7 +1715,7 @@ function EditTab({
               {sizeSlot(
                 'width',
                 turned ? turned.w : box[2] - box[0],
-                <NumberField value={turned ? turned.w : box[2] - box[0]} suffix="W" onChange={(v) => setBox('w', v)} step={unit / 2} />,
+                <NumberField value={turned ? turned.w : box[2] - box[0]} suffix="W" min={0.01} onChange={(v, how) => setBox('w', v, how)} step={1} />,
               )}
               {/* Lock aspect ratio, like Figma's: W and H change together, here and on the canvas. */}
               {!textPicked && (
@@ -1697,7 +1740,7 @@ function EditTab({
               {sizeSlot(
                 'height',
                 turned ? turned.h : box[3] - box[1],
-                <NumberField value={turned ? turned.h : box[3] - box[1]} suffix="H" onChange={(v) => setBox('h', v)} step={unit / 2} />,
+                <NumberField value={turned ? turned.h : box[3] - box[1]} suffix="H" min={0.01} onChange={(v, how) => setBox('h', v, how)} step={1} />,
               )}
             </Row>
             {/* Evenly spaced layers: the gap between them, typed (Figma's smart selection fields). */}
@@ -1708,7 +1751,7 @@ function EditTab({
                     value={spacing.gapX}
                     suffix="↔"
                     min={0}
-                    step={unit / 2}
+                    step={1}
                     onChange={(v) => apply((src) => respace(src, spacing, Math.max(0, v), 'x'), 'gap:x')}
                   />
                 )}
@@ -1717,14 +1760,14 @@ function EditTab({
                     value={spacing.gapY}
                     suffix="↕"
                     min={0}
-                    step={unit / 2}
+                    step={1}
                     onChange={(v) => apply((src) => respace(src, spacing, Math.max(0, v), 'y'), 'gap:y')}
                   />
                 )}
               </Row>
             )}
             <Row label="Rotate">
-              <NumberField value={ownDeg} suffix="°" onChange={(v) => rotate(clamp(v, -360, 360) + level)} step={1} />
+              <NumberField value={-normDeg(ownDeg)} suffix="°" onChange={(v) => rotate(level - normDeg(v))} step={1} />
               <input
                 type="range"
                 className="mvs-range"
@@ -1746,6 +1789,7 @@ function EditTab({
                     value={numOr(sharedFlat('rx', '0'), 0)}
                     mixed={sharedFlat('rx', '0') === MIXED}
                     min={0}
+                    max={radiusMax}
                     step={unit / 4}
                     onChange={(v) => setFlat({ rx: v > 0 ? fmt(v, 2) : null, ry: null, 'data-mvs-corners': null }, 'rx')}
                   />,
@@ -1787,6 +1831,7 @@ function EditTab({
                     <NumberField
                       value={cornerVals[i]}
                       min={0}
+                      max={radiusMax}
                       step={unit / 4}
                       onChange={(v) => {
                         const next = cornerVals.map((c, k) => (k === i ? Math.max(0, v) : c));
@@ -2074,8 +2119,8 @@ function EditTab({
                 <NumberField
                   value={Math.round(spec.ratio * 100)}
                   suffix="%"
-                  min={5}
-                  max={99}
+                  min={0}
+                  max={100}
                   step={1}
                   onChange={(v) => apply((src) => setSpiky(src, id, { ratio: v / 100 }), `spiky:ratio:${id}`)}
                 />
@@ -2125,16 +2170,20 @@ function EditTab({
 
       {(() => {
         // Logo text, kept editable until Create outlines, like Illustrator's type.
-        const id = selection.ids.length === 1 ? selection.ids[0] : null;
+        // Several texts picked: one section for all of them; what differs reads Mixed, like Figma.
+        const ids = selection.ids.filter((i) => doc.nodes[i] && textOf(doc.nodes[i]));
+        const id = ids.length && ids.length === selection.ids.length ? ids[0] : null;
         const t = id !== null ? textOf(doc.nodes[id]) : null;
         if (!logo || id === null || !t) return null;
+        const others = ids.slice(1).map((i) => textOf(doc.nodes[i])!);
         return (
           <TextSection
-            key={id}
+            key={ids.join()}
             t={t}
-            range={logo.textRange}
-            onChange={(patch) => logo.onText(id, patch)}
-            onOutline={() => logo.onOutlineText([id])}
+            others={others}
+            range={ids.length === 1 ? logo.textRange : null}
+            onChange={(patch) => ids.forEach((i) => logo.onText(i, patch))}
+            onOutline={() => logo.onOutlineText(ids)}
             onCircle={() => logo.run('text-circle')}
             onError={logo.onError}
             used={doc.nodes.map((n) => textOf(n)?.font).filter((f): f is string => !!f)}
@@ -2284,12 +2333,13 @@ function EditTab({
                 'Apply variable to opacity',
                 <>
                   <NumberField
-                    value={numOr(opacity, 1)}
+                    value={Math.round(numOr(opacity, 1) * 100)}
                     mixed={opacity === MIXED}
+                    suffix="%"
                     min={0}
-                    max={1}
-                    step={0.05}
-                    onChange={(v) => set({ opacity: v >= 1 ? null : fmt(clamp(v, 0, 1), 2) }, 'opacity')}
+                    max={100}
+                    step={1}
+                    onChange={(v) => set({ opacity: v >= 100 ? null : fmt(clamp(v, 0, 100) / 100, 2) }, 'opacity')}
                   />
                   <input
                     type="range"
@@ -2304,6 +2354,11 @@ function EditTab({
                 </>,
               )}
             </Row>
+            {hasSel && (
+              <Row label="Blend">
+                <BlendPick value={blend} onChange={(m) => apply((src) => setBlendMode(src, targets, m), null)} />
+              </Row>
+            )}
             {/* (A mask layer is used, not drawn: it has nothing to show or hide.) */}
             {!onlyMask && (
               <Row label="Visible">
@@ -2334,7 +2389,14 @@ function EditTab({
                 defaultValue={label}
                 placeholder="Decorative (hidden)"
                 aria-label="Accessible label"
-                onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    e.currentTarget.value = label;
+                    e.currentTarget.blur();
+                  }
+                }}
                 onBlur={(e) => {
                   const v = e.target.value.trim();
                   if (v === label || !root) return;
@@ -2673,6 +2735,11 @@ function MovingField({ axis, value, turn = 0, ...rest }: Parameters<typeof Numbe
   return <NumberField {...rest} value={value + (shift ? turnPoint([shift[0], shift[1]], -turn, [0, 0])[axis] : 0)} />;
 }
 
+/** How a number field's value was changed: typed and committed, stepped with ↑/↓, or scrubbed by dragging. */
+export type FieldChange = 'typed' | 'stepped' | 'scrubbed';
+/** Degrees as Figma shows them: -180 to 180. */
+const normDeg = (v: number) => ((((v + 180) % 360) + 360) % 360) - 180;
+
 export function NumberField({
   value,
   suffix,
@@ -2694,7 +2761,7 @@ export function NumberField({
   read?: (raw: string) => number | null;
   /** Usual values, in a menu. */
   presets?: number[];
-  onChange: (value: number) => void;
+  onChange: (value: number, how: FieldChange) => void;
   step?: number;
   min?: number;
   max?: number;
@@ -2703,6 +2770,7 @@ export function NumberField({
   blank?: boolean;
 }) {
   const shown = blank ? '' : mixed ? MIXED : fmt(value, 2);
+  const { el, steppedRef } = useShownValue(shown);
   const scrub = useRef<{ x: number; start: number } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const limit = (v: number) => clamp(v, min ?? -Infinity, max ?? Infinity);
@@ -2710,22 +2778,30 @@ export function NumberField({
     if (el.value === shown) return;
     // Sums work, like Figma's: 24*2, 100/3, +10. A typo goes back to what it was.
     const n = read?.(el.value) ?? typedNumber(el.value, mixed ? undefined : value);
-    if (n !== null && Number.isFinite(n) && fmt(limit(n), 2) !== shown) onChange(limit(n));
+    if (n !== null && Number.isFinite(n) && fmt(limit(n), 2) !== shown) onChange(Number(limit(n).toFixed(2)), 'typed');
     else el.value = shown;
   };
   return (
     <label className="mvs-num" title={name} aria-disabled={blank}>
       <input
+        ref={el}
         aria-label={name}
         disabled={blank}
-        key={shown}
         className="mvs-field"
         defaultValue={shown}
         inputMode="decimal"
         // The whole number is picked, so typing replaces it.
         onFocus={(e) => e.currentTarget.select()}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') e.currentTarget.blur();
+          if (e.key === 'Enter') {
+            // Enter keeps the field, its value picked, so another value can be typed at once, like Figma. It shows
+            // the value that was applied (a typed 1000 reads back as the cap).
+            const el = e.currentTarget;
+            commit(el);
+            const n = read?.(el.value) ?? typedNumber(el.value, mixed ? undefined : value);
+            if (n !== null && Number.isFinite(n)) el.value = fmt(Number(limit(n).toFixed(2)), 2);
+            el.select();
+          }
           if (e.key === 'Escape') {
             e.stopPropagation();
             e.currentTarget.value = shown;
@@ -2734,7 +2810,8 @@ export function NumberField({
           if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             e.preventDefault();
             const n = typedNumber(e.currentTarget.value, mixed ? undefined : value) ?? (mixed ? 0 : value);
-            onChange(limit(n + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1)));
+            steppedRef.current = true;
+            onChange(limit(n + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : 1)), 'stepped');
           }
         }}
         onBlur={(e) => commit(e.currentTarget)}
@@ -2742,6 +2819,7 @@ export function NumberField({
       {suffix && (
         <span
           className="mvs-num-suffix"
+          onClick={(e) => e.preventDefault()}
           onPointerDown={(e) => {
             e.preventDefault();
             if (blank) return;
@@ -2752,7 +2830,7 @@ export function NumberField({
             if (!scrub.current) return;
             const delta = Math.round((e.clientX - scrub.current.x) / 4) * step * (e.shiftKey ? 10 : 1);
             const next = limit(Number((scrub.current.start + delta).toFixed(4)));
-            if (fmt(next, 2) !== shown) onChange(next);
+            if (fmt(next, 2) !== shown) onChange(next, 'scrubbed');
           }}
           onPointerUp={() => {
             scrub.current = null;
@@ -2765,6 +2843,7 @@ export function NumberField({
         <button
           type="button"
           className="mvs-num-suffix mvs-num-menu"
+          tabIndex={-1}
           aria-label="Usual sizes"
           aria-haspopup="menu"
           aria-expanded={!!menu}
@@ -2782,7 +2861,7 @@ export function NumberField({
       {presets && (
         <ContextMenu
           at={menu}
-          items={presets.map((v) => ({ label: String(v), checked: !mixed && v === value, onSelect: () => onChange(v) }))}
+          items={presets.map((v) => ({ label: String(v), checked: !mixed && v === value, onSelect: () => onChange(v, 'typed') }))}
           onClose={() => setMenu(null)}
         />
       )}
@@ -3318,6 +3397,12 @@ function SetTab({ set }: { set: SetTools }) {
             if (action === 'live-soft')
               put([...effects, { kind: 'soft', dx: o.x ?? 0, dy: o.y ?? 4, r: o.amount ?? 2, color: o.color ?? '#000000', opacity: 0.25 }]);
             else if (action === 'live-remove') put(effects.filter((_, i) => i !== o.count));
+            else if (action === 'live-move') {
+              const list = [...effects];
+              const [moved] = list.splice(o.count ?? 0, 1);
+              if (moved) list.splice(o.to ?? 0, 0, moved);
+              put(list);
+            }
             else if (action === 'live-set' && o.effect)
               put(
                 effects.map((e, i) => (i === o.count ? o.effect! : e)),
@@ -3333,7 +3418,7 @@ function SetTab({ set }: { set: SetTools }) {
       />
       <Section title="Appearance">
         <Row label="Opacity">
-          <NumberField value={opacity} min={0} max={1} step={0.05} name="Opacity" onChange={fade} />
+          <NumberField value={Math.round(opacity * 100)} suffix="%" min={0} max={100} step={1} name="Opacity" onChange={(v) => fade(v / 100)} />
           <input
             type="range"
             className="mvs-range"
@@ -4233,6 +4318,7 @@ const VALIGN_GLYPHS: Record<TextVAlign, ReactNode> = {
  */
 function TextSection({
   t: text,
+  others = [],
   range,
   onChange,
   onOutline,
@@ -4244,6 +4330,8 @@ function TextSection({
   variables,
 }: {
   t: LogoText;
+  /** The other texts picked with it: where they differ, the setting reads Mixed. */
+  others?: LogoText[];
   range: LogoTools['textRange'];
   onChange: (patch: Partial<LogoText>) => void;
   onOutline: () => void;
@@ -4259,6 +4347,7 @@ function TextSection({
 }) {
   // While typing, the panel shows (and changes) the letters picked; what differs between them reads Mixed, like Figma.
   const { style: own, mixed: differs } = lettersStyle(text, range?.from ?? 0, range?.to ?? text.text.length);
+  for (const o of others) for (const k of RUN_KEYS) if (JSON.stringify(o[k] ?? null) !== JSON.stringify(text[k] ?? null)) differs.add(k);
   const t: LogoText = { ...text, ...own, ...range?.next };
   const mixed = (k: RunKey) => differs.has(k) && range?.next?.[k] === undefined;
   const [settings, setSettings] = useState<PopAt | null>(null);
@@ -4743,11 +4832,11 @@ const fxName = (e: LiveEffect) => (e.kind === 'mirror' ? `Mirror ${e.axis === 'h
 /** An applied effect's own fields, like Figma's effect settings (a drop shadow's X, Y, Blur, Spread…), or null when it has none. */
 function effectRows(
   effect: LiveEffect,
-  onChange: (e: LiveEffect) => void,
+  onChange: (e: LiveEffect, how?: FieldChange) => void,
   slot: (field: ReactNode) => ReactNode = (f) => f,
   size: [number, number] = [1, 1],
 ): ReactNode {
-  const set = (next: Record<string, number | string | number[] | undefined>) => onChange({ ...effect, ...next } as LiveEffect);
+  const set = (next: Record<string, number | string | number[] | undefined>, how?: FieldChange) => onChange({ ...effect, ...next } as LiveEffect, how);
   const n = (v: number) => Number(v.toFixed(2));
   const colour =
     'color' in effect ? (
@@ -4759,16 +4848,16 @@ function effectRows(
       return (
         <>
           <Row label="Position">
-            <NumberField value={n(effect.dx)} suffix="X" step={0.5} onChange={(v) => set({ dx: v })} />
+            <NumberField value={n(effect.dx)} suffix="X" step={1} onChange={(v, how) => set({ dx: v }, how)} />
           </Row>
           <Row label="">
-            <NumberField value={n(effect.dy)} suffix="Y" step={0.5} onChange={(v) => set({ dy: v })} />
+            <NumberField value={n(effect.dy)} suffix="Y" step={1} onChange={(v, how) => set({ dy: v }, how)} />
           </Row>
           <Row label="Blur">
-            <NumberField value={n(effect.r * 2)} min={0} max={400} step={0.5} onChange={(v) => set({ r: Math.max(0, v) / 2 })} />
+            <NumberField value={n(effect.r * 2)} min={0} max={400} step={1} onChange={(v, how) => set({ r: Math.max(0, v) / 2 }, how)} />
           </Row>
           <Row label="Spread">
-            <NumberField value={n(effect.spread ?? 0)} step={0.5} onChange={(v) => set({ spread: v })} />
+            <NumberField value={n(effect.spread ?? 0)} step={1} onChange={(v, how) => set({ spread: v }, how)} />
           </Row>
           {effect.kind === 'soft' && (
             <Row label="">
@@ -4783,7 +4872,7 @@ function effectRows(
                     onChange(next);
                   }}
                 />
-                <span>Show behind layer</span>
+                <span>Show behind transparent areas</span>
               </label>
             </Row>
           )}
@@ -4796,8 +4885,8 @@ function effectRows(
                   suffix="%"
                   min={0}
                   max={100}
-                  step={5}
-                  onChange={(v) => set({ opacity: Math.min(1, Math.max(0, v / 100)) })}
+                  step={1}
+                  onChange={(v, how) => set({ opacity: Math.min(1, Math.max(0, v / 100)) }, how)}
                 />
               </div>,
             )}
@@ -4808,10 +4897,10 @@ function effectRows(
       return (
         <>
           <Row label="Position">
-            <NumberField value={n(effect.dx)} suffix="X" step={0.5} onChange={(v) => set({ dx: v })} />
+            <NumberField value={n(effect.dx)} suffix="X" step={1} onChange={(v, how) => set({ dx: v }, how)} />
           </Row>
           <Row label="">
-            <NumberField value={n(effect.dy)} suffix="Y" step={0.5} onChange={(v) => set({ dy: v })} />
+            <NumberField value={n(effect.dy)} suffix="Y" step={1} onChange={(v, how) => set({ dy: v }, how)} />
           </Row>
           {colour}
         </>
@@ -4820,7 +4909,7 @@ function effectRows(
       return (
         <>
           <Row label="Depth">
-            <NumberField value={n(effect.depth)} min={1} max={200} step={0.5} onChange={(v) => set({ depth: Math.max(1, Math.min(200, v)) })} />
+            <NumberField value={n(effect.depth)} min={1} max={200} step={1} onChange={(v, how) => set({ depth: Math.max(1, Math.min(200, v)) }, how)} />
           </Row>
           {colour}
         </>
@@ -4829,7 +4918,7 @@ function effectRows(
       return (
         <>
           <Row label="Width">
-            <NumberField value={n(effect.width)} min={0.1} max={400} step={0.5} onChange={(v) => set({ width: Math.max(0.1, v) })} />
+            <NumberField value={n(effect.width)} min={0.1} max={400} step={1} onChange={(v, how) => set({ width: Math.max(0.1, v) }, how)} />
           </Row>
           {colour}
         </>
@@ -4838,7 +4927,7 @@ function effectRows(
       return (
         <>
           <Row label="Blur">
-            <NumberField value={n(effect.r * 2)} min={0} max={400} step={0.5} onChange={(v) => set({ r: Math.max(0, v) / 2 })} />
+            <NumberField value={n(effect.r * 2)} min={0} max={400} step={1} onChange={(v, how) => set({ r: Math.max(0, v) / 2 }, how)} />
           </Row>
           {colour}
         </>
@@ -4864,12 +4953,12 @@ function effectRows(
             />
           </Row>
           <Row label={grows ? 'Start' : 'Blur'}>
-            <NumberField value={n(effect.r * 2)} min={0} max={400} step={0.5} onChange={(v) => set({ r: Math.max(0, v) / 2 })} />
+            <NumberField value={n(effect.r * 2)} min={0} max={400} step={1} onChange={(v, how) => set({ r: Math.max(0, v) / 2 }, how)} />
           </Row>
           {grows && (
             <>
               <Row label="End">
-                <NumberField value={n(effect.to! * 2)} min={0} max={400} step={0.5} onChange={(v) => set({ to: Math.max(0, v) / 2 })} />
+                <NumberField value={n(effect.to! * 2)} min={0} max={400} step={1} onChange={(v, how) => set({ to: Math.max(0, v) / 2 }, how)} />
               </Row>
               <Row label="Angle">
                 <NumberField
@@ -4877,7 +4966,7 @@ function effectRows(
                   suffix="°"
                   min={-360}
                   max={360}
-                  step={15}
+                  step={1}
                   onChange={(v) => {
                     const a = ((Math.round(v) % 360) + 360) % 360;
                     const dir = ({ 0: 'down', 90: 'left', 180: 'up', 270: 'right' } as Record<number, BlurDir>)[a];
@@ -4897,7 +4986,7 @@ function effectRows(
     case 'glass': {
       const part = (label: string, key: 'light' | 'refraction' | 'depth' | 'dispersion') => (
         <Row label={label}>
-          <NumberField value={effect[key]} suffix="%" min={0} max={100} step={5} onChange={(v) => set({ [key]: Math.round(clamp(v, 0, 100)) })} />
+          <NumberField value={effect[key]} suffix="%" min={0} max={100} step={1} onChange={(v, how) => set({ [key]: Math.round(clamp(v, 0, 100)) }, how)} />
           <input
             type="range"
             className="mvs-range"
@@ -4915,10 +5004,8 @@ function effectRows(
             <NumberField
               value={((effect.angle % 360) + 360) % 360}
               suffix="°"
-              min={-360}
-              max={360}
-              step={15}
-              onChange={(v) => set({ angle: ((Math.round(v) % 360) + 360) % 360 })}
+              step={1}
+              onChange={(v, how) => set({ angle: ((Math.round(v) % 360) + 360) % 360 }, how)}
             />
           </Row>
           {part('Light', 'light')}
@@ -4926,7 +5013,7 @@ function effectRows(
           {part('Depth', 'depth')}
           {part('Dispersion', 'dispersion')}
           <Row label="Frost">
-            <NumberField value={n(effect.r * 2)} min={0} max={400} step={0.5} onChange={(v) => set({ r: Math.max(0, v) / 2 })} />
+            <NumberField value={n(effect.r * 2)} min={0} max={400} step={1} onChange={(v, how) => set({ r: Math.max(0, v) / 2 }, how)} />
           </Row>
           <p className="mvs-side-hint">Lower the fill&apos;s opacity to see through it.</p>
         </>
@@ -4935,15 +5022,33 @@ function effectRows(
     case 'radial':
       return (
         <Row label="Copies">
-          <NumberField value={effect.count} min={2} max={72} step={1} onChange={(v) => set({ count: Math.max(2, Math.min(72, Math.round(v))) })} />
+          <NumberField value={effect.count} min={2} max={72} step={1} onChange={(v, how) => set({ count: Math.max(2, Math.min(72, Math.round(v))) }, how)} />
         </Row>
       );
-    case 'grain':
-      // Figma's Noise: size, density and colour.
+    case 'grain': {
+      // Figma's Noise: Mono / Duo / Multi, noise size across and down, density, opacity and the colour(s).
+      const mode = effect.mode ?? 'mono';
+      const sizeOf = (v: number) => Math.min(100, Math.max(0.1, v));
       return (
         <>
+          <Row label="Type">
+            <Segmented
+              value={mode}
+              options={['mono', 'duo', 'multi']}
+              labels={['Mono', 'Duo', 'Multi']}
+              onChange={(m) => set({ mode: m === 'mono' ? undefined : (m as 'duo' | 'multi'), color2: m === 'duo' ? (effect.color2 ?? '#ffffff') : undefined })}
+            />
+          </Row>
           <Row label="Size">
-            <NumberField value={n(effect.size ?? 1)} min={0.1} max={100} step={0.5} onChange={(v) => set({ size: Math.min(100, Math.max(0.1, v)) })} />
+            <NumberField
+              value={n(effect.size ?? 1)}
+              min={0.1}
+              max={100}
+              step={1}
+              name="Noise size X"
+              onChange={(v, how) => set({ size: sizeOf(v) }, how)}
+            />
+            <NumberField value={n(effect.sizeY ?? effect.size ?? 1)} min={0.1} max={100} step={1} name="Noise size Y" onChange={(v, how) => set({ sizeY: sizeOf(v) }, how)} />
           </Row>
           <Row label="Density">
             <NumberField
@@ -4951,26 +5056,43 @@ function effectRows(
               suffix="%"
               min={0}
               max={100}
-              step={5}
-              onChange={(v) => set({ amount: Math.min(1, Math.max(0, v / 100)) })}
+              step={1}
+              onChange={(v, how) => set({ amount: Math.min(1, Math.max(0, v / 100)) }, how)}
             />
           </Row>
-          {'color' in effect ? (
-            colour
-          ) : (
-            <Row label="Colour">{slot(<ColorField value="#000000" auto={false} onChange={(v) => HEX.test(v) && set({ color: toHex6(v) })} />)}</Row>
+          <Row label="Opacity">
+            <NumberField
+              value={Math.round((effect.opacity ?? 1) * 100)}
+              suffix="%"
+              min={0}
+              max={100}
+              step={1}
+              onChange={(v, how) => set({ opacity: v >= 100 ? undefined : Math.max(0, v / 100) }, how)}
+            />
+          </Row>
+          {mode !== 'multi' &&
+            ('color' in effect ? (
+              colour
+            ) : (
+              <Row label="Colour">{slot(<ColorField value="#000000" auto={false} onChange={(v) => HEX.test(v) && set({ color: toHex6(v) })} />)}</Row>
+            ))}
+          {mode === 'duo' && (
+            <Row label="Colour 2">
+              <ColorField value={effect.color2 ?? '#ffffff'} auto={false} onChange={(v) => HEX.test(v) && set({ color2: toHex6(v) })} />
+            </Row>
           )}
         </>
       );
+    }
     case 'texture':
       // Figma's Texture: noise size, how far the edges move, and whether it stays inside the shape.
       return (
         <>
           <Row label="Size">
-            <NumberField value={n(effect.size)} min={0.1} max={400} step={0.5} onChange={(v) => set({ size: Math.min(400, Math.max(0.1, v)) })} />
+            <NumberField value={n(effect.size)} min={0.1} max={400} step={1} onChange={(v, how) => set({ size: Math.min(400, Math.max(0.1, v)) }, how)} />
           </Row>
           <Row label="Radius">
-            <NumberField value={n(effect.radius)} min={0} max={400} step={0.5} onChange={(v) => set({ radius: Math.min(400, Math.max(0, v)) })} />
+            <NumberField value={n(effect.radius)} min={0} max={400} step={1} onChange={(v, how) => set({ radius: Math.min(400, Math.max(0, v)) }, how)} />
           </Row>
           <Row label="">
             <label className="mvs-check">
@@ -5024,7 +5146,8 @@ function fxDefault(kind: LiveEffect['kind'], px: number, from?: LiveEffect): Liv
   switch (kind) {
     case 'soft':
     case 'inner':
-      return { kind, dx: 0, dy: px * 4, r: px * 2, color: color ?? '#000000', opacity: 0.25 };
+      // Figma's drop shadow starts with "Show behind transparent areas" off.
+      return { kind, dx: 0, dy: px * 4, r: px * 2, color: color ?? '#000000', opacity: 0.25, ...(kind === 'soft' ? { under: false } : {}) };
     case 'shadow':
       return { kind, dx: px * 2, dy: px * 2, color: color ?? '#1d1442' };
     case 'extrude':
@@ -5084,7 +5207,8 @@ function FxTypeMenu({ effect, onPick, only }: { effect: LiveEffect; onPick: (kin
         disabled={!canSwitch}
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
-          setOpen((v) => (v ? null : { top: r.bottom + 6, left: r.left }));
+          // Kept on screen: opens above the button when there's no room below, like Figma's menus.
+          setOpen((v) => (v ? null : { top: Math.max(8, Math.min(r.bottom + 6, window.innerHeight - 372)), left: r.left }));
         }}
       >
         <span>{fxName(effect)}</span>
@@ -5210,7 +5334,7 @@ function ImageSettings({
           suffix="%"
           min={0}
           max={100}
-          step={5}
+          step={1}
           onChange={(v) => onChange({ opacity: clamp(v, 0, 100) / 100 }, 'img-opacity')}
         />
         <input
@@ -5338,7 +5462,7 @@ function PaintLayer({
   /** The colour style it follows. */
   linked?: string;
   /** Its colour and opacity typed right in the row, like Figma's (`value` null: `text` instead, a gradient or Mixed). */
-  edit?: { value: string | null; text: string; alpha: number; onChange: PaintChange };
+  edit?: { value: string | null; text: string; alpha: number; alphaMixed?: boolean; onAlphaStep?: (by: number) => void; onChange: PaintChange };
   /** Whose paint it is, when not the shape's own: the canvas shows that one's gradient handles. */
   target?: PaintTarget;
   /** Several: moves it up or down the list (null at the ends). Its row is dragged there, or ⌥↑ and ⌥↓. */
@@ -5528,7 +5652,7 @@ function PaintLayer({
                 {meta}
               </button>
             ) : (
-              <PercentField alpha={edit.alpha} onChange={(alpha, key) => edit.onChange({ alpha }, key)} />
+              <PercentField alpha={edit.alpha} mixed={edit.alphaMixed} onStep={edit.onAlphaStep} onChange={(alpha, key) => edit.onChange({ alpha }, key)} />
             )}
           </div>
         )}
@@ -5721,6 +5845,8 @@ export function AppliedEffects({
       if (e.type === 'keydown' && (e as KeyboardEvent).key !== 'Escape') return;
       // A variable list it opens floats outside it but belongs to it (and takes the Esc first).
       if (e.type === 'keydown' && !styleOnly && document.querySelector('.mvs-var-pop')) return;
+      // Esc in one of its fields puts the field back first; the next Esc closes the settings, like Figma.
+      if (e.type === 'keydown' && (e.target as Element | null)?.tagName === 'INPUT' && (e.target as Element).closest('.mvs-fx-pop') && document.activeElement === e.target) return;
       if (e.type === 'pointerdown' && (e.target as Element | null)?.closest?.(styleOnly ? '.mvs-menu-pop' : '.mvs-var-pop, .mvs-menu-pop, .mvs-grad-handles'))
         return;
       if (e.type === 'pointerdown' && ref.current?.contains(e.target as Node)) return;
@@ -5770,7 +5896,10 @@ export function AppliedEffects({
     ) : (
       field
     );
-  const rows = picked ? effectRows(picked, (effect) => tools.run('live-set', { all, count: at, effect }), slot, size) : null;
+  // A scrub on a field is one undo step (its moves join); typed and stepped values are steps of their own.
+  const rows = picked
+    ? effectRows(picked, (effect, how) => tools.run('live-set', { all, count: at, effect, join: how === 'scrubbed' ? `effect:${at}:scrub` : undefined }), slot, size)
+    : null;
   // A progressive blur shows its two ends on the canvas while its settings are open, like Figma's.
   const ends = !styleOnly && !all && !!picked && (picked.kind === 'blur' || picked.kind === 'backdrop') && picked.to !== undefined;
   useEffect(() => {
@@ -5799,6 +5928,41 @@ export function AppliedEffects({
             {applied.map((e, i) =>
               isMasking(e) || given(e) ? null : (
                 <div key={i} className={`mvs-fx-row${e.off ? ' is-off' : ''}`}>
+                  {/* Dragged up or down to reorder, like Figma's effect rows. */}
+                  <span
+                    className="mvs-paint-grip"
+                    title="Drag to reorder"
+                    aria-hidden="true"
+                    onPointerDown={(ev) => {
+                      if (ev.button !== 0) return;
+                      ev.preventDefault();
+                      const from = ev.clientY;
+                      const el = ev.currentTarget;
+                      el.setPointerCapture(ev.pointerId);
+                      const row = el.parentElement!;
+                      const high = row.offsetHeight + 4;
+                      const slide = (pe: PointerEvent) => {
+                        row.style.transform = `translateY(${pe.clientY - from}px)`;
+                      };
+                      const drop = (pe: PointerEvent) => {
+                        el.removeEventListener('pointermove', slide);
+                        el.removeEventListener('pointerup', drop);
+                        el.removeEventListener('pointercancel', drop);
+                        row.style.transform = '';
+                        const by = pe.type === 'pointerup' ? Math.round((pe.clientY - from) / high) : 0;
+                        // Rows count only the effects shown (a mask or a style's effects have no row).
+                        const shown = applied.map((x, k) => (isMasking(x) || given(x) ? -1 : k)).filter((k) => k >= 0);
+                        const to = shown[clamp(shown.indexOf(i) + by, 0, shown.length - 1)];
+                        if (by && to !== i) {
+                          setOpen(null);
+                          tools.run('live-move', { all, count: i, to });
+                        }
+                      };
+                      el.addEventListener('pointermove', slide);
+                      el.addEventListener('pointerup', drop);
+                      el.addEventListener('pointercancel', drop);
+                    }}
+                  />
                   <button
                     type="button"
                     className={`mvs-fx-field${i === at ? ' is-open' : ''}`}
@@ -6087,12 +6251,42 @@ function ShapeTiles({ tools, unit, inSymbol }: { tools: LogoTools; unit: number;
   );
 }
 
+/** The blend mode the picked layers share, or Mixed. */
+function sharedBlend(doc: SvgDoc, ids: number[]): BlendMode | typeof MIXED {
+  const set = new Set(ids.map((id) => blendOf(doc.nodes[id])));
+  return set.size === 1 ? [...set][0] : MIXED;
+}
+
+/** The blend mode dropdown (Appearance and the Colour menu): the layer's mode, Mixed over a mixed selection. */
+function BlendPick({ value, onChange }: { value: BlendMode | typeof MIXED; onChange: (m: BlendMode) => void }) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  return (
+    <>
+      <button
+        type="button"
+        className="mvs-pop-select"
+        aria-label="Blend mode"
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setMenu({ x: r.left, y: r.bottom + 4 });
+        }}
+      >
+        <span>{value === MIXED ? 'Mixed' : titleCase(value)}</span>
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      <ContextMenu at={menu} onClose={() => setMenu(null)} items={BLEND_MODES.map((m) => ({ label: titleCase(m), checked: m === value, onSelect: () => onChange(m) }))} />
+    </>
+  );
+}
+
 /** The Colour menu, like the Effects and Shape menus: tiles that apply at once (undo to try another). */
-function ColourTiles({ tools, colors, hasSel }: { tools: LogoTools; colors: string[]; hasSel: boolean }) {
+function ColourTiles({ tools, colors, hasSel, blend }: { tools: LogoTools; colors: string[]; hasSel: boolean; blend: BlendMode | typeof MIXED }) {
   // Pattern colour: null is Auto (one that shows on each shape).
   const [color, setColor] = useState<string | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const [blend, setBlend] = useState<BlendMode>('normal');
   const pattern = (p: PatternKind) => () => tools.run('pattern', { pattern: p, amount: 0, color: color ?? '' });
   const harmony = (h: Harmony) => () => tools.run('recolour', { harmony: h });
   return (
@@ -6173,32 +6367,8 @@ function ColourTiles({ tools, colors, hasSel }: { tools: LogoTools; colors: stri
           </Section>
           <Section title="Blend">
             <Row label="Mode">
-              <button
-                type="button"
-                className="mvs-pop-select"
-                onClick={(e) => {
-                  const r = e.currentTarget.getBoundingClientRect();
-                  setMenu({ x: r.left, y: r.bottom + 4 });
-                }}
-              >
-                <span>{titleCase(blend)}</span>
-                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                  <path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </button>
+              <BlendPick value={blend} onChange={(m) => tools.run('blend', { blend: m })} />
             </Row>
-            <ContextMenu
-              at={menu}
-              onClose={() => setMenu(null)}
-              items={BLEND_MODES.map((m) => ({
-                label: titleCase(m),
-                checked: m === blend,
-                onSelect: () => {
-                  setBlend(m);
-                  tools.run('blend', { blend: m });
-                },
-              }))}
-            />
           </Section>
         </>
       )}
@@ -6236,9 +6406,11 @@ export function LogoGroupPanel({ group, tools, doc, ids }: { group: LogoGroup; t
         pick
       );
     case 'colour':
+      // Nothing picked and no colours in the file: nothing to recolour yet.
+      if (!hasSel && !logoColors(doc.source).length) return pick;
       return (
         <>
-          <ColourTiles tools={tools} colors={logoColors(doc.source)} hasSel={hasSel} />
+          <ColourTiles tools={tools} colors={logoColors(doc.source)} hasSel={hasSel} blend={sharedBlend(doc, ids)} />
         </>
       );
     case 'checks':
@@ -6277,7 +6449,7 @@ function BrushSection({ tools }: { tools: LogoTools }) {
 }
 
 /** Figma's mirroring for a point's two curve handles, as three pictures; greyed for a point without two handles. */
-function MirrorPicker({ value, onChange }: { value: Mirroring | null; onChange: (value: Mirroring) => void }) {
+function MirrorPicker({ value, onChange, point }: { value: Mirroring | null; onChange: (value: Mirroring) => void; point?: boolean }) {
   const options: { key: Mirroring; label: string; lines: string; dots: [number, number][] }[] = [
     {
       key: 'none',
@@ -6317,7 +6489,8 @@ function MirrorPicker({ value, onChange }: { value: Mirroring | null; onChange: 
           aria-checked={value === o.key}
           aria-label={o.label}
           title={o.label}
-          disabled={value === null}
+          // A corner point (no handles yet) can take Angle or Angle and length: that pulls its handles out.
+          disabled={value === null && !point}
           className={value === o.key ? 'is-on' : ''}
           onClick={() => value !== o.key && onChange(o.key)}
         >

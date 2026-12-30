@@ -1,15 +1,18 @@
 import { moveHandleIn, setAttrsOn } from './edit';
+import { setPointSmooth } from './points';
 import { fmt, type Point } from './pathData';
 import { shapeHandles } from './shapes';
 import { attr, parseSvg, type SvgNode } from './svgDoc';
 
 /**
  * Figma's point mirroring: None (the two handles move on their own), Angle (they stay in a straight line) or Angle and
- * length (straight and the same length). Angle and Angle and length are read from the handles themselves; None is kept
- * on the path as its points' places (`data-mvs-nomirror`), so dragging a handle there never turns the other one.
+ * length (straight and the same length). A choice made in the panel is kept on the path by the point's place
+ * (`data-mvs-nomirror` for None, `data-mvs-mirror="x y:angle;…"` for the other two), so a drag keeps to it; a point
+ * with no choice kept is read from its handles.
  */
 export type Mirroring = 'none' | 'angle' | 'length';
 export const NOMIRROR_ATTR = 'data-mvs-nomirror';
+export const MIRROR_ATTR = 'data-mvs-mirror';
 
 const spot = (p: Point) => `${fmt(p[0], 2)} ${fmt(p[1], 2)}`;
 
@@ -34,11 +37,21 @@ export function isUnmirrored(node: SvgNode | undefined, at: Point): boolean {
   return (attr(node, NOMIRROR_ATTR) ?? '').split(';').includes(spot(at));
 }
 
+/** The mirroring chosen for a point in the panel (Angle or Angle and length), when one was. */
+export function keptMirroring(node: SvgNode | undefined, at: Point): 'angle' | 'length' | undefined {
+  if (!node) return undefined;
+  const hit = (attr(node, MIRROR_ATTR) ?? '').split(';').find((s) => s.startsWith(`${spot(at)}:`));
+  const mode = hit?.split(':')[1];
+  return mode === 'angle' || mode === 'length' ? mode : undefined;
+}
+
 /** What a point's mirroring is now. */
 export function mirroringOf(node: SvgNode, key: string): Mirroring | null {
   const h = pointHandles(node, key);
   if (!h) return null;
   if (isUnmirrored(node, h.at)) return 'none';
+  const kept = keptMirroring(node, h.at);
+  if (kept) return kept;
   const u: Point = [h.a.at[0] - h.at[0], h.a.at[1] - h.at[1]];
   const v: Point = [h.b.at[0] - h.at[0], h.b.at[1] - h.at[1]];
   const [lu, lv] = [Math.hypot(...u), Math.hypot(...v)];
@@ -47,13 +60,29 @@ export function mirroringOf(node: SvgNode, key: string): Mirroring | null {
   return Math.abs(lu - lv) <= Math.max(lu, lv) * 0.01 ? 'length' : 'angle';
 }
 
-/** Sets a point's mirroring: Angle lines the second handle up with the first, Angle and length makes them equal too. */
+/**
+ * Sets a point's mirroring: Angle lines the second handle up with the first, Angle and length makes them equal too,
+ * and the choice is kept for the drags to come. On a corner point (no handles yet) Angle or Angle and length first
+ * pulls handles out along its lines, like Figma.
+ */
 export function setMirroring(source: string, id: number, key: string, mode: Mirroring): string {
-  const node = parseSvg(source).nodes[id];
-  const h = node ? pointHandles(node, key) : null;
+  let node = parseSvg(source).nodes[id];
+  let h = node ? pointHandles(node, key) : null;
+  if (node && !h && mode !== 'none' && node.tag === 'path' && key.endsWith(':end')) {
+    const d = setPointSmooth(attr(node, 'd') ?? '', Number(key.split(':')[0]), true);
+    if (!d) return source;
+    source = setAttrsOn(source, [id], { d });
+    node = parseSvg(source).nodes[id];
+    h = node ? pointHandles(node, key) : null;
+  }
   if (!node || !h) return source;
   const list = (attr(node, NOMIRROR_ATTR) ?? '').split(';').filter((s) => s && s !== spot(h.at));
-  let out = setAttrsOn(source, [id], { [NOMIRROR_ATTR]: mode === 'none' ? [...list, spot(h.at)].join(';') : list.join(';') || null });
+  const kept = (attr(node, MIRROR_ATTR) ?? '').split(';').filter((s) => s && !s.startsWith(`${spot(h.at)}:`));
+  if (mode !== 'none') kept.push(`${spot(h.at)}:${mode}`);
+  let out = setAttrsOn(source, [id], {
+    [NOMIRROR_ATTR]: mode === 'none' ? [...list, spot(h.at)].join(';') : list.join(';') || null,
+    [MIRROR_ATTR]: kept.join(';') || null,
+  });
   if (mode === 'none') return out;
   const u: Point = [h.a.at[0] - h.at[0], h.a.at[1] - h.at[1]];
   const lu = Math.hypot(...u);

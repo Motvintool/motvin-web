@@ -734,7 +734,7 @@ export function FillBody({
             suffix="%"
             min={0}
             max={100}
-            step={5}
+            step={1}
             onChange={(v) => onColour({ alpha: clamp(v, 0, 100) / 100 }, 'alpha')}
           />
           <input

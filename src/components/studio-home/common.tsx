@@ -484,7 +484,8 @@ function SubMenu({ item, onClose }: { item: NonNullable<MenuItem>; onClose: () =
         className={`sth-pop-item${open ? ' is-open' : ''}`}
         onClick={(e) => {
           e.stopPropagation();
-          setOpen((v) => !v);
+          // A click on the row keeps the submenu that hovering opened (a toggle closed it again).
+          setOpen(true);
         }}
         onKeyDown={(e) => e.key === 'ArrowRight' && setOpen(true)}
       >
@@ -553,7 +554,18 @@ export function PopoverPanel({
   useEffect(() => {
     if (!open) return;
     const down = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && onClose();
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    // ↑ ↓ walk the items, Home / End jump, like a native menu.
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') return onClose();
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key) || !ref.current) return;
+      const items = [...ref.current.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')];
+      if (!items.length) return;
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      const to =
+        e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : e.key === 'ArrowDown' ? (at + 1) % items.length : (at - 1 + items.length) % items.length;
+      e.preventDefault();
+      items[to].focus();
+    };
     const id = window.setTimeout(() => window.addEventListener('pointerdown', down), 0);
     window.addEventListener('keydown', key);
     return () => {
@@ -623,17 +635,43 @@ export type ConfirmRequest = {
 export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | null; onClose: () => void }) {
   const actionRef = useRef<HTMLButtonElement | null>(null);
   const optionRef = useRef<HTMLInputElement | null>(null);
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!request) return;
-    actionRef.current?.focus();
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && !request.wait && onClose();
+    // A destructive dialog starts on Cancel, so Enter can't delete by habit; focus goes back where it was after.
+    const before = document.activeElement as HTMLElement | null;
+    (request.danger ? cancelRef : actionRef).current?.focus();
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !request.wait) return onClose();
+      if (e.key !== 'Tab' || !boxRef.current) return;
+      // Tab stays inside the dialog.
+      const items = [...boxRef.current.querySelectorAll<HTMLElement>('button, input, [tabindex]:not([tabindex="-1"])')].filter(
+        (el) => !el.hidden && el.offsetParent !== null,
+      );
+      if (!items.length) return;
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      const next = e.shiftKey ? (at <= 0 ? items[items.length - 1] : items[at - 1]) : at < 0 || at === items.length - 1 ? items[0] : items[at + 1];
+      e.preventDefault();
+      next.focus();
+    };
     window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
+    return () => {
+      window.removeEventListener('keydown', key);
+      before?.focus?.();
+    };
   }, [request, onClose]);
   if (!request) return null;
   return (
     <div className="sth-scrim" onPointerDown={request.wait ? undefined : onClose}>
-      <div className="sth-dialog" role="alertdialog" aria-modal="true" aria-labelledby="sth-dialog-title" onPointerDown={(e) => e.stopPropagation()}>
+      <div
+        ref={boxRef}
+        className="sth-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="sth-dialog-title"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
         <h2 id="sth-dialog-title">{request.title}</h2>
         <p>{request.body}</p>
         {request.option && (
@@ -643,7 +681,7 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest | 
           </label>
         )}
         <div className="sth-dialog-actions" hidden={request.wait}>
-          <button type="button" className="sth-btn" onClick={onClose}>
+          <button ref={cancelRef} type="button" className="sth-btn" onClick={onClose}>
             Cancel
           </button>
           <button

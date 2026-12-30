@@ -8,7 +8,8 @@ export type TextKey = { font: 'bold' | 'italic' | 'heavier' | 'lighter' } | { li
 type Keys = Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'code'>;
 
 /** The line height in use, % of the size: what Auto comes to, so a step starts from there. */
-const leadingNow = (t: LogoText) => {
+/** The line height in force: the set percentage, or what Auto comes to for the font. */
+export const leadingNow = (t: LogoText) => {
   const font = t.autoLead ? fontNow(t.font) : null;
   return font ? Math.round((lineMetrics(font, t).lh / t.size) * 100) : t.leading;
 };

@@ -159,6 +159,8 @@ export function ContextMenu({
       // Esc only closes the menu; it doesn't also step out of the selection.
       if (e.type === 'keydown') e.stopPropagation();
       if ((e.type === 'pointerdown' || e.type === 'wheel') && ref.current?.contains(e.target as Node)) return;
+      // The press that closes the menu only closes it: it doesn't also pick or draw on the canvas, like Figma.
+      if (e.type === 'pointerdown' && (e.target as Element | null)?.closest?.('.mvs-viewport')) e.stopPropagation();
       onClose();
     };
     window.addEventListener('pointerdown', close, true);

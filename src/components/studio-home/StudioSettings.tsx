@@ -7,6 +7,7 @@ import { useAuth } from '@/components/shared/AuthProvider';
 import {
   countFiles,
   deleteAllLocal,
+  DEFAULT_SETTINGS,
   exportBackup,
   importBackup,
   onFilesChange,
@@ -30,7 +31,12 @@ const SECTIONS = [
 ];
 export function StudioSettings({ owner }: { owner: string }) {
   const { user } = useAuth();
-  const [settings, setSettings] = useState<Settings>(() => readSettings());
+  // The server knows no settings: they're read once in the browser, so the page hydrates clean and shows the saved ones.
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage exists only after mount
+    setSettings(readSettings());
+  }, []);
   const [counts, setCounts] = useState({ all: 0, trash: 0 });
   const [usage, setUsage] = useState<{ used: number; quota: number } | null>(null);
   const driveSync = useDriveState(owner);
@@ -54,7 +60,6 @@ export function StudioSettings({ owner }: { owner: string }) {
     run();
     return onFilesChange(run);
   }, [load]);
-
 
   const save = (patch: Partial<Settings>) => setSettings(writeSettings(patch));
   const [strokeText, setStrokeText] = useState<string | null>(null);

@@ -527,7 +527,12 @@ export function StyleForm({
     setStyle(next);
     if (!isNew) tools.onSave(kind, next);
   };
-  const create = () => onCreate?.({ ...style, name: name.current?.value.trim() || `New ${ONE[kind]}` });
+  // No name, no style, like Figma: the field asks for one instead.
+  const create = () => {
+    const typed = name.current?.value.trim() ?? '';
+    if (!typed) return name.current?.focus();
+    onCreate?.({ ...style, name: typed });
+  };
   return (
     <div className="mvs-style-form">
       <StylePreview kind={kind} style={now} />

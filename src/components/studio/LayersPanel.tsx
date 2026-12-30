@@ -2,14 +2,27 @@
 
 import { isDivider } from '@/lib/studio/commands';
 import type { StudioPage } from '@/lib/studio/files';
-import { cloneElement, Fragment, isValidElement, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import {
+  cloneElement,
+  Fragment,
+  isValidElement,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 import { pickedLayers, selectedLayer, selectionBounds, shapesWithin, type DropPlace } from '@/lib/studio/edit';
 import { outline } from '@/lib/studio/picker';
 import { placedTransform } from './renderTree';
 import { nameOf, attr, CONTAINER_TAGS, kindLabel, LOCK_ATTR, NAME_ATTR, parseSvg, SHAPE_TAGS, type SvgDoc, type SvgNode } from '@/lib/studio/svgDoc';
 import { FRAME_SELECTION, type Selection } from './StudioCanvas';
 import { RenameLabel } from './RenameLabel';
-import { setLayerHover } from './layerHover';
+import { canvasHoverId, setLayerHover, subscribeLayerHover } from './layerHover';
 import { BOOL_OFF_ATTR, boolOf } from '@/lib/studio/boolLive';
 import { componentKind } from '@/lib/studio/symbols';
 import { SET_ATTR, SET_NAME, VARIANT_ATTR } from '@/lib/studio/variantNotes';
@@ -244,6 +257,7 @@ function LayersPanelView({
   // Groups fold like Figma's: click a group's chevron to hide or show the layers inside it.
   // Kept per artboard and free layer, so opening another one changes nothing in the list.
   const [folds, setFolds] = useState<Record<string, Set<number>>>({});
+  const litId = useSyncExternalStore(subscribeLayerHover, canvasHoverId, () => null);
   const folded = folds[activeId] ?? NO_FOLDS;
   /** The component sets folded away, by their key. */
   const [foldedSets, setFoldedSets] = useState<Set<string>>(new Set());
@@ -277,6 +291,23 @@ function LayersPanelView({
       const next = new Set(prev[frame]);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      return { ...prev, [frame]: next };
+    });
+  /** ⌥-click on a caret: the group and every group inside it fold (when open) or unfold together. */
+  const foldAll = (g: SvgNode, open: boolean, frame = activeId) =>
+    setFolds((prev) => {
+      const next = new Set(prev[frame]);
+      const walk = (n: SvgNode) => {
+        if (n.tag === 'g' && n.children.length) {
+          const key = foldKey(n);
+          // (Component rows fold the other way round: in the set means open.)
+          const folded = open === !componentKind(n);
+          if (folded) next.add(key);
+          else next.delete(key);
+          n.children.forEach((c) => walk(doc.nodes[c]));
+        }
+      };
+      walk(g);
       return { ...prev, [frame]: next };
     });
   // A pick made on the canvas opens the groups it sits in and brings its row into view, like Figma's (adjusted while
@@ -532,10 +563,15 @@ function LayersPanelView({
     const masker = attr(child, MASKER_ATTR) !== undefined;
     const hidden = masker ? maskIsOff(node) : inBool ? attr(child, BOOL_OFF_ATTR) === 'true' : attr(child, 'visibility') === 'hidden';
     const locked = attr(child, LOCK_ATTR) === 'true';
+    // Inside a hidden group, every row reads dimmed, like Figma's.
+    let inHidden = false;
+    for (let p = child.parent; p !== null && !inHidden; p = doc.nodes[p].parent) inHidden = attr(doc.nodes[p], 'visibility') === 'hidden';
     const dropClass = drop?.id === child.id && drop.frame === activeId ? ` is-drop-${drop.place}` : '';
     const isGroup = child.tag === 'g' && child.children.length > 0;
     order.push(child.id);
     const groupOpen = isGroup && (!isFolded(child, folded) || !!q);
+    // The shape under the pointer on the canvas (or its folded group) reads as hovered here too.
+    const lit = litId !== null && (child.id === litId || (isGroup && !groupOpen && ids.includes(litId)));
     return [
       <div
         key={child.id}
@@ -547,7 +583,7 @@ function LayersPanelView({
         onPointerEnter={() => !dragRef.current?.started && setLayerHover({ frame: activeId, ids, open: true })}
         onPointerLeave={() => setLayerHover(null)}
         data-layer-group={child.tag === 'g' && child.children.length > 0}
-        className={`mvs-layer${isSel ? ' is-selected' : ''}${isSel && inPicked ? ' is-sel-child' : ''}${hidden ? ' is-hidden' : ''}${locked ? ' is-locked' : ''}${masker ? ' is-masker' : ''}${componentKind(child) || inComponent(doc, child) ? ' is-component' : ''}${dropClass}`}
+        className={`mvs-layer${isSel ? ' is-selected' : ''}${isSel && inPicked ? ' is-sel-child' : ''}${hidden ? ' is-hidden' : ''}${inHidden ? ' is-in-hidden' : ''}${lit ? ' is-hover' : ''}${locked ? ' is-locked' : ''}${masker ? ' is-masker' : ''}${componentKind(child) || inComponent(doc, child) ? ' is-component' : ''}${dropClass}`}
         aria-expanded={isGroup ? groupOpen : undefined}
         style={{ paddingLeft: (isGroup ? 2 : 26) + depth * 14 }}
         onPointerDown={(e) => {
@@ -570,7 +606,7 @@ function LayersPanelView({
           if (!isSel || inPicked) onSelect({ ids, layer: child.id, point: null });
         }}
       >
-        {isGroup && <Caret open={groupOpen} onToggle={() => toggleFold(foldKey(child))} />}
+        {isGroup && <Caret open={groupOpen} onToggle={(all) => (all ? foldAll(child, groupOpen) : toggleFold(foldKey(child)))} />}
         {/* Like Figma: the layers above are seen through this one. */}
         {masker && <IntoArrow />}
         <span
@@ -586,6 +622,7 @@ function LayersPanelView({
           className="mvs-layer-name"
           value={names.get(child.id) ?? ''}
           onRename={(next) => onRenameLayer(child.id, next)}
+          allowEmpty
           autoEdit={renaming === child.id}
           onAutoEdit={onRenamingStarted}
           onTab={(back) => {
@@ -967,7 +1004,8 @@ function SetRow({
   );
 }
 
-function Caret({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+/** The fold arrow; ⌥-click folds or unfolds everything inside as well, like Figma. */
+function Caret({ open, onToggle }: { open: boolean; onToggle: (all: boolean) => void }) {
   return (
     <button
       type="button"
@@ -976,7 +1014,7 @@ function Caret({ open, onToggle }: { open: boolean; onToggle: () => void }) {
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.stopPropagation();
-        onToggle();
+        onToggle(e.altKey);
       }}
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

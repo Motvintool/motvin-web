@@ -31,7 +31,7 @@ import { thumbBg, thumbSource } from '@/lib/studio/commands';
 import { StorageFullError } from '@/lib/studio/browserStore';
 import { downloadMot, motName, readMot } from '@/lib/studio/mot';
 import { backupToDrive, connectDrive, driveAvailable, saveFileToDrive } from '@/lib/studio/google';
-import { exportSvg, slugName, studioHref } from '@/lib/studio/share';
+import { exportSvg, fileHref, slugName, studioHref } from '@/lib/studio/share';
 import { parseSvg } from '@/lib/studio/svgDoc';
 import { prettifySvg } from '@/lib/studio/tidy';
 import {
@@ -74,8 +74,17 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
   const [loaded, setLoaded] = useState(false);
   const [projects, setProjects] = useState<StudioProject[]>([]);
   const [search, setSearch] = useState('');
-  const [layout, setLayout] = useState<'grid' | 'list'>(() => readSettings().view);
-  const [sort, setSort] = useState<FileSort>(() => readSettings().sort);
+  // Read in the browser after the first paint (the server has no settings), so hydration matches.
+  const [layout, setLayout] = useState<'grid' | 'list'>('grid');
+  const [sort, setSort] = useState<FileSort>('updated');
+  const [sortDesc, setSortDesc] = useState(false);
+  useEffect(() => {
+    const saved = readSettings();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage exists only after mount
+    setLayout(saved.view);
+    setSort(saved.sort);
+    setSortDesc(saved.sortDesc);
+  }, []);
   const [createOpen, setCreateOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
   // One kind of file, Vector: icons and logos live together (the editor switches a file between them).
@@ -93,12 +102,12 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
   const project = projects.find((p) => p.id === projectId) ?? null;
 
   const load = useCallback(async () => {
-    const [page, p] = await Promise.all([listFiles({ owner, scope, tool, search, sort, offset: 0, limit }), listProjects(owner)]);
+    const [page, p] = await Promise.all([listFiles({ owner, scope, tool, search, sort, desc: sortDesc, offset: 0, limit }), listProjects(owner)]);
     setFiles(page.items);
     setTotal(page.total);
     setProjects(p);
     setLoaded(true);
-  }, [owner, scope, tool, search, sort, limit]);
+  }, [owner, scope, tool, search, sort, sortDesc, limit]);
 
   useEffect(() => {
     if (view === 'templates') return;
@@ -106,6 +115,12 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     run();
     return onFilesChange(run);
   }, [load, view, showToast]);
+
+  // Another place (Trash, a project): a fresh search box, so an old query can't hide its files.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the place comes from the address
+    setSearch('');
+  }, [view, projectId]);
 
   // "/" focuses search, like most design tools.
   useEffect(() => {
@@ -181,7 +196,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
       // Text from another app's SVG becomes Motvin text (the editor draws only its own).
       const text = await textToLayers(await f.text());
       if (!parseSvg(text).root) continue;
-      await createFile(owner, { name: slugName(f.name.replace(/\.svg$/i, '')), source: prettifySvg(masksAsLayers(text)), tool: 'logo', projectId });
+      await createFile(owner, { name: f.name.replace(/\.svg$/i, '').trim() || 'Untitled', source: prettifySvg(masksAsLayers(text)), tool: 'logo', projectId });
       added++;
     }
     showToast(added ? `Added ${added} file${added === 1 ? '' : 's'}` : 'Studio can’t read those files');
@@ -196,12 +211,31 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     URL.revokeObjectURL(url);
   };
 
-  const shareLink = (f: StudioFile) => `${window.location.origin}${studioHref(svgOf(f), f.name)}`;
+  /** Move to project…: the same list in both views, with a tick on where it is and a word when it's moved. */
+  const moveItems = (f: StudioFile): MenuItem[] => [
+    {
+      label: 'My files (no project)',
+      checked: f.projectId === null,
+      onSelect: () => void updateFile(owner, f.id, { projectId: null }, { touch: false }).then(() => showToast('Moved to My files')),
+    },
+    ...projects.map((p) => ({
+      label: `${p.name}`,
+      checked: f.projectId === p.id,
+      onSelect: () => void updateFile(owner, f.id, { projectId: p.id }, { touch: false }).then(() => showToast(`Moved to ${p.name}`)),
+    })),
+  ];
+
+  // A link to a copy of the whole file; one too big for an address links to its first artboard instead.
+  const shareLink = async (f: StudioFile) => `${window.location.origin}${(await fileHref(f)) ?? studioHref(svgOf(f), f.name)}`;
 
   const copyLink = async (f: StudioFile) => {
     try {
-      await navigator.clipboard.writeText(shareLink(f));
-      showToast('Link copied — it opens a copy of this icon');
+      const link = shareLink(f);
+      // The clipboard write starts in the click (Safari asks for that); the text arrives when it's ready.
+      await navigator.clipboard
+        .write([new ClipboardItem({ 'text/plain': link.then((t) => new Blob([t], { type: 'text/plain' })) })])
+        .catch(async () => navigator.clipboard.writeText(await link));
+      showToast('Link copied — it opens a copy of this file');
     } catch {
       showToast('Could not copy the link');
     }
@@ -261,9 +295,22 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
     setLayout(v);
     writeSettings({ view: v });
   };
-  const setSortSaved = (v: FileSort) => {
+  const setSortSaved = (v: FileSort, desc = false) => {
     setSort(v);
-    writeSettings({ sort: v });
+    setSortDesc(desc);
+    writeSettings({ sort: v, sortDesc: desc });
+  };
+  /** A list column header: click sorts by it, a second click turns the order round, like Figma's list view. */
+  const header = (by: FileSort, label: string) => {
+    const on = sort === by;
+    return (
+      <span role="columnheader" aria-sort={on ? (sortDesc ? 'descending' : 'ascending') : 'none'}>
+        <button type="button" className={`sth-col-sort${on ? ' is-on' : ''}`} onClick={() => setSortSaved(by, on && !sortDesc)}>
+          {label}
+          {on && <span aria-hidden="true">{sortDesc ? ' ↓' : ' ↑'}</span>}
+        </button>
+      </span>
+    );
   };
 
   const title = view === 'trash' ? 'Trash' : view === 'favourites' ? 'Favourites' : view === 'templates' ? 'Templates' : project ? project.name : 'My files';
@@ -280,6 +327,11 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
       ),
     [files, shade],
   );
+
+  // The tab says which view is open, like Figma's "Drafts – Figma".
+  useEffect(() => {
+    document.title = `${title} · Motvin Studio`;
+  }, [title]);
 
   /* ---------------------------------------------------------- render */
 
@@ -343,13 +395,17 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
               </div>
               <div className="sth-rel">
                 <button type="button" className="sth-btn sth-btn--soft" onClick={() => setSortOpen((v) => !v)} aria-haspopup="menu" aria-expanded={sortOpen}>
-                  {SORTS.find((s) => s.value === sort)?.label}
+                  {sort === 'updated' && view === 'trash' ? 'Date deleted' : SORTS.find((s) => s.value === sort)?.label}
                   <I.chevron />
                 </button>
                 <Popover
                   open={sortOpen}
                   onClose={() => setSortOpen(false)}
-                  items={SORTS.map((s) => ({ label: `${s.label}`, checked: sort === s.value, onSelect: () => setSortSaved(s.value) }))}
+                  items={SORTS.map((s) => ({
+                    label: s.value === 'updated' && view === 'trash' ? 'Date deleted' : `${s.label}`,
+                    checked: sort === s.value,
+                    onSelect: () => setSortSaved(s.value),
+                  }))}
                 />
               </div>
             </>
@@ -466,6 +522,10 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
               <article
                 key={f.id}
                 className={`sth-card${menuFor === f.id ? ' is-menu' : ''}`}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && e.target === e.currentTarget && view !== 'trash') open(f);
+                }}
                 onDoubleClick={() => view !== 'trash' && open(f)}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -535,22 +595,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                     <I.more />
                   </button>
                   <Popover open={menuFor === f.id} onClose={() => setMenuFor(null)} items={menuItems(f)} />
-                  <Popover
-                    open={moveFor === f.id}
-                    onClose={() => setMoveFor(null)}
-                    items={[
-                      {
-                        label: `My files (no project)`,
-                        checked: f.projectId === null,
-                        onSelect: () => void updateFile(owner, f.id, { projectId: null }, { touch: false }),
-                      },
-                      ...projects.map((p) => ({
-                        label: `${p.name}`,
-                        checked: f.projectId === p.id,
-                        onSelect: () => void updateFile(owner, f.id, { projectId: p.id }, { touch: false }).then(() => showToast(`Moved to ${p.name}`)),
-                      })),
-                    ]}
-                  />
+                  <Popover open={moveFor === f.id} onClose={() => setMoveFor(null)} items={moveItems(f)} />
                 </div>
               </article>
             ))}
@@ -558,10 +603,10 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
         ) : (
           <div className="sth-table" role="table">
             <div className="sth-row sth-row--head" role="row">
-              <span role="columnheader">Name</span>
+              {header('name', 'Name')}
               <span role="columnheader">Project</span>
-              <span role="columnheader">{view === 'trash' ? 'Deleted' : 'Edited'}</span>
-              <span role="columnheader">Created</span>
+              {header('updated', view === 'trash' ? 'Deleted' : 'Edited')}
+              {header('created', 'Created')}
               <span />
             </div>
             {files.map((f) => (
@@ -569,6 +614,11 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                 key={f.id}
                 className="sth-row"
                 role="row"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  // Enter on a row opens the file (not while typing a name in it).
+                  if (e.key === 'Enter' && e.target === e.currentTarget && view !== 'trash') open(f);
+                }}
                 onDoubleClick={() => view !== 'trash' && open(f)}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -623,14 +673,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                     <I.more />
                   </button>
                   <Popover open={menuFor === f.id} onClose={() => setMenuFor(null)} items={menuItems(f)} />
-                  <Popover
-                    open={moveFor === f.id}
-                    onClose={() => setMoveFor(null)}
-                    items={[
-                      { label: 'My files (no project)', onSelect: () => void updateFile(owner, f.id, { projectId: null }, { touch: false }) },
-                      ...projects.map((p) => ({ label: p.name, onSelect: () => void updateFile(owner, f.id, { projectId: p.id }, { touch: false }) })),
-                    ]}
-                  />
+                  <Popover open={moveFor === f.id} onClose={() => setMoveFor(null)} items={moveItems(f)} />
                 </span>
               </div>
             ))}

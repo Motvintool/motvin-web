@@ -75,6 +75,11 @@ export function VersionHistory({
         className="mvs-menu-pop mvs-rename-pop mvs-versions-pop"
         role="dialog"
         aria-label="Version history"
+        tabIndex={-1}
+        // The name field takes focus (⌥⌘S asks for a name, like Figma); the dialog itself only when it has none.
+        ref={(el) => {
+          if (el && !el.contains(document.activeElement)) (el.querySelector<HTMLInputElement>('input') ?? el).focus();
+        }}
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === 'Escape') onClose();
@@ -92,12 +97,18 @@ export function VersionHistory({
             });
           }}
         >
-          <input className="mvs-field" placeholder="Name this version…" value={name} onChange={(e) => setName(e.target.value)} aria-label="Version name" />
+          <input
+            className="mvs-field"
+            placeholder="Name this version…"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            aria-label="Version name"
+            autoFocus
+          />
           <button type="submit" className="mvs-side-btn mvs-side-btn--primary">
             Save
           </button>
         </form>
-        {shown && <VersionLook v={shown} />}
         <ul className="mvs-versions-list" aria-label="Versions">
           <li className="mvs-versions-row is-current">
             <span className="mvs-versions-name">Current version</span>
@@ -130,6 +141,8 @@ export function VersionHistory({
             ))
           )}
         </ul>
+        {/* The picture under the list: the rows stay put when one is clicked, so a double-click to rename lands. */}
+        {shown && <VersionLook v={shown} />}
       </div>
     </div>
   );

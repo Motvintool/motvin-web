@@ -115,7 +115,7 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
   const initial = name.charAt(0).toUpperCase();
 
   const nav = [
-    { id: 'files', label: 'My files', href: '/studio', icon: I.files, count: counts.all },
+    { id: 'files', label: 'My files', href: '/studio', icon: I.files, count: counts.all || undefined },
     { id: 'favourites', label: 'Favourites', href: '/studio?view=favourites', icon: I.star, count: counts.favourites || undefined },
     { id: 'templates', label: 'Templates', href: '/studio?view=templates', icon: I.template },
     { id: 'trash', label: 'Trash', href: '/studio?view=trash', icon: I.trash, count: counts.trash || undefined },

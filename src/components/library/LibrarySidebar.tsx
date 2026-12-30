@@ -38,7 +38,7 @@ export function LibrarySidebar({
               artboard sizes the mark differently from the rail's 42px one), so
               it doesn't change size when the shared menu opens over it. */}
           <picture>
-            <source media="(max-width: 1300px)" srcSet="/ASSET/Icons/motvin-logo.svg" />
+            <source media="(max-width: 1180px)" srcSet="/ASSET/Icons/motvin-logo.svg" />
             <img
               src="/ASSET/Icons/nav-icon-motvin-logo.svg"
               alt="Motvin"

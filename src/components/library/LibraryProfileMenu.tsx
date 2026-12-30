@@ -108,7 +108,7 @@ export function LibraryProfileMenu({ onSelectSidebarTab }: Props) {
                     openAuth('login');
                   }}
                 >
-                  Get Access
+                  Sign in
                 </button>
               )}
             </div>

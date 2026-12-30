@@ -37,7 +37,7 @@ export default async function IconStudioPage({
     <>
       <InlineScript html={THEME_SCRIPT} />
       <StudioThemeSync />
-      <StudioLinkRoute value={one(params.value)} keyId={one(params.key)} name={one(params.name)} tool={one(params.tool) === 'logo' ? 'logo' : null} />
+      <StudioLinkRoute value={one(params.value)} keyId={one(params.key)} fileLink={one(params.file)} name={one(params.name)} tool={one(params.tool) === 'logo' ? 'logo' : null} />
     </>
   );
 }

@@ -13,6 +13,15 @@ export function setLayerHover(next: LayerHover | null) {
   listeners.forEach((l) => l());
 }
 export const layerHover = () => hover;
+
+/** The shape under the pointer on the canvas, so its row in Layers lights up too, like Figma's. */
+let canvasHover: number | null = null;
+export function setCanvasHover(id: number | null) {
+  if (id === canvasHover) return;
+  canvasHover = id;
+  listeners.forEach((l) => l());
+}
+export const canvasHoverId = () => canvasHover;
 export const noLayerHover = (): LayerHover | null => null;
 export function subscribeLayerHover(l: () => void) {
   listeners.add(l);

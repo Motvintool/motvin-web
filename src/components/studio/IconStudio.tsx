@@ -10,6 +10,7 @@ import { useOwner } from '@/components/studio-home/common';
 import {
   asVersion,
   getFile,
+  onFilesChange,
   onFilesSynced,
   blankIcon,
   createFile,
@@ -32,6 +33,8 @@ import {
   appendPoint,
   convertToPath,
   deleteNodes,
+  shapesByMarkup,
+  outermost,
   fitArtboard,
   addShape,
   setSelectionBox,
@@ -79,6 +82,7 @@ import {
   ownModes,
   setNodeMode,
   shiftFxLinks,
+  moveFxLinks,
   variableUses,
   boundVariable,
   detachVariable,
@@ -150,6 +154,7 @@ import {
   maskGroupOf,
   withoutMasks,
   setLiveAt,
+  moveLive,
   type LiveEffect,
   repeatGrid,
   allSame,
@@ -167,7 +172,7 @@ import { imageAngle, shapeHandles, shapeToPathData } from '@/lib/studio/shapes';
 import { alignPoints, continueFrom, joinEnds, openEnds } from '@/lib/studio/points';
 import { hidePictures, showPictures } from '@/lib/studio/pictureKeys';
 import { SIDE_ATTR, strokeReach } from '@/lib/studio/strokeSide';
-import { CODE_FORMATS, codeFor, componentName, exportSvg, slugName, studioHref, type CodeFormat } from '@/lib/studio/share';
+import { CODE_FORMATS, codeFor, componentName, exportSvg, fileHref, slugName, studioHref, type CodeFormat } from '@/lib/studio/share';
 import { effectReach, isSlice } from '@/lib/studio/share';
 import { turnedBounds } from '@/lib/studio/setLook';
 import { canvasSvg, onlySlices, setArea } from '@/lib/studio/canvasView';
@@ -434,7 +439,7 @@ import { LibrariesPanel, LibrariesSection, useLibraryNews } from './LibrariesPan
 import { PerformancePanel } from './PerformancePanel';
 import { VersionHistory } from './VersionHistory';
 import { syncNow } from '@/lib/studio/driveSync';
-import { BEFORE_RESTORE, SAVED_VERSION, saveVersion, saveVersionIfNew, type FileVersion } from '@/lib/studio/versions';
+import { BEFORE_RESTORE, saveVersion, saveVersionIfNew, type FileVersion } from '@/lib/studio/versions';
 import { PanelResizer, useSavedPanelWidths } from './PanelResizer';
 import { highlight, SourceEditor, type Mark } from './SourceEditor';
 import { DRAW_TOOLS, EMPTY_SELECTION, FRAME_SELECTION, snapStep, type Selection, type Tool } from './StudioCanvas';
@@ -504,6 +509,9 @@ const blankBoard = (w: number, h: number) =>
  * marked with this, until you draw on it or add an artboard.
  */
 const EMPTY_BOARD = 'data-mvs-empty';
+/** The layer effects that, asked for the whole artboard, go on one group of everything (see `run`). */
+const WHOLE_FX = new Set(['live-soft', 'live-inner', 'live-blur', 'live-backdrop', 'live-glass', 'live-glow', 'live-grain', 'live-texture']);
+
 const isEmptyBoard = (source: string) => /^\s*<svg\b[^>]*\sdata-mvs-empty="1"/.test(source);
 
 const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
@@ -914,6 +922,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const [lastShape, setLastShape] = useState<ShapeKind>('rect');
   // Vector edit mode (Enter or double-click a shape), with Figma's bar of tools over the toolbar.
   const [vector, setVector] = useState<VectorTool | null>(null);
+  /** Shapes made paths on entering point editing: the file right after, and the undo depth, to turn them back if untouched. */
+  const lazyPath = useRef<{ after: string; depth: number } | null>(null);
   /** The pen was picked while editing points: Esc or Enter goes back to them. */
   const [penInVector, setPenInVector] = useState(false);
   /** A pick in Layers. A whole group picked there leaves point editing, like Figma (its shapes' points all opened at once). */
@@ -1146,7 +1156,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const now = Date.now();
     const joins = key !== null && h.lastKey === key && (now - h.lastAt < 900 || key.startsWith('sweep:'));
     if (!joins) h.past.push(snap);
-    if (h.past.length > 150) h.past.shift();
+    if (h.past.length > 500) h.past.shift();
     h.future = [];
     h.lastKey = key;
     h.lastAt = now;
@@ -1551,6 +1561,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       })
         .then((saved) => {
           savedRef.current = key;
+          knownAt.current = Date.now();
           setSaveState(saved ? 'saved' : 'error');
           setFull(null);
           return Boolean(saved);
@@ -1570,6 +1581,15 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     };
     return () => window.clearTimeout(id);
   }, [allFrames, fileName, file, pages, pageId, again]);
+  // Leaving the editor (Back, Go to My files, closing the tab) in the half second after an edit: saved now, not lost.
+  useEffect(() => {
+    const flush = () => void saveNowRef.current();
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, []);
 
   // ⌘S, for the habit: saved right away and sent to Drive now (everywhere in the editor, also while typing or in a dialog).
   useEffect(() => {
@@ -1598,6 +1618,25 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   useEffect(() => {
     keyNowRef.current = keyNow;
   }, [keyNow]);
+  // Another tab of this browser saved this file: shown here when nothing's changed here, else kept in Version history
+  // (the same as a change from another computer), so two tabs never silently write over each other.
+  const knownAt = useRef(0);
+  useEffect(
+    () =>
+      onFilesChange((from) => {
+        if (from !== 'tab') return;
+        void getFile(file.owner, file.id).then((f) => {
+          // (The first time, the saved time is the one this tab opened with: only a later one is news.)
+          if (!knownAt.current && f) knownAt.current = Math.max(f.updatedAt, Date.now() - 1);
+          if (!f || f.trashedAt !== null || f.updatedAt <= knownAt.current) return;
+          knownAt.current = f.updatedAt;
+          if (keyNowRef.current === savedRef.current) return onNewer?.();
+          void saveVersion({ fileId: f.id, name: 'From another tab', ...asVersion(f) });
+          flash('Another tab’s copy is in Version history');
+        });
+      }),
+    [file, flash, onNewer],
+  );
   useEffect(
     () =>
       onFilesSynced(({ ids, redrawn }) => {
@@ -1718,7 +1757,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     setKind(k);
     // A saved file keeps the choice; an icon opened from the library uses it till the page closes.
     void updateFile(file.owner, file.id, { tool: k }, { touch: false });
-    flash(k === 'logo' ? 'Logo' : 'Icon');
+    flash(k === 'logo' ? 'Switched to Logo tools' : 'Switched to Icon tools');
   };
 
   /* ----------------------------------------------------------- frames */
@@ -2119,7 +2158,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const list = syncedFrames();
       const current = list.find((f) => f.id === activeRef.current) ?? list[0];
       const right = Math.max(...list.map((f) => f.x + iconSize(f.source).w));
-      const gap = Math.max(8, Math.round(iconSize(current.source).w * 0.67));
+      const gap = Math.max(8, Math.round(iconSize(current.source).w / 8));
       // Like Figma's Frame 1, Frame 2…: new icons and copies of numbered ones take the next number; a name you gave is kept.
       const nextName = copy && !isAutoName(current.name) ? current.name : nextIconName(list.map((f) => f.name));
       const frame: StudioFrame = {
@@ -2136,7 +2175,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       };
       record();
       loadFrame(frame, [...list, frame]);
-      setFitSignal((n) => n + 1);
+      // A copy sits next to its original, in view already; a new blank artboard brings the view to it.
+      if (!copy) setFitSignal((n) => n + 1);
     },
     [syncedFrames, loadFrame, record],
   );
@@ -2194,6 +2234,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     while (taken.has(`Page ${n}`)) n += 1;
     const page: StudioPage = { id: newPageId(), name: `Page ${n}`, frames: [] };
     openPage(page.id, [...all, page]);
+    // Its name is ready to type over, like Figma's new page.
+    setRenamingPage(page.id);
   }, [record, pagesWithOpen, openPage]);
   const renamePage = useCallback(
     (id: string, to: string) => {
@@ -2210,7 +2252,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const all = pagesWithOpen();
       const from = all.find((p) => p.id === id);
       if (!from) return;
-      const page: StudioPage = { ...from, id: newPageId(), name: `${from.name} copy`, frames: from.frames.map((f) => ({ ...f, id: newFrameId() })) };
+      const page: StudioPage = { ...from, id: newPageId(), name: `Copy of ${from.name}`, frames: from.frames.map((f) => ({ ...f, id: newFrameId() })) };
       const at = all.indexOf(from) + 1;
       openPage(page.id, [...all.slice(0, at), page, ...all.slice(at)]);
     },
@@ -2760,6 +2802,28 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   };
 
   const shareUrl = () => `${window.location.origin}${studioHref(sourceRef.current, name)}`;
+  /**
+   * Share: a link that opens a copy of the whole file (every page and artboard). The unsaved edits go in first; a
+   * file too big for an address falls back to a link to the open artboard, and says so.
+   */
+  const shareFile = async () => {
+    const text = (async () => {
+      await saveNowRef.current();
+      const f = await getFile(file.owner, file.id);
+      const href = f ? await fileHref(f) : null;
+      return href
+        ? { url: `${window.location.origin}${href}`, note: 'Link copied — it opens a copy of this file' }
+        : { url: shareUrl(), note: 'Link copied — the file is too big for a link, so it opens this artboard' };
+    })();
+    try {
+      // The clipboard write starts in the click (Safari asks for that); the text arrives when it's ready.
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then((t) => new Blob([t.url], { type: 'text/plain' })) })]);
+      flash((await text).note);
+    } catch {
+      const t = await text;
+      void copy(t.url, t.note);
+    }
+  };
 
   const copy = useCallback(
     async (text: string, message: string) => {
@@ -2948,7 +3012,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         // Like Figma: layers inside an instance are hidden, not deleted (the instance keeps them, hidden).
         // (What's in a slot is the instance's own, and can go.)
         const src = ownSlots(sourceRef.current, sel.ids);
-        const { remove: gone, hide } = deleteOrHide(parseSvg(src), sel.ids);
+        const { remove: gone, hide } = deleteOrHide(parseSvg(src), sel.ids, sel.layer);
         const hidden = hide.length ? setAttrsOn(src, hide, { visibility: 'hidden' }) : src;
         const matched = alsoRef.current?.frame === activeRef.current && alsoRef.current.key === JSON.stringify(sel.ids) ? alsoRef.current.list : [];
         commit(gone.length ? deleteNodes(hidden, gone) : hidden);
@@ -2966,7 +3030,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           setFrames(list);
           setAlso(null);
         }
-        setSelection(EMPTY_SELECTION);
+        // A layer hidden inside an instance stays picked (its eye is off; Reset or ⇧⌘H bring it back), like Figma.
+        setSelection(gone.length ? EMPTY_SELECTION : { ids: sel.ids, layer: sel.layer, point: null });
       } else if (sel.frame) {
         // The artboard itself is selected: Delete removes the icon, like deleting a Figma frame.
         deleteFrame();
@@ -3390,9 +3455,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   }, [noImages, sel, commit, onPickedLayers]);
 
   const applyResult = useCallback(
-    (result: { source: string; select?: number[] }) => {
+    (result: { source: string; select?: number[] }, key: string | null = null) => {
       if (result.source === sourceRef.current) return;
-      commit(result.source);
+      commit(result.source, key);
       setSelection({ ids: result.select ?? [], point: null });
     },
     [commit],
@@ -3830,8 +3895,14 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   }, [sel, applyResult, syncedFrames]);
   const detachInstance = useCallback(() => {
     if (!sel.ids.length) return;
+    const d0 = parseSvg(sourceRef.current);
+    const g = symbolOf(d0, sel.ids);
     const next = detachSymbol(sourceRef.current, sel.ids, externalMasters());
-    if (next !== sourceRef.current) commit(next);
+    if (next === sourceRef.current) return;
+    commit(next);
+    // The detached group stays picked (its place in the file is the same), like Figma.
+    const d1 = parseSvg(next);
+    if (g && d1.nodes[g.id]?.tag === 'g') setSelection({ ids: shapesWithin(d1, d1.nodes[g.id]), layer: g.id, point: null });
   }, [sel, commit, externalMasters]);
   /* ------------------------------------------------------- styles */
 
@@ -5131,14 +5202,31 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       onError: flash,
       picked: sel.ids.length,
       run: (action, o = {}) => {
-        const src = sourceRef.current;
+        let src = sourceRef.current;
         // `all`: nothing is picked, so the action is for the whole icon (its top-level layers), like effects on a Figma frame.
-        const whole = parseSvg(src);
-        const ids =
+        let whole = parseSvg(src);
+        let ids =
           sel.ids.length || !o.all
             ? sel.ids
             : (whole.root?.children ?? []).filter((id) => whole.nodes[id]?.tag === 'g' || whole.shapes.some((n) => n.id === id));
+        // A layer effect on the whole artboard, like a Figma frame's: once, on everything together (one group named
+        // Effects takes it), not one shadow per layer, so inner layers cast no shadows on the ones under them and the
+        // export carries one filter.
+        const wholeBoard = o.all && !sel.ids.length && WHOLE_FX.has(action);
+        if (wholeBoard && ids.length > 1) {
+          const grouped = groupNodes(src, ids);
+          const d = parseSvg(grouped.source);
+          const g = d.root?.children.map((id) => d.nodes[id]).find((n) => n?.tag === 'g' && grouped.select?.every((id) => shapesWithin(d, n).includes(id)));
+          if (g) {
+            src = setAttrsOn(grouped.source, [g.id], { [NAME_ATTR]: 'Effects' });
+            whole = parseSvg(src);
+            ids = [g.id];
+          }
+        }
         const sync = (r: { source: string; select?: number[] } | string) => Promise.resolve(typeof r === 'string' ? { source: r, select: ids } : r);
+        /** Several layers each with effects of their own (no shared live group): a change goes on each of them, like Figma's. */
+        const eachOwn = (fn: (s: string, one: number[]) => { source: string }) =>
+          ids.length > 1 && !liveGroupOf(parseSvg(src), ids) ? sync({ source: ids.reduce((s, id) => fn(s, [id]).source, src), select: ids }) : null;
         const unit = vw / 100;
         const shadowPx = effectPx(whole);
         // Effects (Phase 7) and one-click styles: each a live effect or a plain-shape effect.
@@ -5168,6 +5256,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                   r: o.amount ?? shadowPx * 2,
                   color: o.color ?? '#000000',
                   opacity: 0.25,
+                  under: false,
                 }),
               );
             case 'live-inner':
@@ -5188,13 +5277,23 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
               // Figma's Texture defaults: size 4, radius 2, clipped to the shape (in pixels; icon pixels in an icon).
               return sync(addLive(src, ids, { kind: 'texture', size: shadowPx * 4, radius: shadowPx * 2, clip: true }));
             case 'live-remove': {
-              // Effect colour links above the one taken off move down with their effects.
-              const owner = liveGroupOf(parseSvg(src), ids);
-              const out = removeLive(owner ? shiftFxLinks(src, owner.id, o.count ?? 0) : src, ids, o.count ?? 0);
-              return sync(out);
+              const takeOff = (s: string, one: number[]) => {
+                // Effect colour links above the one taken off move down with their effects.
+                const owner = liveGroupOf(parseSvg(s), one);
+                return removeLive(owner ? shiftFxLinks(s, owner.id, o.count ?? 0) : s, one, o.count ?? 0);
+              };
+              return eachOwn(takeOff) ?? sync(takeOff(src, ids));
             }
             case 'live-set':
-              return o.effect ? sync(setLiveAt(src, ids, o.count ?? 0, o.effect)) : null;
+              return o.effect ? (eachOwn((s, one) => setLiveAt(s, one, o.count ?? 0, o.effect!)) ?? sync(setLiveAt(src, ids, o.count ?? 0, o.effect))) : null;
+            case 'live-move': {
+              const [from, to] = [o.count ?? 0, o.to ?? 0];
+              const shift = (s: string, one: number[]) => {
+                const owner = liveGroupOf(parseSvg(s), one);
+                return moveLive(owner ? moveFxLinks(s, owner.id, from, to) : s, one, from, to);
+              };
+              return eachOwn(shift) ?? sync(shift(src, ids));
+            }
             case 'symbol':
               return sync(makeSymbol(src, ids));
             case 'symbol-copy':
@@ -5280,7 +5379,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                                             : action === 'live-outline'
                                               ? sync(addLive(src, ids, { kind: 'outline', width: o.amount ?? 8, color: o.color ?? '#ffffff' }))
                                               : action === 'recolour'
-                                                ? sync({ source: recolour(src, o.harmony ?? 'shift', o.amount ?? 0, o.map), select: ids })
+                                                ? sync({
+                                                    source: recolour(src, o.harmony ?? 'shift', o.amount ?? 0, o.map, o.all ? undefined : ids),
+                                                    select: ids,
+                                                  })
                                                 : action === 'text-circle' || action === 'text-path'
                                                   ? textOnPath(src, ids, action === 'text-circle')
                                                   : pathfinder(src, ids, action as Pathfinder));
@@ -5294,8 +5396,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                       ? 'Pick two shapes to blend'
                       : 'Nothing changed',
                 )
-              : applyResult(result),
+              : applyResult(result, o.join ?? null),
           )
+          // The artboard stays picked after an effect on the whole of it, so its Effects rows are there to edit.
+          .then(() => wholeBoard && setSelection(FRAME_SELECTION))
           .catch(() => flash('Could not do that here'));
       },
       onOffset: (by, corners, replace) =>
@@ -5400,6 +5504,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       window.removeEventListener('keyup', leave, true);
     };
   }, [editLeft]);
+  /** The group Enter last stepped into (its id and the shapes picked), so Enter again goes on to point editing. */
+  const enteredKids = useRef<string | null>(null);
   const enterVector = useCallback(
     (byKey?: unknown) => {
       // A picture: Enter or a double-click crops it, like Figma's.
@@ -5415,15 +5521,36 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       // Nor has a mask group picked whole: Enter goes to the layers seen through the mask, and Enter again edits those.
       const seen = withoutMasks(d, sel.ids);
       if (seen.length < sel.ids.length && maskGroupOf(d, sel.ids)) return setSelection({ ids: seen, point: null });
+      // Enter on a group picked whole goes one level down, to its layers, like Figma (double-click already does).
+      if (byKey === true) {
+        const g = selectedLayer(d, sel.ids, sel.layer);
+        if (g && g.tag === 'g' && g.children.length) {
+          const kids = g.children.map((c) => d.nodes[c]);
+          const kidIds = kids.flatMap((k) => shapesWithin(d, k));
+          // The first Enter goes to its layers; the next one, on the same layers, edits their points.
+          const key = `${g.id}:${[...sel.ids].sort((a, b) => a - b).join()}`;
+          if (enteredKids.current !== key) {
+            enteredKids.current = key;
+            return setSelection({ ids: kidIds, layer: kids.length === 1 ? kids[0].id : undefined, point: null });
+          }
+        }
+      }
       // Editable text opens for typing instead (its points come with Create outlines).
       if (sel.ids.length === 1 && textOf(d.nodes[sel.ids[0]])) {
-        // Enter picks all the words; a double-click puts the caret where it was clicked, like Figma.
+        // Enter and a double-click pick all the words, like Figma (the Text tool's click puts the caret where clicked).
         setTextRange(null);
         if (needsFont(sel.ids[0])) return;
-        return setTypingText({ id: sel.ids[0], fresh: byKey === true, at: byKey === true ? undefined : lastPress.current });
+        void byKey;
+        return setTypingText({ id: sel.ids[0], fresh: true });
       }
-      // Point tools work on paths, so rectangles, circles and lines become paths (Figma does the same).
-      if (sel.ids.some((id) => d.nodes[id] && d.nodes[id].tag !== 'path')) commit(convertToPath(sourceRef.current, sel.ids));
+      // Point tools work on paths, so rectangles, circles and lines become paths (Figma does the same). Left as they
+      // were, they turn back on the way out (see below), like Figma's lazy conversion.
+      if (sel.ids.some((id) => d.nodes[id] && d.nodes[id].tag !== 'path')) {
+        const made = convertToPath(sourceRef.current, sel.ids);
+        commit(made);
+        // (What commit kept: it names the new paths, so `made` itself is never the file.)
+        lazyPath.current = { after: sourceRef.current, depth: history.current.past.length };
+      }
       void loadPaper();
       setTool('select');
       setVector('move');
@@ -5478,6 +5605,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     // A free layer's neighbours are the page's other layers and artboards, like Figma's.
     if ((sel.ids.length && !activeFrame.free) || allFrames.length < 2) {
       setPicked([]);
+      // Inside a group, Select all picks that group's layers, like Figma.
+      const up = sel.ids.length ? parentLayer(doc, sel.ids, sel.layer) : null;
+      if (up && up.tag === 'g')
+        return setSelection({ ids: shapesWithin(doc, up).filter((id) => !isLocked(doc, doc.nodes[id])), layer: sel.layer, point: null });
       // Like Figma, ⌘A leaves locked layers out.
       setSelection({ ids: doc.shapes.filter((n) => !isLocked(doc, n)).map((n) => n.id), point: null });
     } else {
@@ -5547,6 +5678,18 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     setVector(null);
     setPenInVector(false);
   }, []);
+  // Leaving point editing with the shapes untouched takes their path conversion back out, so a rectangle stays a
+  // rectangle (and the undo list stays clean), like Figma.
+  useEffect(() => {
+    if (vector !== null) return;
+    // Out of point editing, no point stays picked (the Point section goes with the edit), like Figma.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the edit ends in many places; one exit covers them all
+    setSelection((s) => (s.point || s.points ? { ...s, point: null, points: undefined } : s));
+    if (!lazyPath.current) return;
+    const lazy = lazyPath.current;
+    lazyPath.current = null;
+    if (sourceRef.current === lazy.after && history.current.past.length === lazy.depth) undo();
+  }, [vector, undo]);
   /** A tool of the vector edit bar. The pen is one too: it draws on in the edit, and leaving it comes back here. */
   const pickVector = useCallback(
     (next: VectorTool | 'pen') => {
@@ -5724,6 +5867,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const vw = unit ?? (inFree ? (kind === 'logo' ? 512 : readSettings().defaultSize) : viewBoxOf(doc)[2]);
       const t: LogoText = {
         ...DEFAULT_TEXT,
+        // New text starts with Auto line height, like Figma's.
+        autoLead: true,
         text: '',
         size: Math.max(8, Math.round(vw * 0.18)),
         ...lastText.current,
@@ -6096,7 +6241,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const good = files.filter((f) => /<svg[\s>]/i.test(f.text)).slice(0, 100);
       if (!good.length) return flash('That isn’t an SVG file');
       const list0 = syncedFrames();
-      if (good.length === 1 && list0.length === 1 && isEmptyBoard(list0[0].source)) return openText(good[0].text, good[0].name);
+      // One file into a file with one artboard and nothing drawn yet: it becomes that artboard (so the file's own
+      // picture and exports are the drawing), wherever it was dropped.
+      if (good.length === 1 && list0.length === 1 && (isEmptyBoard(list0[0].source) || !parseSvg(list0[0].source).shapes.length))
+        return openText(good[0].text, good[0].name);
       const svgs = await Promise.all(
         good.map(async (f) => {
           const text = f.text.slice(f.text.search(/<svg[\s>]/i));
@@ -6229,7 +6377,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   useEffect(() => {
     pasteWords.current = (words) => {
       const [vx, vy, vw, vh] = viewBoxOf(doc);
-      const t: LogoText = { ...DEFAULT_TEXT, size: Math.max(8, Math.round(vw * 0.18)), ...lastText.current, text: words };
+      const t: LogoText = { ...DEFAULT_TEXT, autoLead: true, size: Math.max(8, Math.round(vw * 0.18)), ...lastText.current, text: words };
       void loadFont(t.font)
         .then((font) => {
           const added = addText(sourceRef.current, font, t, [vx, vy]);
@@ -6258,7 +6406,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const intoIcon = mine || sel.ids.length || sel.frame || !doc.shapes.length;
       if (intoIcon && pasteFree(text.slice(text.search(/<svg[\s>]/i)))) return;
       if (intoIcon) {
-        const result = pasteShapes(sourceRef.current, pasteAsInstances(text.slice(text.search(/<svg[\s>]/i)), fileComponentKeys()));
+        const result = pasteShapes(sourceRef.current, pasteAsInstances(text.slice(text.search(/<svg[\s>]/i)), fileComponentKeys()), { same: !!mine });
         if (!result) return flash('Nothing to paste');
         const over = Date.now() - pasteOverAt.current < 1500 ? selectionBounds(doc, sel.ids) : null;
         pasteOverAt.current = 0;
@@ -6268,6 +6416,25 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
             const dx = (over[0] + over[2]) / 2 - (box[0] + box[2]) / 2;
             const dy = (over[1] + over[3]) / 2 - (box[1] + box[3]) / 2;
             result.source = translateNodes(result.source, result.select, dx, dy);
+          }
+        } else if (result.select?.length) {
+          // Pasted out of view, the shapes land in the middle of the view instead, like Figma's.
+          const box = selectionBounds(parseSvg(result.source), result.select);
+          const r = document.querySelector('.mvs-viewport')?.getBoundingClientRect();
+          const a = r && toCanvasRef.current?.(r.left, r.top);
+          const b = r && toCanvasRef.current?.(r.right, r.bottom);
+          const frame = framesRef.current.find((f) => f.id === activeRef.current);
+          if (box && a && b && frame) {
+            // Canvas pixels from the icon's units.
+            const [vx, vy, vw] = viewBoxOf(doc);
+            const k = iconSize(sourceRef.current).w / vw;
+            const toU = (p: Point): Point => [(p[0] - frame.x) / k + vx, (p[1] - frame.y) / k + vy];
+            const [[x1, y1], [x2, y2]] = [toU(a), toU(b)];
+            if (box[2] < x1 || box[0] > x2 || box[3] < y1 || box[1] > y2) {
+              const dx = (x1 + x2) / 2 - (box[0] + box[2]) / 2;
+              const dy = (y1 + y2) / 2 - (box[1] + box[3]) / 2;
+              result.source = translateNodes(result.source, result.select, Math.round(dx), Math.round(dy));
+            }
           }
         }
         commit(result.source);
@@ -6400,7 +6567,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     if (!result?.select?.length || !old) return flash('Nothing to paste');
     const box = selectionBounds(parseSvg(result.source), result.select);
     const tops = result.select.filter((id) => parseSvg(result.source).root?.children.includes(id));
-    let next = box
+    const next = box
       ? translateNodes(
           result.source,
           tops.length ? tops : result.select,
@@ -6408,12 +6575,25 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           (old[1] + old[3]) / 2 - (box[1] + box[3]) / 2,
         )
       : result.source;
-    // The old shapes go; the new ones stay on top, as Figma's do.
-    const count = parseSvg(next).nodes.length;
-    next = deleteNodes(next, sel.ids);
-    const removed = count - parseSvg(next).nodes.length;
-    commit(next);
-    setSelection({ ids: result.select.map((id) => id - removed), point: null });
+    // The new shapes take the old ones' place in the layer order, then the old shapes go, as in Figma.
+    const olds = outermost(before, sel.ids).map((n) => sourceRef.current.slice(n.start, n.end));
+    const nextDoc = parseSvg(next);
+    const fresh = new Set(result.select);
+    const oldIds = olds.flatMap((m) => {
+      const hit = nextDoc.nodes.find((n) => !fresh.has(n.id) && next.slice(n.start, n.end) === m);
+      return hit ? [hit.id] : [];
+    });
+    const topOld = oldIds[oldIds.length - 1];
+    const moved = topOld === undefined ? { source: next, select: result.select } : moveNodesTo(next, tops.length ? tops : result.select, topOld, 'after');
+    const movedDoc = parseSvg(moved.source);
+    const keep = outermost(movedDoc, moved.select ?? []).map((n) => moved.source.slice(n.start, n.end));
+    const gone = olds.flatMap((m) => {
+      const hit = movedDoc.nodes.find((n) => moved.source.slice(n.start, n.end) === m && !keep.includes(m));
+      return hit ? [hit.id] : [];
+    });
+    const out = deleteNodes(moved.source, gone);
+    commit(out);
+    setSelection({ ids: shapesByMarkup(out, keep), point: null });
   };
 
   const downloadSvg = () => {
@@ -6457,10 +6637,14 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   );
   const code = useMemo(() => codeOf(outDoc, codeFormat), [codeOf, outDoc, codeFormat]);
   const format = CODE_FORMATS.find((f) => f.value === codeFormat)!;
-  const copyMain = useCallback(() => {
-    const f = CODE_FORMATS.find((x) => x.value === copyFormat)!;
-    copy(codeOf(outDoc, copyFormat), `${f.label} copied`);
-  }, [copyFormat, outDoc, codeOf]); // eslint-disable-line react-hooks/exhaustive-deps -- copy only shows a toast
+  const copyMain = useCallback(
+    (as: CodeFormat = copyFormat) => {
+      const f = CODE_FORMATS.find((x) => x.value === as)!;
+      copy(codeOf(outDoc, as), `${f.label} copied`);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- copy only shows a toast
+    [copyFormat, outDoc, codeOf],
+  );
 
   const downloadCode = () => {
     const href = textHref(code, 'text/plain');
@@ -6551,6 +6735,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         else undo();
         return;
       }
+      if (typing) return;
       if (mod && k === 'y') {
         e.preventDefault();
         // ⌘Y is Outline view, like Illustrator; Ctrl+Y (Windows) stays Redo.
@@ -6558,12 +6743,14 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         else redo();
         return;
       }
-      if (typing) return;
       // A text is picked: Figma's text keys (⌘B, ⌘I, ⌘U, ⇧⌘< and >, ⌥⌘L/T/R…) change it.
-      const forText = sel.ids.length === 1 && textOf(doc.nodes[sel.ids[0]]) ? textKey(e) : null;
+      // (Several texts picked: the key changes each of them.)
+      const texts = sel.ids.filter((id) => doc.nodes[id] && textOf(doc.nodes[id]));
+      const forText = texts.length && texts.length === sel.ids.length ? textKey(e) : null;
       if (forText) {
         e.preventDefault();
-        return textKeyRun(sel.ids[0], forText);
+        for (const id of texts) textKeyRun(id, forText);
+        return;
       }
       if (mod && e.shiftKey && (e.code === 'Backslash' || e.key === '|')) {
         // Figma's ⇧⌘\: fold the side panels away, or bring them back.
@@ -6749,7 +6936,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       } else if (mod && e.altKey && !e.shiftKey && e.code === 'KeyS') {
         // ⌥⌘S: save a named version, like Figma's Save to version history.
         e.preventDefault();
-        if (!e.repeat) void saveNamedVersion(SAVED_VERSION);
+        if (!e.repeat) setVersionsOpen(true);
       } else if (mod && e.altKey && e.shiftKey && e.code === 'KeyS') {
         // ⌥⇧⌘S: save the file to this computer.
         e.preventDefault();
@@ -6758,9 +6945,12 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         // Figma's boolean keys: ⌥⇧U union, ⌥⇧S subtract, ⌥⇧I intersect, ⌥⇧E exclude.
         e.preventDefault();
         void combine(({ KeyU: 'union', KeyS: 'subtract', KeyI: 'intersect', KeyE: 'exclude' } as const)[e.code as 'KeyU']);
-      } else if (mod && e.altKey && e.code === 'KeyO') {
+      } else if (mod && (e.altKey || e.shiftKey) && !(e.altKey && e.shiftKey) && e.code === 'KeyO') {
+        // ⌥⌘O, and Figma's ⇧⌘O: outline the stroke; picked texts become outlines (Create outlines).
         e.preventDefault();
-        void outline();
+        const texts = sel.ids.filter((id) => doc.nodes[id] && textOf(doc.nodes[id]));
+        if (texts.length && e.shiftKey) logoToolsRef.current?.onOutlineText(texts);
+        else void outline();
       } else if (e.code === 'KeyM' && !e.shiftKey && ((e.metaKey && e.ctrlKey && !e.altKey) || (!e.metaKey && e.ctrlKey && e.altKey))) {
         // ⌃⌘M (Ctrl+Alt+M elsewhere), like Figma: use as mask, or release it.
         e.preventDefault();
@@ -6846,6 +7036,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           saveReference(null);
           setPictureSel(null);
         } else if (e.shiftKey) healPoints();
+        // Editing points with none picked: Delete takes nothing (the layer is deleted outside the edit), like Figma.
+        else if (vectorOn && !sel.point && !sel.points?.length) return;
         else remove();
       } else if (e.key === 'Escape') {
         if (tool === 'pen' || tool === 'curve') return finishPen();
@@ -7633,7 +7825,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       onSelect: () => router.push('/studio/settings'),
     },
     {
-      label: 'New icon',
+      label: 'New artboard',
       icon: (
         <MenuGlyph d="M12 9v6M9 12h6">
           <rect x="4" y="4" width="16" height="16" rx="5" />
@@ -7672,7 +7864,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     {
       label: 'File',
       items: [
-        { label: 'New icon', onSelect: () => addFrame(false) },
+        { label: 'New artboard', onSelect: () => addFrame(false) },
         { label: 'New file', onSelect: newFile },
         { label: 'Import SVG…', onSelect: () => fileRef.current?.click() },
         { label: 'Place image…', shortcut: `⇧${mod}K`, onSelect: () => layerImageRef.current?.click() },
@@ -7680,13 +7872,14 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         { label: 'Place picture…', shortcut: `⇧${mod}P`, onSelect: () => imageRef.current?.click() },
         { label: 'Paste SVG', onSelect: pasteSvg },
         { kind: 'separator' },
+        { label: 'Export…', shortcut: `⇧${mod}E`, onSelect: () => exportShortcut.current() },
         { label: 'Download SVG', onSelect: downloadSvg },
         { label: 'Download PNG (512)', onSelect: downloadPng },
         { kind: 'separator' },
         ...(file
           ? [
               { label: 'Save local copy', shortcut: `⌥⇧${mod}S`, onSelect: () => void saveLocalCopy() },
-              { label: 'Save to version history', shortcut: `⌥${mod}S`, onSelect: () => void saveNamedVersion(SAVED_VERSION) },
+              { label: 'Save to version history…', shortcut: `⌥${mod}S`, onSelect: () => setVersionsOpen(true) },
               { label: 'Show version history', onSelect: () => setVersionsOpen(true) },
             ]
           : [{ label: 'Save to my files', onSelect: () => void saveToFiles() }]),
@@ -7792,7 +7985,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         { label: 'Exclude selection', shortcut: '⌥⇧E', onSelect: () => void combine('exclude'), disabled: !hasSel && !loosePicked },
         { kind: 'separator' },
         { label: 'Flatten', shortcut: `${mod}E`, onSelect: () => (sel.ids.length > 1 ? join() : toPath()), disabled: !hasSel },
-        { label: 'Outline stroke', shortcut: `⌥${mod}O`, onSelect: () => void outline(), disabled: !hasSel },
+        { label: 'Outline stroke', shortcut: `⇧${mod}O`, onSelect: () => void outline(), disabled: !hasSel },
         { label: 'Convert to stroke', onSelect: () => void toStroke(), disabled: !canStroke },
         {
           label: 'Create brush',
@@ -7940,7 +8133,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         { label: 'Keyboard shortcuts', shortcut: '⌃⇧?', onSelect: () => setKeysOpen(true) },
         ...(reference ? [{ label: 'Picture', onSelect: () => saveReference({ ...reference, visible: !reference.visible }), checked: reference.visible }] : []),
         { kind: 'separator' },
-        { label: 'Zoom to fit', shortcut: `${mod}0`, onSelect: () => setFitSignal((n) => n + 1) },
+        { label: 'Zoom to fit', shortcut: '⇧1', onSelect: () => setFitSignal((n) => n + 1) },
         { label: 'Zoom to selection', shortcut: '⇧2', onSelect: () => setZoomSignal((n) => n + 1) },
         { kind: 'separator' },
         { label: 'Next artboard', shortcut: 'N', onSelect: () => stepBoard(false) },
@@ -7952,7 +8145,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     {
       label: 'Share',
       items: [
-        { label: 'Copy link', onSelect: () => copy(shareUrl(), 'Link copied') },
+        { label: 'Copy link', onSelect: () => void shareFile() },
         { label: 'Copy SVG', onSelect: () => copy(svgOut, 'SVG copied') },
         { label: 'Copy React component', onSelect: () => copy(codeFor(svgOut, 'react', name), 'React copied') },
       ],
@@ -7979,7 +8172,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     label: 'Copy/Paste as',
     onSelect: () => {},
     items: [
-      { label: 'Copy link', onSelect: () => copy(shareUrl(), 'Link copied') },
+      { label: 'Copy link', onSelect: () => void shareFile() },
       {
         label: 'Copy as code',
         onSelect: () => {},
@@ -7988,7 +8181,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           onSelect: () => copy(codeOf(pickedDoc(), f.value), `${f.label} copied`),
         })),
       },
-      { label: 'Copy as SVG', onSelect: () => copy(pickedSvg(), 'SVG copied') },
+      { label: 'Copy as SVG', onSelect: () => copy(sel.ids.length ? croppedSvg().svg : pickedSvg(), 'SVG copied') },
       { label: 'Copy as PNG', shortcut: `⇧${mod}C`, onSelect: copyPng },
       { kind: 'separator' },
       { label: 'Copy properties', shortcut: `⌥${mod}C`, onSelect: copyLook },
@@ -8023,6 +8216,15 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         copyPasteAs,
         { kind: 'separator' },
         { label: 'Duplicate', shortcut: `${mod}D`, onSelect: duplicate },
+        {
+          label: 'Rename',
+          shortcut: `${mod}R`,
+          disabled: !hasSel,
+          onSelect: () => {
+            const layer = selectedLayer(doc, sel.ids, sel.layer);
+            if (layer) setRenaming(layer.id);
+          },
+        },
         { label: 'Delete', shortcut: '⌫', onSelect: remove },
         { kind: 'separator' },
         { label: 'Group selection', shortcut: `${mod}G`, onSelect: group, disabled: !hasSel && !loosePicked },
@@ -8047,7 +8249,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         { label: 'Exclude selection', shortcut: '⌥⇧E', onSelect: () => void combine('exclude'), disabled: !hasSel && !loosePicked },
         { kind: 'separator' },
         { label: 'Flatten', shortcut: `${mod}E`, onSelect: () => (sel.ids.length > 1 ? join() : toPath()), disabled: !hasSel },
-        { label: 'Outline stroke', shortcut: `⌥${mod}O`, onSelect: () => void outline(), disabled: !hasSel },
+        { label: 'Outline stroke', shortcut: `⇧${mod}O`, onSelect: () => void outline(), disabled: !hasSel },
         { label: 'Convert to stroke', onSelect: () => void toStroke(), disabled: !canStroke },
         {
           label: 'Create brush',
@@ -8108,7 +8310,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           { label: `Delete ${picked.length} ${loosePicked ? 'layers' : 'icons'}`, shortcut: '⌫', onSelect: () => deleteFrames(picked) },
         ]
       : [
-          { label: 'New icon', onSelect: () => addFrame(false) },
+          { label: 'New artboard', onSelect: () => addFrame(false) },
           ...(sel.frame
             ? [
                 { label: 'Duplicate icon', shortcut: `${mod}D`, onSelect: () => addFrame(true) },
@@ -8150,7 +8352,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           { label: 'Grid', onSelect: () => setShowGrid((v) => !v), checked: showGrid },
           { label: 'Points', onSelect: () => setShowPoints((v) => !v), checked: showPoints },
           { kind: 'separator' },
-          { label: 'Zoom to fit', shortcut: `${mod}0`, onSelect: () => setFitSignal((n) => n + 1) },
+          { label: 'Zoom to fit', shortcut: '⇧1', onSelect: () => setFitSignal((n) => n + 1) },
           { label: uiHidden ? 'Show UI' : 'Hide UI', shortcut: `${mod}\\`, onSelect: () => setUiHidden((v) => !v) },
           { label: panelsCollapsed ? 'Expand panels' : 'Collapse panels', shortcut: `⇧${mod}\\`, onSelect: () => setPanelsCollapsed((v) => !v) },
         ];
@@ -8602,7 +8804,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                     <path d="M3 12h3.5l2.5-6.5 4.5 13 3-8.5 1.5 2H21" />
                   </svg>
                 </button>
-                <button type="button" className="mvs-soft-btn" onClick={() => copy(shareUrl(), 'Link copied — it opens this exact icon')}>
+                <button type="button" className="mvs-soft-btn" data-tip="Copy a link to a copy of this file" onClick={() => void shareFile()}>
                   Share
                 </button>
                 <CopyButton
