@@ -5,7 +5,7 @@ import type { StudioFile } from './files';
 
 /** Just enough of IndexedDB for files.ts, one per pretend computer. */
 function pretendDb(read: string[] = []) {
-  const tables: Record<string, Map<string, { id: string; owner: string }>> = { files: new Map(), projects: new Map(), pictures: new Map() };
+  const tables: Record<string, Map<string, { id: string; owner: string }>> = { files: new Map(), projects: new Map(), pictures: new Map(), pieces: new Map() };
   const ask = (work: () => unknown) => {
     const r = { result: undefined as unknown, error: null, onsuccess: null as null | (() => void), onerror: null };
     queueMicrotask(() => {
@@ -20,7 +20,8 @@ function pretendDb(read: string[] = []) {
     delete: (id: string) => ask(() => void tables[name].delete(id)),
     index: () => ({
       getAll: (owner: string) => ask(() => structuredClone([...tables[name].values()].filter((v) => v.owner === owner))),
-      getAllKeys: (owner: string) => ask(() => [...tables[name].values()].filter((v) => v.owner === owner).map((v) => v.id)),
+      getAllKeys: (of: string) =>
+        ask(() => [...tables[name].values()].filter((v) => (name === 'pieces' ? (v as unknown as { file: string }).file : v.owner) === of).map((v) => v.id)),
     }),
   });
   const transaction = () => {
@@ -930,5 +931,247 @@ describe('two computers and one Drive', () => {
     expect(back.source).toBe('<svg/>');
     expect(google.asked.filter((x) => x.startsWith('save'))).toEqual([]);
     expect(mots()).toHaveLength(1);
+  });
+
+  /** A big book: three pages of four artboards, 150 000 letters each. */
+  const bigBook = async () => {
+    const { a, b } = await start();
+    const art = (id: string, n: number | string = 0) => frame(id, `${n}${id}`.padEnd(150_000, `${id}${n} `));
+    const page = (p: string) => [1, 2, 3, 4].map((n) => art(`${p}-${n}`));
+    const f = await a.on((x) =>
+      x.createFile(ME, {
+        name: 'Book',
+        source: page('one')[0].source,
+        frames: page('one'),
+        pages: [
+          { id: 'p1', name: 'Page 1', frames: [] },
+          { id: 'p2', name: 'Page 2', frames: page('two') },
+          { id: 'p3', name: 'Page 3', frames: page('three') },
+        ],
+        pageId: 'p1',
+      }),
+    );
+    await a.sync();
+    const id = f.id;
+    const get = (at: typeof a) => at.on((x) => x.getFile(ME, id)).then((x) => x!);
+    /** What's drawn in it, without what each browser notes for itself. */
+    const inside = async (at: typeof a) => {
+      const { from: _from, cover: _cover, split: _split, ...rest } = await get(at);
+      void [_from, _cover, _split];
+      return JSON.parse(JSON.stringify(rest)) as typeof rest;
+    };
+    /** Draws on one artboard, as the editor saves it. */
+    const draw = async (at: typeof a, board: string, n: number | string) => {
+      const now = await get(at);
+      const next = (list: StudioFile['frames']) => list!.map((x) => (x.id === board ? { ...x, ...art(board, n) } : x));
+      const frames = next(now.frames);
+      await at.on((x) => x.updateFile(ME, id, { source: frames[0].source, frames, pages: now.pages!.map((p) => ({ ...p, frames: next(p.frames) })), pageId: 'p1' })); // prettier-ignore
+    };
+    const has = (f: StudioFile, board: string) => [...f.frames!, ...f.pages!.flatMap((p) => p.frames)].find((x) => x.id === board)!.source;
+    const entry = () => (list().files as unknown as { id: string; drive: string; change?: { drive: string }; sent: number }[]).find((x) => x.id === id)!;
+    const changes = () => google.files.filter((x) => x.name.endsWith('.changes'));
+    return { a, b, id, get, inside, draw, has, entry, changes, art };
+  };
+  const book = () => named('Book.mot');
+
+  it('an edit in a big file sends and fetches only what changed', async () => {
+    const { a, b, inside, draw, has, changes, art, get } = await bigBook();
+    await b.sync();
+    await b.openAll();
+    const mot = book()[0].id;
+    for (const [n, board] of [
+      [1, 'one-1'],
+      [2, 'two-3'],
+      [3, 'two-3'],
+    ] as const) {
+      await draw(a, board, n);
+      google.asked = [];
+      await a.sync();
+      await b.sync();
+      expect(google.asked.filter((x) => x === 'save Book.mot')).toEqual([]);
+      expect(google.asked.filter((x) => x.startsWith('read Book.mot')).every((x) => Number(x.split(' ')[2]) < 1000)).toBe(true);
+      expect(await inside(b)).toEqual(await inside(a));
+      expect(changes()).toHaveLength(1); // (each edit's takes the place of the last)
+    }
+    expect(has(await get(b), 'two-3')).toBe(art('two-3', 3).source);
+    expect(has(await get(b), 'one-1')).toBe(art('one-1', 1).source);
+    expect(book().map((x) => x.id)).toEqual([mot]);
+    expect(changes()[0].data.length).toBeLessThan(book()[0].data.length / 2);
+    expect(list().needs).toBe(3); // (an older Studio leaves it alone)
+  });
+
+  it('back from the other side too, and a page or artboard added, moved or deleted', async () => {
+    const { a, b, id, inside, draw, get } = await bigBook();
+    await b.sync();
+    await b.openAll();
+    await draw(b, 'three-1', 5);
+    await b.sync();
+    await a.sync();
+    expect(await inside(a)).toEqual(await inside(b));
+    const now = await get(a);
+    const [moved, ...rest] = now.pages![1].frames;
+    await a.on(
+      (x) =>
+      x.updateFile(ME, id, { frames: [...now.frames!.slice(1), moved], source: now.frames![1].source, pages: [now.pages![0], { ...now.pages![1], frames: rest }, { id: 'p4', name: 'New', frames: [now.frames![0]] }] }), // prettier-ignore
+    );
+    google.asked = [];
+    await a.sync();
+    await b.sync();
+    expect(google.asked).not.toContain('save Book.mot');
+    expect(await inside(b)).toEqual(await inside(a));
+  });
+
+  it('a new computer opens it with its changes, page by page', async () => {
+    const { a, id, inside, draw, has, art, get } = await bigBook();
+    await draw(a, 'one-2', 1);
+    await draw(a, 'two-3', 1);
+    await a.sync();
+    const c = await computer();
+    await c.sync();
+    google.asked = [];
+    const open = (await c.open(id))!;
+    expect(has(open, 'one-2')).toBe(art('one-2', 1).source);
+    expect(open.pages!.map((p) => Boolean(p.away))).toEqual([false, true, true]);
+    expect((await c.page(id, 'p2')).get('p2')![2].source).toBe(art('two-3', 1).source);
+    expect((await get(c)).pages![2].away).toBeTruthy();
+    await c.whole(id);
+    expect(google.asked.filter((x) => x.startsWith('read Book.mot')).every((x) => x.includes(' of '))).toBe(true);
+    expect(await inside(c)).toEqual(await inside(a));
+    expect((await get(c)).from).toBeUndefined();
+  });
+
+  it('drawn on with pages never opened here: they needn’t come down, and nothing of them is lost', async () => {
+    const { a, id, inside, draw, has, art, get } = await bigBook();
+    await draw(a, 'two-3', 1);
+    await a.sync();
+    const c = await computer();
+    await c.sync();
+    await c.open(id);
+    await draw(c, 'one-1', 7);
+    google.asked = [];
+    await c.sync();
+    expect(google.asked).not.toContain('save Book.mot');
+    expect((await get(c)).pages!.map((p) => Boolean(p.away))).toEqual([false, true, true]);
+    await a.sync();
+    const f = await get(a);
+    expect(has(f, 'one-1')).toBe(art('one-1', 7).source);
+    expect(has(f, 'two-3')).toBe(art('two-3', 1).source);
+    expect(f.pages!.map((p) => p.frames.length)).toEqual([0, 4, 4]);
+    await c.whole(id);
+    expect(await inside(c)).toEqual(await inside(a));
+  });
+
+  it('all of it goes up again when much changed, or after a day', async () => {
+    const { a, b, inside, draw, changes } = await bigBook();
+    const mot = book()[0].id;
+    await draw(a, 'one-1', 1);
+    await a.sync();
+    vi.advanceTimersByTime(25 * 3_600_000);
+    await draw(a, 'one-1', 2);
+    await a.sync();
+    expect(book()).toHaveLength(1);
+    expect(book()[0].id).not.toBe(mot);
+    expect(changes()).toHaveLength(0);
+    await b.sync();
+    await b.openAll();
+    expect(await inside(b)).toEqual(await inside(a));
+  });
+
+  it('a star, a name and Trash don’t send the drawing, and the changes stay with it', async () => {
+    const { a, b, id, inside, draw, entry } = await bigBook();
+    await b.sync();
+    await b.openAll();
+    await draw(a, 'one-1', 1);
+    await a.sync();
+    const { change } = entry();
+    google.asked = [];
+    await b.sync();
+    await b.on((f) => f.setFavourite(ME, id, true));
+    await b.on((f) => f.updateFile(ME, id, { name: 'Novel' }, { touch: false }));
+    await b.sync();
+    expect(google.asked.filter((x) => /save .*(mot|changes)$/.test(x))).toEqual([]);
+    expect(entry().change).toEqual(change);
+    await a.sync();
+    expect(await inside(a)).toEqual(await inside(b));
+    expect((await inside(a)).name).toBe('Novel');
+  });
+
+  it('both draw on it at once: the newer one stays, the other is in version history', async () => {
+    const { a, b, inside, draw, has, art, get, changes } = await bigBook();
+    await b.sync();
+    await b.openAll();
+    await draw(a, 'one-1', 'a');
+    await draw(b, 'one-1', 'b');
+    google.meanwhile = () => b.sync(); // (at the very same moment)
+    await a.sync();
+    await b.sync();
+    await a.sync();
+    expect(has(await get(a), 'one-1')).toBe(art('one-1', 'b').source);
+    expect(await inside(a)).toEqual(await inside(b));
+    expect(versions.some((v) => v.frames.some((x) => x.source === art('one-1', 'a').source))).toBe(true);
+    expect(changes()).toHaveLength(1);
+  });
+
+  it('the internet goes halfway: Drive keeps the last whole state, and the next sync finishes', async () => {
+    const { a, b, inside, draw, changes } = await bigBook();
+    await b.sync();
+    await b.openAll();
+    const was = await inside(b);
+    await draw(a, 'one-1', 1);
+    // The changes are up; the list never gets there.
+    vi.stubGlobal('fetch', async (u: string, init: RequestInit = {}) => {
+      if (init.method === 'PATCH' && u.includes('upload')) throw new TypeError('Failed to fetch');
+      return pretendGoogle(u, init);
+    });
+    await expect(a.sync(true)).rejects.toThrow();
+    vi.stubGlobal('fetch', pretendGoogle);
+    expect(changes()).toHaveLength(1);
+    await b.sync();
+    expect(await inside(b)).toEqual(was);
+    await a.sync();
+    await b.sync();
+    expect(await inside(b)).toEqual(await inside(a));
+    vi.advanceTimersByTime(3 * 3_600_000);
+    await a.sync(true);
+    expect(changes()).toHaveLength(1); // (what was left behind is gone)
+  });
+
+  it('the changes got lost in Drive: this computer puts them back', async () => {
+    const { a, b, inside, draw, changes } = await bigBook();
+    await draw(a, 'one-1', 1);
+    await a.sync();
+    google.files = google.files.filter((x) => !x.name.endsWith('.changes'));
+    await a.sync(true);
+    expect(changes()).toHaveLength(0); // (all of it, to be sure)
+    await b.sync();
+    await b.openAll();
+    expect(await inside(b)).toEqual(await inside(a));
+  });
+
+  it.each(['gone', 'broken'])('the changes are %s and the other computer is off: the last full copy opens, and the newest still comes later', async (how) => {
+    const { a, id, inside, draw, has, art, changes } = await bigBook();
+    await draw(a, 'one-1', 1);
+    await a.sync();
+    if (how === 'gone') google.files = google.files.filter((x) => !x.name.endsWith('.changes'));
+    else changes()[0].data = Buffer.from('nonsense');
+    const c = await computer();
+    await c.sync();
+    expect(has((await c.open(id))!, 'one-1')).toBe(art('one-1').source);
+    await c.whole(id);
+    await c.sync();
+    await a.sync(true);
+    expect(has((await a.on((x) => x.getFile(ME, id)))!, 'one-1')).toBe(art('one-1', 1).source);
+    await c.sync();
+    expect(await inside(c)).toEqual(await inside(a));
+  });
+
+  it('the list got lost: made again with the changes in it', async () => {
+    const { a, inside, draw } = await bigBook();
+    await draw(a, 'two-2', 1);
+    await a.sync();
+    google.files = google.files.filter((x) => x.name !== 'list');
+    const c = await computer();
+    await c.sync();
+    expect(await inside(c)).toEqual(await inside(a));
   });
 });

@@ -655,7 +655,7 @@ export function StudioHome({ owner, view, projectId }: { owner: string; view: Vi
                   </button>
                 )}
                 <div className="sth-card-meta">
-                  <ToolTile tool="icon" size={24} />
+                  <ToolTile tool="icon" size={28} />
                   <div className="sth-card-text">
                     {renaming === f.id ? (
                       <NameInput

@@ -2640,7 +2640,7 @@ export function Viewport({
                         source={roomy ? roomy.src : fill ? f.source.replace(` ${FRAME_FILL}="${fill}"`, '') : f.source}
                         ink={ink}
                         draw={roomy ? asIs : svgImage}
-                        {...(f.source.length > BIG_PICTURE ? { w: f.w * pxOnScreen + 2 * spill, h: f.h * pxOnScreen + 2 * spill } : {})}
+                        {...(f.source.length > BIG_PICTURE ? { w: f.w * pxOnScreen + 2 * spill, h: f.h * pxOnScreen + 2 * spill, card: !roomy } : {})}
                         style={
                           spill
                             ? { left: -spill, top: -spill, width: f.w * pxOnScreen + 2 * spill, height: f.h * pxOnScreen + 2 * spill, maxWidth: 'none' }

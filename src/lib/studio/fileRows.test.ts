@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { StudioFile } from './files';
 
+// (Loaded in the background after a delete: still loading when the next pretend tab starts afresh, it would hang that one.)
+vi.mock('./versions', () => ({ dropVersions: async () => {} }));
+vi.mock('./drawnPictures', () => ({ dropPictures: async () => {} }));
+
 /** One browser's storage: what's in it, and which files were read whole. */
 const db = { rows: new Map<string, StudioFile>(), read: [] as string[] };
 const ask = (work: () => unknown) => {
@@ -20,9 +24,10 @@ const objectStore = () => ({
     getAllKeys: (owner: string) => ask(() => [...db.rows.values()].filter((v) => v.owner === owner).map((v) => v.id)),
   }),
 });
-const transaction = (name: string) => {
+const transaction = () => {
   const tx = {
-    objectStore: name === 'files' ? objectStore : () => ({ ...objectStore(), index: () => ({ getAll: () => ask(() => []) }) }),
+    objectStore: (of: string) =>
+      of === 'files' ? objectStore() : { ...objectStore(), index: () => ({ getAll: () => ask(() => []), getAllKeys: () => ask(() => []) }) },
     oncomplete: null as null | (() => void),
   };
   const settle = (n: number) => void (n ? queueMicrotask(() => settle(n - 1)) : tx.oncomplete?.());

@@ -348,14 +348,15 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
   font-weight: 600;
   pointer-events: none;
 }
-.sth-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 28px 24px; }
+.sth-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 32px 32px; }
 .sth-card { position: relative; min-width: 0; }
 .sth-thumb {
   display: grid;
   place-items: center;
   width: 100%;
   position: relative;
-  aspect-ratio: 16 / 9;
+  /* (The shape the pictures are made in, see lib/studio/pagePicture.) */
+  aspect-ratio: 14 / 9;
   padding: 0;
   border: 0;
   border-radius: 12px;
@@ -375,9 +376,9 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 @media (prefers-reduced-motion: reduce) { .sth-thumb-wait { animation: none; } }
 .sth-card.is-arriving h3 { color: var(--sth-muted); }
 .sth-card:hover .sth-thumb::after, .sth-card.is-menu .sth-thumb::after { box-shadow: inset 0 0 0 2px var(--sth-accent); }
-.sth-card-meta { padding: 10px 36px 0 2px; }
-.sth-card-meta h3 { margin: 0; overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.sth-card-meta p { margin: 3px 0 0; overflow: hidden; font-size: 12px; color: var(--sth-muted); text-overflow: ellipsis; white-space: nowrap; }
+.sth-card-meta { padding: 11px 36px 0 0; }
+.sth-card-meta h3 { margin: 0; overflow: hidden; font-size: 13px; font-weight: 500; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.sth-card-meta p { margin: 1px 0 0; overflow: hidden; font-size: 12px; line-height: 16px; color: var(--sth-muted); text-overflow: ellipsis; white-space: nowrap; }
 .sth-card-meta .sth-name-input { height: 26px; padding: 0 6px; }
 .sth-card-more { position: absolute; right: 0; bottom: 8px; }
 .sth-card-more .sth-pop { top: calc(100% + 4px); bottom: auto; }
@@ -545,7 +546,7 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-side .sth-bone--box { width: 100%; }
 .sth-account-btn--bone, .sth-account-btn--bone:hover { background: transparent; }
 /* As tall as the real ones, so nothing moves when the files show. */
-.sth-card.is-bone .sth-card-meta { min-height: 48.5px; }
+.sth-card.is-bone .sth-card-meta { min-height: 46px; }
 .sth-app[role='status'] .sth-side-head { height: 28px; }
 .sth-card.is-bone:hover .sth-thumb::after { box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.08); }
 
@@ -772,8 +773,8 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 
 /* File cards: the original preview card, with the file's icon beside its name and edit time (like Figma's). */
 .sth-card-meta { display: flex; align-items: center; gap: 10px; }
-.sth-card-meta .sth-tool-tile { border-radius: 6px; }
-.sth-card-meta .sth-tool-tile svg { width: 14px; height: 14px; }
+.sth-card-meta .sth-tool-tile { border-radius: 7px; }
+.sth-card-meta .sth-tool-tile svg { width: 16px; height: 16px; }
 .sth-card-text { flex: 1; min-width: 0; }
 .sth-row-name .sth-tool-tile { border-radius: 5px; }
 .sth-row-name .sth-tool-tile svg { width: 12px; height: 12px; }
@@ -839,7 +840,7 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 /* One visible focus ring everywhere, in the accent, instead of the browser's. */
 .sth-app :focus-visible { outline: 2px solid var(--sth-accent); outline-offset: 2px; }
 /* A rename sits where the name was: same type, no jump. */
-.sth-card-meta .sth-name-input { height: 20px; margin: -1px -6px; font-size: 14px; font-weight: 600; }
+.sth-card-meta .sth-name-input { height: 20px; margin: -1px -7px; font-size: 13px; font-weight: 500; }
 .sth-card-meta h3:hover { cursor: text; }
 @media (max-width: 640px) {
   /* Narrow screens: a setting's label above its control, not squeezed beside it. */

@@ -631,6 +631,10 @@ export class ArtLayer {
     this.glideM = [m[0], m[1], 0, m[2], m[3], 0, m[4], m[5], 1];
   }
 
+  get canvas() {
+    return this.gl.canvas as HTMLCanvasElement;
+  }
+
   get gliding() {
     return !!this.glideM;
   }

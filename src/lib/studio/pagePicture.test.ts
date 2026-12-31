@@ -39,7 +39,7 @@ describe('a file’s picture in My files', () => {
     expect(source).not.toContain('#cc0000');
     // 16:9, from the loose layer on the left to the artboard on the right, with the same room as Figma's at both sides.
     const [x, y, w, h] = viewOf(source);
-    expect(w / h).toBeCloseTo(16 / 9);
+    expect(w / h).toBeCloseTo(14 / 9);
     expect([-200 - x, x + w - 400].map((v) => v / w)).toEqual([expect.closeTo(12 / 381), expect.closeTo(12 / 381)]);
     expect(y + h / 2).toBeCloseTo(50);
     expect(thumbBg(file)).toBe('#ebebeb');
@@ -51,7 +51,7 @@ describe('a file’s picture in My files', () => {
     expect(chosen.source).not.toContain('#aa0000');
     expect(chosen.fill).toBe(true);
     // A square one fills the width; what is over at the top and bottom is cut.
-    expect(viewOf(chosen.source)).toEqual([0, expect.closeTo(21.875), 100, expect.closeTo(56.25)]);
+    expect(viewOf(chosen.source)).toEqual([0, expect.closeTo(17.857), 100, expect.closeTo(64.286)]);
     expect(thumbBg({ ...file, thumbId: 'cc0000' })).toBe('#101010');
     expect(pagePicture({ ...file, thumbId: 'bb0000' }).source).toContain('#bb0000');
     expect(pagePicture({ ...file, thumbId: 'gone' }).source).toContain('#aa1111');

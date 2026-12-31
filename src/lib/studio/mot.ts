@@ -6,6 +6,7 @@
 import { OldStudioError } from './browserStore';
 import type { StudioFile, StudioFrame } from './files';
 import { firstPageOf, onPage } from './firstPage';
+import { printOf, printOfFrame } from './saveKey';
 
 export const MOT_KIND = 'motvin-studio-file';
 export const MOT_MIME = 'application/octet-stream';
@@ -13,7 +14,7 @@ export const MOT_MIME = 'application/octet-stream';
  * How Studio's files are written now. Goes up only when an older Studio would harm what's in them; what it merely
  * doesn't know, it carries along. `needs` in a file is the oldest Studio that may open it.
  */
-export const FORMAT = 2;
+export const FORMAT = 3;
 /** What a file in parts asks for. */
 export const PARTS_FORMAT = 2;
 
@@ -40,8 +41,8 @@ export async function unpack(blob: Blob): Promise<unknown> {
 export const isWhole = (f: Pick<StudioFile, 'arriving' | 'pages'>) => !f.arriving && !f.pages?.some((p) => p.away);
 
 /** What a file is without what only this browser keeps of it. Never of one that isn't all here: that would lose the rest. */
-function bareOf({ owner: _owner, from: _from, cover: _cover, ...file }: StudioFile): Bare {
-  void [_owner, _from, _cover];
+function bareOf({ owner: _owner, from: _from, cover: _cover, split: _split, ...file }: StudioFile): Bare {
+  void [_owner, _from, _cover, _split];
   if (!isWhole(file)) throw new Error('This file hasn’t come down from Google Drive yet.');
   return file;
 }
@@ -56,11 +57,15 @@ const PARTS = 'MOTPARTS';
 const LEAD = PARTS.length + 4;
 type Part = { id: string; from: number; to: number };
 
-/** A file for Drive; `head`: how much of it opens the file, when the other pages are parts of their own. */
-export async function packParts(f: StudioFile): Promise<{ blob: Blob; head?: number }> {
+/** Files of more letters than this say in Drive which drawings are in them, so an edit can go up on its own (see driveChanges). */
+export const WITH_INDEX = 1_000_000;
+
+/** A file for Drive; `head`: how much of it opens the file, when the other pages are parts of their own; `index`: where it says what's in it. */
+export async function packParts(f: StudioFile): Promise<{ blob: Blob; head?: number; index?: [number, number] }> {
   const file = onPage(bareOf(f), firstPageOf(f)?.id);
   const others = (file.pages ?? []).filter((p) => p.frames.length);
-  if (!others.length) return { blob: await packMot(f) };
+  const big = roughSize(file) > WITH_INDEX;
+  if (!others.length && !big) return { blob: await packMot(f) };
   const parts: Part[] = [];
   const blobs: Blob[] = [];
   let at = 0;
@@ -70,15 +75,20 @@ export async function packParts(f: StudioFile): Promise<{ blob: Blob; head?: num
     blobs.push(blob);
     at += blob.size;
   }
-  const pages = file.pages!.map((p) => (p.frames.length ? { ...p, frames: [] } : p));
+  const pages = file.pages?.map((p) => (p.frames.length ? { ...p, frames: [] } : p));
   // (Its first artboard is mostly also its `source`: a big picture in it needn't come down twice.)
   const twice = file.frames?.findIndex((x) => x.source === file.source) ?? -1;
-  const once = twice < 0 ? { ...file, pages } : { ...file, pages, source: '' };
+  const once = twice < 0 ? { ...file, ...(pages && { pages }) } : { ...file, ...(pages && { pages }), source: '' };
   const first = await pack({ kind: MOT_KIND, version: FORMAT, needs: PARTS_FORMAT, file: once, parts, ...(twice < 0 ? {} : { sourceOf: twice }) });
   const lead = new Uint8Array(LEAD);
   lead.set(new TextEncoder().encode(PARTS));
   new DataView(lead.buffer).setUint32(PARTS.length, first.size);
-  return { blob: new Blob([lead, first, ...blobs]), head: LEAD + first.size };
+  const head = LEAD + first.size;
+  if (!big) return { blob: new Blob([lead, first, ...blobs]), head };
+  const inside: Record<string, string[]> = { '': [printOf(file.source), ...(file.frames ?? []).map(printOfFrame)] };
+  for (const p of others) inside[p.id] = p.frames.map(printOfFrame);
+  const index = await pack(inside);
+  return { blob: new Blob([lead, first, ...blobs, index]), head, index: [head + at, head + at + index.size] };
 }
 
 /** How long the first part is; null: not a file in parts. */
@@ -143,9 +153,10 @@ export const motName = (name: string) => `${name.replace(/[\\/:*?"<>|\u0000-\u00
 
 /** Roughly how many letters a file holds. */
 export function roughSize(f: Partial<StudioFile>): number {
-  const frames = (list?: { source: string }[]) => (list ?? []).reduce((n, x) => n + x.source.length, 0);
+  // (`len`: its drawing is kept beside the file, see fileParts.)
+  const frames = (list?: { source: string; len?: number }[]) => (list ?? []).reduce((n, x) => n + (x.source.length || (x.len ?? 0)), 0);
   return (
-    (f.source?.length ?? 0) +
+    (f.source?.length || (f.split?.len ?? 0)) +
     frames(f.frames) +
     (f.pages ?? []).reduce((n, p) => n + frames(p.frames), 0) +
     ((f.reference as { src?: string } | null | undefined)?.src?.length ?? 0)

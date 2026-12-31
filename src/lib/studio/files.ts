@@ -1,6 +1,7 @@
 import type { Library, LibraryInfo, OwnBrush } from './libraries';
 import { askToKeep, commit, OldStudioError, stepAside, storageError, tellOld } from './browserStore';
 import { lastAt, projectAt, mergeSides, NOTES, type Gone, type Side } from './backupMerge';
+import { fromPieces, piecesOf, sameKept, type Piece, type Split } from './fileParts';
 import { fileRows, forgetRows, noting, type FileRow } from './fileRows';
 import type { ColourStyle, EffectStyle, TextStyle } from './styles';
 import type { Variables } from './variables';
@@ -43,7 +44,9 @@ export type StudioFile = {
    * Where the rest of it is in Google Drive, while it's `arriving` or has pages that weren't opened here yet (`away`).
    * This browser's own, never sent. `head`: how much of the .mot opens it; `of`: the .mot its pages' places were read in.
    */
-  from?: { mot: string; head?: number; of?: string; cover?: string; lib?: LibraryInfo };
+  from?: { mot: string; change?: string; head?: number; of?: string; cover?: string; lib?: LibraryInfo };
+  /** It's kept in pieces, each artboard on its own (this browser's own, see fileParts). */
+  split?: Split;
   /** Its picture for My files, from Drive, until all of it is here (this browser's own). `dark`: the one for a dark Studio. */
   cover?: { id: string; source: string; dark?: string; bg?: string; fill?: boolean };
   /** Starred, like Figma's favourites: listed under Favourites in the sidebar. */
@@ -123,8 +126,10 @@ export type { FileRow } from './fileRows';
 export type FilePage = { items: FileRow[]; total: number };
 
 const DB_NAME = 'motvin-studio';
-const DB_VERSION = 1;
+/** (2: big files in pieces. A tab from before can't read those: it's told to reload.) */
+const DB_VERSION = 2;
 const FILES = 'files';
+const PIECES = 'pieces';
 const PROJECTS = 'projects';
 /** Trashed files are deleted for good after this long. */
 export const TRASH_DAYS = 30;
@@ -138,6 +143,7 @@ function openDb(): Promise<IDBDatabase> {
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(FILES)) db.createObjectStore(FILES, { keyPath: 'id' }).createIndex('owner', 'owner');
+      if (!db.objectStoreNames.contains(PIECES)) db.createObjectStore(PIECES, { keyPath: 'id' }).createIndex('file', 'file');
       if (!db.objectStoreNames.contains(PROJECTS)) db.createObjectStore(PROJECTS, { keyPath: 'id' }).createIndex('owner', 'owner');
     };
     request.onsuccess = () => {
@@ -175,14 +181,22 @@ async function write<T = void>(name: string, work: (s: IDBObjectStore, give: (va
   const db = await openDb();
   try {
     if (name !== FILES) return await commit(db, name, work);
-    let kept = () => {};
-    const value = await commit<T>(db, name, (s, give) => {
-      const noted = noting(s);
-      kept = noted.kept;
-      work(noted.store, give);
-    });
-    kept();
-    return value;
+    let noted: ReturnType<typeof noting> | null = null;
+    try {
+      const value = await commit<T>(
+        db,
+        name,
+        (s, give, pieces) => {
+          noted = noting(s, pieces!);
+          work(noted.store, give);
+        },
+        PIECES,
+      );
+      noted!.kept();
+      return value;
+    } catch (e) {
+      throw (noted as ReturnType<typeof noting> | null)?.failed() ?? e;
+    }
   } catch (e) {
     throw (e as Error).name === 'InvalidStateError' ? new OldStudioError() : e;
   }
@@ -306,9 +320,50 @@ export async function countFiles(
 }
 
 export async function getFile(owner: string, id: string): Promise<StudioFile | null> {
-  const file = (await done((await store(FILES)).get(id))) as StudioFile | undefined;
-  return file && file.owner === owner ? file : null;
+  const got = await getFileParts(owner, id, piecesOf);
+  return got && fromPieces(got.file, got.pieces);
 }
+/** A file as it's kept, with only these of its drawings (see fileParts). */
+export async function getFileParts(
+  owner: string,
+  id: string,
+  which: (f: StudioFile) => string[],
+): Promise<{ file: StudioFile; pieces: Map<string, string> } | null> {
+  const db = await openDb();
+  let tx: IDBTransaction;
+  try {
+    tx = db.transaction([FILES, PIECES], 'readonly');
+  } catch (e) {
+    throw (e as Error).name === 'InvalidStateError' ? new OldStudioError() : e;
+  }
+  return new Promise((resolve, reject) => {
+    const read = tx.objectStore(FILES).get(id) as IDBRequest<StudioFile | undefined>;
+    read.onerror = () => reject(storageError(read.error));
+    read.onsuccess = () => {
+      const file = read.result;
+      if (!file || file.owner !== owner) return resolve(null);
+      const ids = [...new Set(which(file))];
+      const pieces = new Map<string, string>();
+      let left = ids.length;
+      if (!left) return resolve({ file, pieces });
+      // (Asked for in the same go as the file, so another tab's save can't come between.)
+      for (const p of ids) {
+        const r = tx.objectStore(PIECES).get(p) as IDBRequest<Piece | undefined>;
+        r.onerror = () => reject(storageError(r.error));
+        r.onsuccess = () => {
+          if (r.result) pieces.set(p, r.result.source);
+          if (!--left) resolve({ file, pieces });
+        };
+      }
+    };
+  });
+}
+/** Every file of the account, all of each. */
+const wholeFiles = async (owner: string) =>
+  getFilesByIds(
+    owner,
+    (await rowsOf(owner)).map((f) => f.id),
+  );
 
 export async function getFilesByIds(owner: string, ids: string[]): Promise<StudioFile[]> {
   const files = await Promise.all(ids.map((id) => getFile(owner, id)));
@@ -358,7 +413,7 @@ function keepPages(file: StudioFile, pages: StudioPage[]): StudioPage[] {
   });
 }
 
-/** Saves changes to a file; `quiet`: only where it was left (the page), which is no change to it. `touch: false` keeps its edited time (rename, move). */
+/** Saves changes to a file, and gives it back without its drawings; `quiet`: only where it was left (the page), which is no change to it. `touch: false` keeps its edited time (rename, move). */
 export async function updateFile(
   owner: string,
   id: string,
@@ -388,7 +443,7 @@ export async function updateFile(
     >
   >,
   { touch = true, quiet = false }: { touch?: boolean; quiet?: boolean } = {},
-): Promise<StudioFile | null> {
+): Promise<Omit<StudioFile, 'source' | 'frames' | 'pages'> | null> {
   if (quiet) touch = false;
   // (Read and written in one go, so two changes at once both stay.)
   const next = await write<StudioFile | null>(FILES, (s, give) => {
@@ -420,7 +475,7 @@ export async function updateFile(
   return next;
 }
 
-export async function duplicateFile(owner: string, id: string): Promise<StudioFile | null> {
+export async function duplicateFile(owner: string, id: string): Promise<Omit<StudioFile, 'source' | 'frames' | 'pages'> | null> {
   const file = await getFile(owner, id);
   if (!file || !isWhole(file)) return null; // (`wholeFile` first)
   const copy = await createFile(owner, {
@@ -593,8 +648,14 @@ export type StudioBackup = {
 
 /** Everything this account keeps here (not Trash), as one JSON-ready object. */
 export async function exportBackup(owner: string): Promise<StudioBackup> {
-  const strip = <T extends { owner: string; from?: unknown; cover?: unknown }>({ owner: _owner, from: _from, cover: _cover, ...rest }: T) => rest; // eslint-disable-line @typescript-eslint/no-unused-vars
-  const files = (await allOf<StudioFile>(FILES, owner)).filter((f) => f.trashedAt === null);
+  const strip = <T extends { owner: string; from?: unknown; cover?: unknown; split?: unknown }>({
+    owner: _owner,
+    from: _from,
+    cover: _cover,
+    split: _split,
+    ...rest
+  }: T) => (void [_owner, _from, _cover, _split], rest);
+  const files = (await wholeFiles(owner)).filter((f) => f.trashedAt === null);
   if (!files.every(isWhole)) throw new Error('Some files haven’t come down from Google Drive yet.'); // (`bringEverything` first)
   return {
     kind: BACKUP_KIND,
@@ -718,7 +779,7 @@ export const goneFrom = (gone: unknown): Gone => Object.fromEntries(Object.entri
 
 /** Everything this account has here, to sync; `ids`: only these files of it. */
 export async function localSide(owner: string, ids?: string[]): Promise<Side> {
-  const [files, projects] = await Promise.all([ids ? getFilesByIds(owner, ids) : allOf<StudioFile>(FILES, owner), allOf<StudioProject>(PROJECTS, owner)]);
+  const [files, projects] = await Promise.all([ids ? getFilesByIds(owner, ids) : wholeFiles(owner), allOf<StudioProject>(PROJECTS, owner)]);
   return { files, projects, gone: readGone(owner) };
 }
 /** The same without the drawings: to see what a sync has to do. */
@@ -752,7 +813,7 @@ export async function mergeIn(owner: string, here: Side, there: Side): Promise<n
     for (const f of m.outdone) await saveVersion({ fileId: f.id, name: 'Older copy from two computers', ...asVersion(f) });
   }
   const touched = new Set([...m.putFiles.map((f) => f.id), ...m.dropFiles]);
-  const was = new Map(here.files.filter((f) => touched.has(f.id)).map((f) => [f.id, JSON.stringify(f)]));
+  const was = new Map(here.files.filter((f) => touched.has(f.id)).map((f) => [f.id, f]));
   if (m.putProjects.length || m.dropProjects.length)
     await write(PROJECTS, (s) => {
       m.putProjects.forEach((p) => s.put(p));
@@ -762,7 +823,7 @@ export async function mergeIn(owner: string, here: Side, there: Side): Promise<n
   const ifSame = (s: IDBObjectStore, id: string, then: () => void) => {
     const read = s.get(id);
     read.onsuccess = () => {
-      if ((read.result ? JSON.stringify(read.result) : undefined) === was.get(id)) then();
+      if (sameKept(read.result as StudioFile | undefined, was.get(id))) then();
     };
   };
   // (A few at a time, so a big library doesn't have to fit in one go.)
@@ -849,7 +910,14 @@ export const noteGone = (owner: string, list: { id: string; at: number }[]) =>
  * A file opened for the first time here: what its .mot holds goes where only its name was. False when Drive's list
  * moved on meanwhile (`mot` isn't its .mot any more): to be fetched again.
  */
-export async function landFile(owner: string, id: string, mot: string, inside: Omit<StudioFile, 'owner'>): Promise<boolean> {
+export async function landFile(
+  owner: string,
+  id: string,
+  { mot, change }: { mot: string; change?: string },
+  inside: Omit<StudioFile, 'owner'>,
+  /** It's the last full copy, as its newest changes are lost: it counts as old as it is, so they still come if a computer has them. */
+  older = false,
+): Promise<boolean> {
   const landed = await write<boolean>(FILES, (s, give) => {
     give(false);
     const read = s.get(id) as IDBRequest<StudioFile | undefined>;
@@ -857,13 +925,14 @@ export async function landFile(owner: string, id: string, mot: string, inside: O
       const f = read.result;
       if (!f || f.owner !== owner) return;
       if (!f.arriving) return give(true); // (another tab was quicker)
-      if (f.from?.mot !== mot) return;
+      if (f.from?.mot !== mot || f.from.change !== change) return;
       // (Its name, star, project and times are the list's.)
       const next = { ...fileFromBackup(inside, owner), from: { ...f.from, of: mot }, cover: f.cover } as StudioFile;
       for (const k of [...NOTES, 'notedAt', 'updatedAt', 'savedAt', 'createdAt'] as const) {
         if (f[k] === undefined) delete next[k];
         else Object.assign(next, { [k]: f[k] });
       }
+      if (older) Object.assign(next, { updatedAt: inside.updatedAt, savedAt: inside.savedAt });
       allHere(next);
       s.put(next);
       give(true);
@@ -875,8 +944,8 @@ export async function landFile(owner: string, id: string, mot: string, inside: O
 
 /** Pages that came down: their artboards go in, where they weren't here yet. Not a change to the file. */
 export async function landPages(owner: string, id: string, pages: Map<string, StudioFrame[]>): Promise<StudioFile | null> {
-  const next = await write<StudioFile | null>(FILES, (s, give) => {
-    give(null);
+  const landed = await write<boolean>(FILES, (s, give) => {
+    give(false);
     const read = s.get(id) as IDBRequest<StudioFile | undefined>;
     read.onsuccess = () => {
       const f = read.result;
@@ -884,11 +953,12 @@ export async function landPages(owner: string, id: string, pages: Map<string, St
       const next = withPages(f, pages);
       allHere(next);
       s.put(next);
-      give(next);
+      give(true);
     };
   });
-  if (next) changed('drive');
-  return next;
+  if (!landed) return null;
+  changed('drive');
+  return getFile(owner, id);
 }
 export const withPages = (f: StudioFile, pages: Map<string, StudioFrame[]>): StudioFile => ({
   ...f,

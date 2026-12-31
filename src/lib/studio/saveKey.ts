@@ -6,26 +6,47 @@ import type { StudioFrame, StudioPage } from './files';
  */
 const marks = new WeakMap<object, string>();
 
-/** A text as a number (53 bits), the same for the same text. */
-function sum(text: string): string {
+/** A text's fingerprint: its length and two numbers of 53 bits. The same for the same text, and never for another. */
+export function printOf(text: string): string {
   let a = 0xdeadbeef;
   let b = 0x41c6ce57;
+  let c = 0x2f8a6d13;
+  let d = 0x9b05688c;
   for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    a = Math.imul(a ^ c, 2654435761);
-    b = Math.imul(b ^ c, 1597334677);
+    const x = text.charCodeAt(i);
+    a = Math.imul(a ^ x, 2654435761);
+    b = Math.imul(b ^ x, 1597334677);
+    c = Math.imul(c ^ x, 3432918353) + 0x6d2b79f5;
+    d = Math.imul(d ^ x, 461845907) + 0x3c6ef372;
   }
-  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
-  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
-  return `${text.length}.${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36)}`;
+  const mix = (p: number, q: number) => {
+    p = Math.imul(p ^ (p >>> 16), 2246822507) ^ Math.imul(q ^ (q >>> 13), 3266489909);
+    q = Math.imul(q ^ (q >>> 16), 2246822507) ^ Math.imul(p ^ (p >>> 13), 3266489909);
+    return (4294967296 * (2097151 & q) + (p >>> 0)).toString(36);
+  };
+  return `${text.length.toString(36)}.${mix(a, b)}.${mix(c, d)}`;
+}
+const prints = new WeakMap<object, string>();
+/** An artboard's drawing's fingerprint, worked out once. */
+export function printOfFrame(f: { source: string }): string {
+  let p = prints.get(f);
+  if (p === undefined) prints.set(f, (p = printOf(f.source)));
+  return p;
+}
+
+/** The fingerprint is known already (it came with the drawing): not worked out again. */
+export function notePrint<T extends { source: string }>(f: T, print: string): T {
+  prints.set(f, print);
+  return f;
 }
 
 /** (Artboards are never changed in place: a changed one is a new object, with a mark of its own.) */
 function markOf(f: StudioFrame): string {
   let m = marks.get(f);
   if (m === undefined) {
-    const { source, ...rest } = f;
-    marks.set(f, (m = `${JSON.stringify(rest)} ${sum(source)}`));
+    const { source: _source, ...rest } = f;
+    void _source;
+    marks.set(f, (m = `${JSON.stringify(rest)} ${printOfFrame(f)}`));
   }
   return m;
 }

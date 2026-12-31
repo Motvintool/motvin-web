@@ -225,7 +225,7 @@ export function SkeletonFiles() {
               <span className="sth-thumb-wait" />
             </div>
             <div className="sth-card-meta">
-              <i className="sth-bone" style={{ width: 24, height: 24, borderRadius: 7 }} />
+              <i className="sth-bone" style={{ width: 28, height: 28, borderRadius: 7 }} />
               <div className="sth-card-text">
                 <i className="sth-bone" style={{ width: '55%' }} />
                 <i className="sth-bone" style={{ width: '40%', height: 8, marginTop: 9 }} />

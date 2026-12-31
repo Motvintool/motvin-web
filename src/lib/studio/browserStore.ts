@@ -34,16 +34,21 @@ export function storageError(e: unknown): Error {
   return e instanceof Error ? e : new Error('This browser could not save that.');
 }
 
-/** Does `work` in one go and waits until the browser has kept it; gives what `work` handed to `give`. */
-export function commit<T = void>(db: IDBDatabase, name: string, work: (store: IDBObjectStore, give: (value: T) => void) => void): Promise<T> {
+/** Does `work` in one go and waits until the browser has kept it; gives what `work` handed to `give`. `also`: a second store to write with it. */
+export function commit<T = void>(
+  db: IDBDatabase,
+  name: string,
+  work: (store: IDBObjectStore, give: (value: T) => void, also?: IDBObjectStore) => void,
+  also?: string,
+): Promise<T> {
   return new Promise((resolve, reject) => {
     let value: T;
-    const tx = db.transaction(name, 'readwrite');
+    const tx = db.transaction(also ? [name, also] : name, 'readwrite');
     tx.oncomplete = () => resolve(value);
     tx.onabort = () => reject(storageError(tx.error));
     tx.onerror = () => reject(storageError(tx.error));
     try {
-      work(tx.objectStore(name), (v) => (value = v));
+      work(tx.objectStore(name), (v) => (value = v), also ? tx.objectStore(also) : undefined);
     } catch (e) {
       reject(storageError(e));
     }

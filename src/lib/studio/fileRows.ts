@@ -6,6 +6,8 @@
  * file it was, in the same go (`noting`): the list looks at that number first, and reads again only what was written
  * since, whichever tab did it. So it can't be behind, and losing it costs nothing.
  */
+import { storageError } from './browserStore';
+import { intoPieces } from './fileParts';
 import { libraryInfo, type LibraryInfo } from './libraries';
 import { isWhole, roughSize } from './mot';
 import type { StudioFile } from './files';
@@ -72,7 +74,12 @@ const REMEMBER = 200;
 const mine = new Map<string, { n: number; row: FileRow | null }>();
 
 /** The files' store for one write, with each file put or taken noted. Call `kept` once the browser has kept it all. */
-export function noting(s: IDBObjectStore): { store: IDBObjectStore; kept: () => void } {
+export function noting(s: IDBObjectStore, pieces: IDBObjectStore): { store: IDBObjectStore; kept: () => void; failed: () => Error | null } {
+  let wrong: Error | null = null;
+  const wrongly = (e: unknown) => {
+    wrong ??= storageError(e);
+    s.transaction.abort();
+  };
   const wrote: { id: string; row: FileRow | null }[] = [];
   const given: [string, { n: number; row: FileRow | null }][] = [];
   let asked = false;
@@ -93,17 +100,30 @@ export function noting(s: IDBObjectStore): { store: IDBObjectStore; kept: () => 
     get: (id: string) => s.get(id),
     put: (f: StudioFile) => {
       const row = rowOf(f);
-      const r = s.put(f);
+      // (A big one goes in pieces, only the new ones of them: which are there already is asked in the same go.)
+      const have = pieces.index('file').getAllKeys(f.id);
+      have.onsuccess = () => {
+        try {
+          const { file, add, drop } = intoPieces(f, new Set(have.result as string[]));
+          add.forEach((p) => pieces.put(p));
+          s.put(file);
+          drop.forEach((id) => pieces.delete(id));
+        } catch (e) {
+          wrongly(e);
+        }
+      };
       note(f.id, row);
-      return r;
+      return have;
     },
     delete: (id: string) => {
       const r = s.delete(id);
+      const have = pieces.index('file').getAllKeys(id);
+      have.onsuccess = () => have.result.forEach((p) => pieces.delete(p));
       note(id, null);
       return r;
     },
   } as unknown as IDBObjectStore;
-  return { store, kept: () => given.forEach(([id, w]) => mine.set(id, w)) };
+  return { store, kept: () => given.forEach(([id, w]) => mine.set(id, w)), failed: () => wrong };
 }
 
 let list: { owner: string; n: number; rows: Map<string, FileRow> } | null = null;

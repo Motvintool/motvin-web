@@ -573,73 +573,78 @@ function LayersPanelView({
     // The shape under the pointer on the canvas (or its folded group) reads as hovered here too.
     const lit = litId !== null && (child.id === litId || (isGroup && !groupOpen && ids.includes(litId)));
     return [
-      <div
+      <Row
         key={child.id}
-        role="treeitem"
-        aria-selected={isSel}
-        tabIndex={-1}
-        data-layer-id={child.id}
-        data-frame-id={activeId}
-        onPointerEnter={() => !dragRef.current?.started && setLayerHover({ frame: activeId, ids, open: true })}
-        onPointerLeave={() => setLayerHover(null)}
-        data-layer-group={child.tag === 'g' && child.children.length > 0}
         className={`mvs-layer${isSel ? ' is-selected' : ''}${isSel && inPicked ? ' is-sel-child' : ''}${hidden ? ' is-hidden' : ''}${inHidden ? ' is-in-hidden' : ''}${lit ? ' is-hover' : ''}${locked ? ' is-locked' : ''}${masker ? ' is-masker' : ''}${componentKind(child) || inComponent(doc, child) ? ' is-component' : ''}${dropClass}`}
-        aria-expanded={isGroup ? groupOpen : undefined}
-        style={{ paddingLeft: (isGroup ? 2 : 26) + depth * 14 }}
-        onPointerDown={(e) => {
-          if (q) return;
-          // Dragging a selected row moves the whole selection; any other row moves itself.
-          // A free layer's own row is the free layer: dragging it moves it among the others, or into an artboard.
-          const many = isSel && selection.ids.length > ids.length;
-          startRowDrag(e, activeId, many ? selection.ids : [child.id]);
-        }}
-        onClick={(e) => {
-          if (swallowClick.current) {
-            swallowClick.current = false;
-            return;
-          }
-          pick(e, child);
-        }}
-        onContextMenu={() => {
-          // Right-click selects the layer (unless it's already selected); the menu opens from the shell.
-          // (A layer in a picked group is picked by itself, like Figma.)
-          if (!isSel || inPicked) onSelect({ ids, layer: child.id, point: null });
-        }}
-      >
-        {isGroup && <Caret open={groupOpen} onToggle={(all) => (all ? foldAll(child, groupOpen) : toggleFold(foldKey(child)))} />}
-        {/* Like Figma: the layers above are seen through this one. */}
-        {masker && <IntoArrow />}
-        <span
-          className="mvs-layer-icon"
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            onZoomTo?.();
-          }}
-        >
-          <LayerThumb doc={doc} node={child} tag={masker ? 'mask' : layerIconTag(child)} />
-        </span>
-        <RenameLabel
-          className="mvs-layer-name"
-          value={names.get(child.id) ?? ''}
-          onRename={(next) => onRenameLayer(child.id, next)}
-          allowEmpty
-          autoEdit={renaming === child.id}
-          onAutoEdit={onRenamingStarted}
-          onTab={(back) => {
-            const next = order[order.indexOf(child.id) + (back ? -1 : 1)];
-            if (next === undefined) return;
-            onSelect({ ids: shapesIn(doc, doc.nodes[next]), layer: next, point: null });
-            onRenameNext?.(next);
-          }}
-        />
-        {masker && <span className="mvs-layer-mask">Mask</span>}
-        <button type="button" className="mvs-layer-eye mvs-layer-lock" aria-label={locked ? 'Unlock' : 'Lock'} {...sweeping('lock', child.id, locked)}>
-          <Lock on={locked} />
-        </button>
-        <button type="button" className="mvs-layer-eye" aria-label={hidden ? 'Show' : 'Hide'} {...sweeping('eye', child.id, !hidden)}>
-          <Eye off={hidden} />
-        </button>
-      </div>,
+        make={(className) => (
+          <div
+            role="treeitem"
+            aria-selected={isSel}
+            tabIndex={-1}
+            data-layer-id={child.id}
+            data-frame-id={activeId}
+            onPointerEnter={() => !dragRef.current?.started && setLayerHover({ frame: activeId, ids, open: true })}
+            onPointerLeave={() => setLayerHover(null)}
+            data-layer-group={child.tag === 'g' && child.children.length > 0}
+            className={className}
+            aria-expanded={isGroup ? groupOpen : undefined}
+            style={{ paddingLeft: (isGroup ? 2 : 26) + depth * 14 }}
+            onPointerDown={(e) => {
+              if (q) return;
+              // Dragging a selected row moves the whole selection; any other row moves itself.
+              // A free layer's own row is the free layer: dragging it moves it among the others, or into an artboard.
+              const many = isSel && selection.ids.length > ids.length;
+              startRowDrag(e, activeId, many ? selection.ids : [child.id]);
+            }}
+            onClick={(e) => {
+              if (swallowClick.current) {
+                swallowClick.current = false;
+                return;
+              }
+              pick(e, child);
+            }}
+            onContextMenu={() => {
+              // Right-click selects the layer (unless it's already selected); the menu opens from the shell.
+              // (A layer in a picked group is picked by itself, like Figma.)
+              if (!isSel || inPicked) onSelect({ ids, layer: child.id, point: null });
+            }}
+          >
+            {isGroup && <Caret open={groupOpen} onToggle={(all) => (all ? foldAll(child, groupOpen) : toggleFold(foldKey(child)))} />}
+            {/* Like Figma: the layers above are seen through this one. */}
+            {masker && <IntoArrow />}
+            <span
+              className="mvs-layer-icon"
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                onZoomTo?.();
+              }}
+            >
+              <LayerThumb doc={doc} node={child} tag={masker ? 'mask' : layerIconTag(child)} />
+            </span>
+            <RenameLabel
+              className="mvs-layer-name"
+              value={names.get(child.id) ?? ''}
+              onRename={(next) => onRenameLayer(child.id, next)}
+              allowEmpty
+              autoEdit={renaming === child.id}
+              onAutoEdit={onRenamingStarted}
+              onTab={(back) => {
+                const next = order[order.indexOf(child.id) + (back ? -1 : 1)];
+                if (next === undefined) return;
+                onSelect({ ids: shapesIn(doc, doc.nodes[next]), layer: next, point: null });
+                onRenameNext?.(next);
+              }}
+            />
+            {masker && <span className="mvs-layer-mask">Mask</span>}
+            <button type="button" className="mvs-layer-eye mvs-layer-lock" aria-label={locked ? 'Unlock' : 'Lock'} {...sweeping('lock', child.id, locked)}>
+              <Lock on={locked} />
+            </button>
+            <button type="button" className="mvs-layer-eye" aria-label={hidden ? 'Show' : 'Hide'} {...sweeping('eye', child.id, !hidden)}>
+              <Eye off={hidden} />
+            </button>
+          </div>
+        )}
+      />,
       ...(child.tag === 'g' && (groupOpen || !isGroup) ? rows(child, q ? depth : depth + 1) : []),
     ];
   };
@@ -1152,35 +1157,40 @@ const ClosedRows = memo(function ClosedRows({
       onRow(what, shapesIn(doc, child), child, hidden, e);
     };
     return [
-      <div
+      <Row
         key={id}
-        role="treeitem"
-        aria-selected={picked}
-        aria-expanded={isGroup ? open : undefined}
-        tabIndex={-1}
         className={`mvs-layer${picked ? ' is-selected' : ''}${picked && (inBlock || depth > (loose ? top : 0)) ? ' is-sel-child' : ''}${hidden ? ' is-hidden' : ''}${locked ? ' is-locked' : ''}${masker ? ' is-masker' : ''}${componentKind(child) || inComponent(doc, child) ? ' is-component' : ''}${drop?.id === id ? ` is-drop-${drop.place}` : ''}`}
-        style={{ paddingLeft: (isGroup ? 2 : 26) + depth * 14 }}
-        data-layer-id={id}
-        data-frame-id={frame}
-        data-layer-group={isGroup}
-        onPointerDown={act('drag')}
-        onPointerEnter={act('over')}
-        onPointerLeave={act('out')}
-        onClick={act('click')}
-        onContextMenu={act('menu')}
-      >
-        {isGroup && <Caret open={open} onToggle={() => onRow('fold', [], child, hidden)} />}
-        {masker && <IntoArrow />}
-        <LayerThumb doc={doc} node={child} tag={masker ? 'mask' : layerIconTag(child)} />
-        <span className="mvs-layer-name">{names.get(id) ?? ''}</span>
-        {masker && <span className="mvs-layer-mask">Mask</span>}
-        <button type="button" className="mvs-layer-eye mvs-layer-lock" aria-label={locked ? 'Unlock' : 'Lock'} onClick={act('lock')}>
-          <Lock on={locked} />
-        </button>
-        <button type="button" className="mvs-layer-eye" aria-label={hidden ? 'Show' : 'Hide'} onClick={act('eye')}>
-          <Eye off={hidden} />
-        </button>
-      </div>,
+        make={(className) => (
+          <div
+            role="treeitem"
+            aria-selected={picked}
+            aria-expanded={isGroup ? open : undefined}
+            tabIndex={-1}
+            className={className}
+            style={{ paddingLeft: (isGroup ? 2 : 26) + depth * 14 }}
+            data-layer-id={id}
+            data-frame-id={frame}
+            data-layer-group={isGroup}
+            onPointerDown={act('drag')}
+            onPointerEnter={act('over')}
+            onPointerLeave={act('out')}
+            onClick={act('click')}
+            onContextMenu={act('menu')}
+          >
+            {isGroup && <Caret open={open} onToggle={() => onRow('fold', [], child, hidden)} />}
+            {masker && <IntoArrow />}
+            <LayerThumb doc={doc} node={child} tag={masker ? 'mask' : layerIconTag(child)} />
+            <span className="mvs-layer-name">{names.get(id) ?? ''}</span>
+            {masker && <span className="mvs-layer-mask">Mask</span>}
+            <button type="button" className="mvs-layer-eye mvs-layer-lock" aria-label={locked ? 'Unlock' : 'Lock'} onClick={act('lock')}>
+              <Lock on={locked} />
+            </button>
+            <button type="button" className="mvs-layer-eye" aria-label={hidden ? 'Show' : 'Hide'} onClick={act('eye')}>
+              <Eye off={hidden} />
+            </button>
+          </div>
+        )}
+      />,
       ...(child.tag === 'g' && (open || !isGroup) ? rows(child, query ? depth : depth + 1) : []),
     ];
   };
@@ -1446,6 +1456,8 @@ function WindowedRows({ items, focusKey }: { items: ReactNode[]; focusKey?: numb
 }
 
 type RowProps = { className?: string };
+/** A row, built only when it's in view (a list of thousands isn't, see WindowedRows): its look is known without it. */
+const Row = ({ className, make }: { className: string; make: (className: string) => ReactNode }) => make(className);
 const classOf = (n: ReactNode) => (isValidElement<RowProps>(n) ? (n.props.className ?? '') : '');
 const isSelChild = (n: ReactNode) => / is-sel-child\b/.test(classOf(n));
 

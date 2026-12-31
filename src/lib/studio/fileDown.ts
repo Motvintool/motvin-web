@@ -3,6 +3,7 @@
  * first, each other page when someone goes to it. What came down stays on this computer.
  */
 import { OldStudioError } from './browserStore';
+import { bringWhole, overHead, pageOver, readChange } from './driveChanges';
 import type { DriveApi } from './driveFiles';
 import { dropArriving, getFile, landCovers, landFile, landPages, listFiles, withPages, type FileRow, type StudioFile, type StudioFrame } from './files';
 import { isWhole, readHead, readMot, readPart, unpack } from './mot';
@@ -53,47 +54,62 @@ export function bringFile(owner: string, id: string): Promise<StudioFile | null>
         const api = await drive(owner, 'file');
         const from = f.from;
         const blob = from && (await api.read(from.mot, from.head ? [0, from.head] : undefined));
-        if (!from || !blob) {
+        const change = from?.change && blob ? await readChange(api, from.change, from.mot) : undefined;
+        if (!from || !blob || change === null) {
           // Saved again on another computer since (its old .mot is gone): the list says where it is now.
           const { backupToDrive } = await import('./google');
           await backupToDrive(owner, { silent: true });
           const now = await getFile(owner, id);
-          if (now?.arriving && now.from?.mot === from?.mot) {
+          if (now?.arriving && now.from?.mot === from?.mot && now.from?.change === from?.change) {
+            if (from && blob) {
+              // (Its last changes are lost in Drive: the last full copy is what there is.)
+              await landFile(owner, id, from, await (from.head ? readHead(blob) : readMot(blob)), true);
+              continue;
+            }
             await dropArriving(owner, id);
             throw new NotInDrive();
           }
           continue;
         }
-        await landFile(owner, id, from.mot, await (from.head ? readHead(blob) : readMot(blob)));
+        const inside = await (from.head ? readHead(blob) : readMot(blob));
+        await landFile(owner, id, from, change ? overHead(change, inside) : inside);
       }
       throw new CantBring('This file is being saved on another computer. Try again in a moment.');
     }),
   );
 }
 
-/** Pages of `f` from its .mot: `only` these, else every one that isn't here. */
-async function pagesFrom(api: DriveApi, f: StudioFile, only?: string[]): Promise<Map<string, StudioFrame[]>> {
+/** Pages of `f` from its .mot and the changes over it: `only` these, else every one that isn't here. `last`: when the changes are lost, as the .mot has them. */
+async function pagesFrom(api: DriveApi, f: StudioFile, only?: string[], last = false): Promise<Map<string, StudioFrame[]>> {
   const pages = new Map<string, StudioFrame[]>();
   if (!f.from) return pages;
   const { mot, head, of } = f.from;
+  const change = f.from.change ? await readChange(api, f.from.change, mot) : undefined;
+  if (change === null && !last) return pages;
   let where = f.pages ?? [];
-  if (of !== mot) {
-    // (Written again since, with the same drawing: its pages may be somewhere else in it.)
+  const opening = async () => {
     const first = head && (await api.read(mot, [0, head]));
-    where = first ? ((await readHead(first)).pages ?? []) : [];
-  }
+    return first ? await readHead(first) : undefined;
+  };
+  // (Written again since, with the same drawing: its pages may be somewhere else in it.)
+  if (of !== mot) where = (await opening())?.pages ?? [];
   const need = (f.pages ?? []).filter((p) => p.away && (!only || only.includes(p.id)));
   const at = need.map((p) => where.find((x) => x.id === p.id)?.away);
   if (at.every((x) => x !== undefined)) {
     // One stretch of the file, from the first to the last of them, cut up here.
     const [start, end] = [Math.min(...at.map((x) => x[0])), Math.max(...at.map((x) => x[1]))];
     const blob = need.length ? await api.read(mot, [start, end]) : null;
-    if (blob) for (const [i, p] of need.entries()) pages.set(p.id, await readPart(blob.slice(at[i][0] - start, at[i][1] - start)));
+    let first: Awaited<ReturnType<typeof opening>>;
+    if (blob)
+      for (const [i, p] of need.entries()) {
+        const part = await readPart(blob.slice(at[i][0] - start, at[i][1] - start));
+        const frames = change ? (pageOver(change, p.id, part) ?? pageOver(change, p.id, part, (first ??= await opening()))) : part;
+        if (frames) pages.set(p.id, frames);
+      }
     return pages;
   }
-  const blob = await api.read(mot);
-  if (!blob) return pages;
-  const all = await readMot(blob);
+  const all = await bringWhole(api, { mot, change: change ? f.from.change : undefined });
+  if (!all) return pages;
   for (const p of need) {
     const there = all.pages?.find((x) => x.id === p.id);
     if (there) pages.set(p.id, there.id === all.pageId ? (all.frames ?? []) : there.frames);
@@ -103,7 +119,7 @@ async function pagesFrom(api: DriveApi, f: StudioFile, only?: string[]): Promise
 
 /** The file with every page in it, for sending it up; null when they can't all be had. Nothing here changes. */
 export async function withEveryPage(api: DriveApi, f: StudioFile): Promise<StudioFile | null> {
-  const all = withPages(f, await pagesFrom(api, f));
+  const all = withPages(f, await pagesFrom(api, f, undefined, true));
   if (!isWhole(all)) return null;
   await landPages(f.owner, f.id, new Map(all.pages!.map((p) => [p.id, p.frames])));
   return all;
@@ -120,7 +136,7 @@ export function bringPages(owner: string, id: string, only?: string[]): Promise<
         const f = await getFile(owner, id);
         if (!f) throw new NotInDrive();
         if (!wanted(f).length) return take(f);
-        const pages = await pagesFrom(await drive(owner, 'page'), f, only);
+        const pages = await pagesFrom(await drive(owner, 'page'), f, only, tries > 0);
         const next = pages.size ? await landPages(owner, id, pages) : f;
         if (next && !wanted(next).length) return take(next);
         // Saved again on another computer since: the newer one comes down whole with a sync.

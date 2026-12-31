@@ -1,4 +1,5 @@
 /** The background worker for big files: packing, opening and drawing them away from the canvas and the page. */
+import type { Change } from './driveChanges';
 import type { MotDone } from './mot.worker';
 
 let worker: Worker | null = null;
@@ -6,7 +7,9 @@ let jobs = 0;
 let rest: ReturnType<typeof setTimeout> | undefined;
 const waiting = new Map<number, (d: MotDone | null) => void>();
 /** Hands a job to the packing worker; null when there is none (then it's done here). */
-export function away(job: { pack: { owner: string; file: string } } | { read: Blob } | { draw: { owner: string; file: string } }): Promise<MotDone | null> {
+export function away(
+  job: { pack: { owner: string; file: string } } | { read: Blob; change?: Change } | { draw: { owner: string; file: string } },
+): Promise<MotDone | null> {
   if (typeof Worker === 'undefined') return Promise.resolve(null);
   try {
     worker ??= new Worker(new URL('./mot.worker.ts', import.meta.url), { type: 'module' });

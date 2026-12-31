@@ -23,8 +23,8 @@ export function pictured(f: Drawn): { thumb?: StudioFrame; list: StudioFrame[] }
   return { list: (!first || first.id === f.pageId ? f.frames : first.frames) ?? [] };
 }
 
-/** A card's picture is 16:9; as Figma's, the page is zoomed out until this much is left on its tightest side (12 of 381). */
-const SHAPE = 16 / 9;
+/** A card's picture is 14:9, as the card (`.sth-thumb`); as Figma's, the page is zoomed out until this much is left on its tightest side (12 of 381). */
+const SHAPE = 14 / 9;
 const ROOM = 12 / 381;
 
 export function pagePicture(f: Drawn): PagePicture {

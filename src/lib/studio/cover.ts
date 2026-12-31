@@ -10,7 +10,7 @@ import { iconInk, lightColour } from './theme';
 export type Cover = PagePicture & { dark?: string; bg?: string };
 
 /** Goes up when pictures are made another way: every one is made again. */
-export const PICTURES = 3;
+export const PICTURES = 4;
 /** An SVG of more letters than this is sent as a picture instead. */
 const AS_SVG = 60_000;
 const WIDE = 800;
