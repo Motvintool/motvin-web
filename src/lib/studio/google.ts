@@ -319,9 +319,12 @@ function driveApi(key: Key): DriveApi {
       const item = res && ((await res.json()) as DriveItem & { trashed?: boolean });
       return item && !item.trashed ? item : null;
     },
-    async read(id) {
-      const res = await drive(key, `/drive/v3/files/${id}?alt=media`).catch((e) => orNull<Response>(e));
-      return res && res.blob();
+    async read(id, part) {
+      const headers = part ? { Range: `bytes=${part[0]}-${part[1] - 1}` } : undefined;
+      const res = await drive(key, `/drive/v3/files/${id}?alt=media`, { headers }).catch((e) => orNull<Response>(e));
+      const blob = res && (await res.blob());
+      // (Answered with all of it: the part is cut out here.)
+      return blob && part && res.status !== 206 ? blob.slice(part[0], part[1]) : blob;
     },
     async create(meta, data) {
       try {
@@ -353,6 +356,13 @@ function driveApi(key: Key): DriveApi {
       await drive(key, `/drive/v3/files/${id}`, { method: 'DELETE', keepalive: true }).catch((e) => orNull(e));
     },
   };
+}
+
+/** This account's Drive, to fetch one file someone opened: never opens Google's window. */
+export async function openDrive(owner: string): Promise<DriveApi> {
+  const key: Key = { value: await access(owner, true) };
+  if (readLink()?.server) key.renew = () => serverKey(owner);
+  return driveApi(key);
 }
 
 /** Saves one icon to Drive as an SVG file. Returns its Drive link. */

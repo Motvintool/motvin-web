@@ -354,23 +354,27 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
   display: grid;
   place-items: center;
   width: 100%;
-  aspect-ratio: 16 / 11;
+  position: relative;
+  aspect-ratio: 16 / 9;
   padding: 0;
   border: 0;
   border-radius: 12px;
-  background: var(--st-tint) radial-gradient(circle, rgba(var(--st-ink-rgb), 0.06) 1px, transparent 1px) 0 0 / 16px 16px;
-  box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.04);
-  transition: box-shadow var(--sth-ease);
+  /* The canvas's own colour, until the page has one. */
+  background: var(--st-stage);
 }
+/* (Over the picture, which reaches the edges.) */
+.sth-thumb::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.08); pointer-events: none; transition: box-shadow var(--sth-ease); }
 .sth-thumb img { width: 34%; max-width: 96px; aspect-ratio: 1; object-fit: contain; }
+/* The first page's canvas, or the artboard set as the thumbnail: as big as the card, like Figma's. */
+.sth-thumb img.is-fill { width: 100%; max-width: none; height: 100%; min-height: 0; aspect-ratio: auto; border-radius: inherit; }
+.sth-thumb:has(> .is-fill) { grid-template: 100% / 100%; overflow: hidden; }
 .sth-thumb-empty { font-size: 12px; color: var(--sth-muted); }
 /* Still coming down from Google Drive (a new computer): a quiet shimmer where the picture will be. */
-.sth-card.is-arriving .sth-thumb { background: var(--st-tint); }
 .sth-thumb-wait { display: block; width: 100%; height: 100%; border-radius: inherit; background: linear-gradient(100deg, transparent 35%, rgba(var(--st-ink-rgb), 0.05) 50%, transparent 65%) 0 0 / 250% 100%; animation: sth-shimmer 1.6s linear infinite; }
 @keyframes sth-shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
 @media (prefers-reduced-motion: reduce) { .sth-thumb-wait { animation: none; } }
 .sth-card.is-arriving h3 { color: var(--sth-muted); }
-.sth-card:hover .sth-thumb, .sth-card.is-menu .sth-thumb { box-shadow: inset 0 0 0 2px var(--sth-accent); }
+.sth-card:hover .sth-thumb::after, .sth-card.is-menu .sth-thumb::after { box-shadow: inset 0 0 0 2px var(--sth-accent); }
 .sth-card-meta { padding: 10px 36px 0 2px; }
 .sth-card-meta h3 { margin: 0; overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .sth-card-meta p { margin: 3px 0 0; overflow: hidden; font-size: 12px; color: var(--sth-muted); text-overflow: ellipsis; white-space: nowrap; }
@@ -395,11 +399,13 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-row--head { min-height: 36px; font-size: 12px; font-weight: 600; color: var(--sth-muted); }
 .sth-row-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .sth-row-name .sth-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sth-row-thumb { display: grid; place-items: center; flex: none; width: 40px; height: 32px; border-radius: 6px; background: var(--st-tint); }
+.sth-row-thumb { display: grid; place-items: center; flex: none; width: 40px; height: 22.5px; overflow: hidden; border-radius: 4px; background: var(--st-stage); }
 .sth-row-thumb img { width: 20px; height: 20px; }
+.sth-row-thumb img.is-fill { width: 40px; height: 22.5px; object-fit: contain; }
 .sth-row-more { position: relative; }
 
-.sth-more { display: flex; justify-content: center; padding-top: 32px; }
+/* Where the files shown so far end: the next ones come in before you get to it. */
+.sth-more { height: 1px; }
 .sth-empty { display: flex; flex-direction: column; align-items: center; padding: 96px 16px; text-align: center; }
 .sth-empty h2 { margin: 16px 0 6px; font-size: 18px; font-weight: 600; }
 .sth-empty p { margin: 0; color: var(--sth-muted); }
@@ -531,14 +537,26 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-gate-link { margin-top: 18px; font-size: 13px; font-weight: 500; color: var(--sth-muted); text-decoration: underline; text-underline-offset: 3px; }
 .sth-gate-link:hover { color: var(--sth-ink); }
 
+/* ---------------------------------------------------------------- skeleton
+   The files page while it loads: its own layout, with grey bars for the words and shimmering cards. */
+.sth-bone { display: block; flex: none; height: 10px; border-radius: 5px; background: var(--sth-soft); }
+.sth-bone--box { border-radius: 9px; }
+.sth-app[role='status'] { pointer-events: none; }
+.sth-side .sth-bone--box { width: 100%; }
+.sth-account-btn--bone, .sth-account-btn--bone:hover { background: transparent; }
+/* As tall as the real ones, so nothing moves when the files show. */
+.sth-card.is-bone .sth-card-meta { min-height: 48.5px; }
+.sth-app[role='status'] .sth-side-head { height: 28px; }
+.sth-card.is-bone:hover .sth-thumb::after { box-shadow: inset 0 0 0 1px rgba(var(--st-ink-rgb), 0.08); }
+
 /* ---------------------------------------------------------------- loading
-   A new computer: the files are coming down from Google Drive. Logo and a bar that keeps moving (the
-   download has no exact count); the fine print as on the sign-in. Fades in late, so a quick sync never shows it. */
-.sth-gate.sth-loading { position: relative; box-sizing: border-box; padding: 48px 24px 96px; opacity: 0; animation: sth-gate-in 200ms 300ms ease forwards; }
+   A file is opening (or still coming down from Google Drive). Logo and a bar that keeps moving (there is no
+   exact count); the fine print as on the sign-in. Fades in late, so a quick open never shows it. */
+.sth-gate.sth-loading { position: relative; box-sizing: border-box; padding: 48px 24px 96px; opacity: 0; animation: sth-gate-in 200ms calc(300ms + var(--sth-behind, 0ms)) ease forwards; }
 .sth-loading-box { display: flex; flex-direction: column; align-items: center; gap: 24px; }
 .sth-loading-box img { display: block; width: 60px; height: 60px; }
 .sth-loading-bar { position: relative; width: 208px; height: 3px; overflow: hidden; border-radius: 2px; background: var(--st-edge-strong); }
-.sth-loading-bar span { position: absolute; top: 0; bottom: 0; left: 0; width: 30%; border-radius: 2px; background: var(--st-ink); animation: sth-loading-run 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+.sth-loading-bar span { position: absolute; top: 0; bottom: 0; left: 0; width: 30%; border-radius: 2px; background: var(--st-ink); animation: sth-loading-run 1.4s var(--sth-behind, 0ms) cubic-bezier(0.4, 0, 0.2, 1) infinite; }
 @keyframes sth-loading-run { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
 @media (prefers-reduced-motion: reduce) { .sth-loading-bar span { animation: none; width: 100%; opacity: 0.5; } }
 .sth-loading-foot { position: absolute; left: 0; right: 0; bottom: 24px; display: flex; flex-direction: column; gap: 18px; padding: 0 24px; text-align: center; font-size: 14px; font-weight: 400; line-height: 1.5; color: var(--st-text-2); opacity: 0.85; }
@@ -832,3 +850,8 @@ body :is(.sth-app, .sth-gate) :is(button, input, select, textarea):disabled { cu
 .sth-col-sort { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .sth-col-sort:hover, .sth-col-sort.is-on { color: var(--sth-ink); }
 .sth-row:focus-visible, .sth-card:focus-visible { outline: 2px solid var(--sth-accent); outline-offset: -2px; }
+
+/* ---------------------------------------------------------------- page fade
+   Opening a file and going back: one page fades to the other (lib/studio/pageFade). Clicks reach the new page at once. */
+html[data-studio-fade]::view-transition { pointer-events: none; }
+html[data-studio-fade]::view-transition-old(root), html[data-studio-fade]::view-transition-new(root) { animation-duration: 180ms; animation-timing-function: ease-out; }

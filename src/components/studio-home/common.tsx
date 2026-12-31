@@ -1,13 +1,16 @@
 'use client';
 
 import Link from 'next/link';
+import { watchHistory } from '@/lib/studio/pageFade';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { useAuth } from '@/components/shared/AuthProvider';
 import { FileTooBigError, isOld, onOld, StorageFullError } from '@/lib/studio/browserStore';
-import { driveKnown, driveState, driveStateOnServer, startAutoBackup, subscribeDrive, type DriveState } from '@/lib/studio/driveSync';
+import { driveKnown, driveMet, driveState, driveStateOnServer, startAutoBackup, subscribeDrive, type DriveState } from '@/lib/studio/driveSync';
 import { KIND_ICONS } from '@/components/studio/kindIcons';
+import { readSettings } from '@/lib/studio/files';
 import { exportSvg } from '@/lib/studio/share';
+import { MOST_CARDS, MOST_PROJECTS, showPlace, SHOWN_CSS } from '@/lib/studio/shown';
 import { parseSvg } from '@/lib/studio/svgDoc';
 
 /* Shared pieces of Motvin Studio's home, settings and gate. */
@@ -96,8 +99,11 @@ export function safeNext(next: string | null | undefined): string {
   return next && /^\/(?:studio|icons\/studio)(?:[/?#]|$)/.test(next) && !next.startsWith(LOGIN_PATH) ? next : '/studio';
 }
 
-/** Shows `children` to signed-in people; everyone else is sent to /studio/login and back here after. */
-export function StudioGate({ children }: { children: ReactNode }) {
+/**
+ * Shows `children` to signed-in people; everyone else is sent to /studio/login and back here after. `loading` shows
+ * meanwhile, like Figma: grey cards on the files pages, the logo page for a file (else a small spinner).
+ */
+export function StudioGate({ children, loading }: { children: ReactNode; loading?: ReactNode }) {
   const { owner, ready } = useOwner();
   const router = useRouter();
   // Back files up to Google Drive by themselves after changes, on every Studio page, when Drive is connected.
@@ -107,7 +113,12 @@ export function StudioGate({ children }: { children: ReactNode }) {
     const here = window.location.pathname + window.location.search + window.location.hash;
     router.replace(`${LOGIN_PATH}?next=${encodeURIComponent(here)}`);
   }, [ready, owner, router]);
-  const known = useDriveKnown(owner ?? '');
+  useEffect(watchHistory, []);
+  const met = useSyncExternalStore(
+    subscribeDrive,
+    () => driveMet(owner ?? ''),
+    () => false,
+  );
   const drive = useDriveState(owner ?? '');
   // (Motvin's server not answering whether Drive is connected: the page goes on without.)
   const [waited, setWaited] = useState(false);
@@ -115,12 +126,16 @@ export function StudioGate({ children }: { children: ReactNode }) {
     const t = window.setTimeout(() => setWaited(true), 4000);
     return () => window.clearTimeout(t);
   }, []);
-  // A browser that never synced (a new computer): the files come down from Drive first, then the page.
-  const asking = !known && !waited;
+  // A browser that never synced (a new computer): Drive's list comes down first, then the page. One used before
+  // opens right away, and asks the server in the background.
+  const asking = !met && !waited;
   // (Once the list is down the page shows the files, those still on their way as arriving.)
   const arriving = drive.account !== null && drive.last === null && !drive.listed && drive.auto && drive.phase !== 'paused' && drive.phase !== 'error';
-  if (owner && (asking || arriving)) return <StudioLoading />;
-  if (owner)
+  // Once open it stays open: Drive connected meanwhile on another computer mustn't take the page (or a drawing) away.
+  const [shownFor, setShownFor] = useState<string | null>(null);
+  const show = owner !== null && (shownFor === owner || !(asking || arriving));
+  if (show && shownFor !== owner) setShownFor(owner);
+  if (show)
     return (
       <>
         {children}
@@ -128,13 +143,121 @@ export function StudioGate({ children }: { children: ReactNode }) {
         <NotSaved />
       </>
     );
+  if (loading && (owner || !ready)) return loading;
   return <div className="sth-gate" aria-busy="true" />;
 }
 
-/** Figma-style: logo and a moving bar while a new computer's files come down from Google Drive. */
-export function StudioLoading() {
+/** The files page while it loads, like Figma's: its own layout with grey rows and cards. */
+export function StudioSkeleton() {
+  const row = (width: number, key?: number) => (
+    <div key={key} className="sth-nav-item">
+      <i className="sth-bone" style={{ width: 16, height: 16 }} />
+      <i className="sth-bone" style={{ width }} />
+    </div>
+  );
   return (
-    <div className="sth-gate sth-loading" role="status" aria-label="Loading your files">
+    <div className="sth-app" role="status" aria-label="Loading your files">
+      <div className="sth-mobilebar">
+        <span className="sth-mobilebar-title">Motvin Studio</span>
+      </div>
+      <aside className="sth-side" aria-hidden="true">
+        <div className="sth-account">
+          <div className="sth-account-btn sth-account-btn--bone">
+            <i className="sth-bone" style={{ width: 24, height: 24, borderRadius: '50%' }} />
+            <i className="sth-bone" style={{ width: 88 }} />
+          </div>
+        </div>
+        <div className="sth-side-search">
+          <i className="sth-bone sth-bone--box" style={{ height: 32 }} />
+        </div>
+        <div className="sth-nav">{[56, 72, 68, 40].map(row)}</div>
+        <div className="sth-side-head">
+          <i className="sth-bone" style={{ width: 52 }} />
+        </div>
+        <div className="sth-projects sth-bones-projects">{Array.from({ length: MOST_PROJECTS }, (_, i) => row(76, i))}</div>
+        <div className="sth-side-foot">
+          <i className="sth-bone sth-bone--box" style={{ height: 67 }} />
+          {row(52)}
+        </div>
+      </aside>
+      <main className="sth-main" aria-hidden="true">
+        <header className="sth-head">
+          <i className="sth-bone" style={{ width: 96, height: 16 }} />
+          <div className="sth-head-right">
+            <i className="sth-bone sth-bone--box" style={{ width: 220, height: 32 }} />
+          </div>
+        </header>
+        <section className="sth-body">
+          <SkeletonFiles />
+        </section>
+      </main>
+    </div>
+  );
+}
+
+/** Grey cards (or rows, in list view) where the files will be: as many as there were last time (see shown.ts). */
+export function SkeletonFiles() {
+  useLayoutEffect(() => showPlace(readSettings().view === 'list'), []);
+  const cells = Array.from({ length: MOST_CARDS }, (_, i) => i);
+  return (
+    <>
+      <style dangerouslySetInnerHTML={{ __html: SHOWN_CSS }} />
+      <div className="sth-table sth-bones--list" aria-hidden="true">
+        <div className="sth-row sth-row--head" />
+        <div className="sth-bones">
+          {cells.map((i) => (
+            <div key={i} className="sth-row">
+              <span className="sth-row-name">
+                <i className="sth-bone sth-bone--box" style={{ width: 40, height: 32 }} />
+                <i className="sth-bone" style={{ width: 120 }} />
+              </span>
+              <i className="sth-bone" style={{ width: 56 }} />
+              <i className="sth-bone" style={{ width: 72 }} />
+              <i className="sth-bone" style={{ width: 72 }} />
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="sth-grid sth-bones sth-bones--grid" aria-hidden="true">
+        {cells.map((i) => (
+          <div key={i} className="sth-card is-arriving is-bone">
+            <div className="sth-thumb">
+              <span className="sth-thumb-wait" />
+            </div>
+            <div className="sth-card-meta">
+              <i className="sth-bone" style={{ width: 24, height: 24, borderRadius: 7 }} />
+              <div className="sth-card-text">
+                <i className="sth-bone" style={{ width: '55%' }} />
+                <i className="sth-bone" style={{ width: '40%', height: 8, marginTop: 9 }} />
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** The loading page on screen, if any: the next one in its place carries on from it (no blink between two waits). */
+let loadingSince: number | null = null;
+
+/** Figma-style, while a file opens (or still comes down from Google Drive): logo and a moving bar. */
+export function StudioLoading({ now = false }: { now?: boolean }) {
+  const [behind] = useState(() => (loadingSince === null ? 0 : Date.now() - loadingSince));
+  useEffect(() => {
+    const at = Date.now() - behind;
+    loadingSince = at;
+    return () => {
+      if (loadingSince === at) loadingSince = null;
+    };
+  }, [behind]);
+  return (
+    <div
+      className="sth-gate sth-loading"
+      role="status"
+      aria-label="Loading your file"
+      style={{ '--sth-behind': `${-behind - (now ? 300 : 0)}ms` } as CSSProperties}
+    >
       <div className="sth-loading-box">
         {/* eslint-disable-next-line @next/next/no-img-element -- small static logo */}
         <img src="/ASSET/Icons/studio-loading-logo.svg" alt="" width={60} height={60} />

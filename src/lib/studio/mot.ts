@@ -1,9 +1,11 @@
 /**
  * A `.mot` file: one Studio file with everything in it (artboards, pages, styles, pictures), compressed. The same in
- * Google Drive and as a local copy.
+ * Google Drive and as a local copy, but for one with several pages in Drive: there each page is a part of its own
+ * after the first one (`packParts`), so a page comes down when it's opened, like Figma's.
  */
 import { OldStudioError } from './browserStore';
-import type { StudioFile } from './files';
+import type { StudioFile, StudioFrame } from './files';
+import { firstPageOf, onPage } from './firstPage';
 
 export const MOT_KIND = 'motvin-studio-file';
 export const MOT_MIME = 'application/octet-stream';
@@ -11,7 +13,9 @@ export const MOT_MIME = 'application/octet-stream';
  * How Studio's files are written now. Goes up only when an older Studio would harm what's in them; what it merely
  * doesn't know, it carries along. `needs` in a file is the oldest Studio that may open it.
  */
-export const FORMAT = 1;
+export const FORMAT = 2;
+/** What a file in parts asks for. */
+export const PARTS_FORMAT = 2;
 
 type Bare = Omit<StudioFile, 'owner'>;
 
@@ -32,18 +36,99 @@ export async function unpack(blob: Blob): Promise<unknown> {
   return JSON.parse(text);
 }
 
-export function packMot({ owner: _owner, ...file }: StudioFile): Promise<Blob> {
-  void _owner;
-  return pack({ kind: MOT_KIND, version: FORMAT, needs: 1, file });
+/** Everything of it is on this computer: its drawing came down, and every page's too. */
+export const isWhole = (f: Pick<StudioFile, 'arriving' | 'pages'>) => !f.arriving && !f.pages?.some((p) => p.away);
+
+/** What a file is without what only this browser keeps of it. Never of one that isn't all here: that would lose the rest. */
+function bareOf({ owner: _owner, from: _from, cover: _cover, ...file }: StudioFile): Bare {
+  void [_owner, _from, _cover];
+  if (!isWhole(file)) throw new Error('This file hasn’t come down from Google Drive yet.');
+  return file;
+}
+
+export async function packMot(f: StudioFile): Promise<Blob> {
+  return pack({ kind: MOT_KIND, version: FORMAT, needs: 1, file: bareOf(f) });
+}
+
+/* A file in parts: these letters, how long the first part is, the first part (the file with its first page, the one it opens on),
+   then each other page's artboards. Where they are is in the first part, counted from where that one ends. */
+const PARTS = 'MOTPARTS';
+const LEAD = PARTS.length + 4;
+type Part = { id: string; from: number; to: number };
+
+/** A file for Drive; `head`: how much of it opens the file, when the other pages are parts of their own. */
+export async function packParts(f: StudioFile): Promise<{ blob: Blob; head?: number }> {
+  const file = onPage(bareOf(f), firstPageOf(f)?.id);
+  const others = (file.pages ?? []).filter((p) => p.frames.length);
+  if (!others.length) return { blob: await packMot(f) };
+  const parts: Part[] = [];
+  const blobs: Blob[] = [];
+  let at = 0;
+  for (const p of others) {
+    const blob = await pack(p.frames);
+    parts.push({ id: p.id, from: at, to: at + blob.size });
+    blobs.push(blob);
+    at += blob.size;
+  }
+  const pages = file.pages!.map((p) => (p.frames.length ? { ...p, frames: [] } : p));
+  // (Its first artboard is mostly also its `source`: a big picture in it needn't come down twice.)
+  const twice = file.frames?.findIndex((x) => x.source === file.source) ?? -1;
+  const once = twice < 0 ? { ...file, pages } : { ...file, pages, source: '' };
+  const first = await pack({ kind: MOT_KIND, version: FORMAT, needs: PARTS_FORMAT, file: once, parts, ...(twice < 0 ? {} : { sourceOf: twice }) });
+  const lead = new Uint8Array(LEAD);
+  lead.set(new TextEncoder().encode(PARTS));
+  new DataView(lead.buffer).setUint32(PARTS.length, first.size);
+  return { blob: new Blob([lead, first, ...blobs]), head: LEAD + first.size };
+}
+
+/** How long the first part is; null: not a file in parts. */
+async function headOf(blob: Blob): Promise<number | null> {
+  const lead = new Uint8Array(await blob.slice(0, LEAD).arrayBuffer());
+  if (lead.length < LEAD || new TextDecoder().decode(lead.subarray(0, PARTS.length)) !== PARTS) return null;
+  return LEAD + new DataView(lead.buffer).getUint32(PARTS.length);
+}
+
+/** The file from its first part alone: the other pages say where in it they are (`away`). */
+export async function readHead(blob: Blob): Promise<Bare> {
+  const head = await headOf(blob);
+  if (head === null) return readMot(blob);
+  const data = (await unpack(blob.slice(LEAD, head)).catch(() => null)) as { parts?: Part[] } | null;
+  const file = bareFrom(data);
+  const where = new Map((data?.parts ?? []).map((p) => [p.id, p]));
+  return {
+    ...file,
+    pages: file.pages?.map((p) => {
+      const at = where.get(p.id);
+      return at ? { ...p, away: [head + at.from, head + at.to] as [number, number] } : p;
+    }),
+  };
+}
+
+/** One page's artboards, from its part. */
+export async function readPart(blob: Blob): Promise<StudioFrame[]> {
+  const frames = await unpack(blob);
+  if (!Array.isArray(frames)) throw new Error('This page can’t be read.');
+  return frames as StudioFrame[];
+}
+
+function bareFrom(data: unknown): Bare {
+  const d = data as { kind?: string; needs?: unknown; file?: Bare; sourceOf?: number } | null;
+  if (d?.kind !== MOT_KIND || typeof d.file?.id !== 'string' || typeof d.file.source !== 'string') throw new Error('This is not a Motvin Studio file.');
+  assertReadable(d);
+  if (d.sourceOf === undefined) return d.file;
+  const source = d.file.frames?.[d.sourceOf]?.source;
+  if (typeof source !== 'string') throw new Error('This is not a Motvin Studio file.');
+  return { ...d.file, source };
 }
 
 /** What a `.mot` file holds. Throws when it isn't one, or needs a newer Studio. */
 export async function readMot(blob: Blob): Promise<Bare> {
-  const data = (await unpack(blob).catch(() => null)) as { kind?: string; needs?: unknown; file?: Bare } | null;
-  if (data?.kind !== MOT_KIND || typeof data.file?.id !== 'string' || typeof data.file.source !== 'string')
-    throw new Error('This is not a Motvin Studio file.');
-  assertReadable(data);
-  return data.file;
+  if ((await headOf(blob)) === null) return bareFrom(await unpack(blob).catch(() => null));
+  const file = await readHead(blob);
+  const pages = await Promise.all(
+    (file.pages ?? []).map(async ({ away, ...p }) => (away ? { ...p, frames: await readPart(blob.slice(away[0], away[1])) } : p)),
+  );
+  return { ...file, pages };
 }
 
 /** Saves a file to this computer as a `.mot`. */

@@ -3,21 +3,24 @@
  *
  *   Motvin Studio/
  *     test 1.mot …      one per Studio file, named as in Studio, everything in it
- *     Studio data/      list (names, stars, projects, Trash, which .mot is which)
+ *     Studio data/      list (names, stars, projects, Trash, which .mot is which), and each file's picture
  *
  * Only a file that changed is sent. A changed file goes up as a new .mot and the list is written last, pointing at it;
  * the one it replaces goes after that. So a sync that stops halfway leaves the last whole state, and two computers
  * saving at the same moment never write over each other's drawing: the second one sees the list moved on, takes that
  * in first and tries again. Everything carries a mark of the Motvin account, so two accounts on one Google Drive stay
- * apart. No Google here: `DriveApi` is given, so this runs against a pretend Drive in tests.
+ * apart. A file not on this computer is only named here, with its picture; it comes down when it's opened, like
+ * Figma's (`fileDown.ts`). No Google here: `DriveApi` is given, so this runs against a pretend Drive in tests.
  */
 import { OldStudioError } from './browserStore';
-import { drawnAt, NOTES, type Side } from './backupMerge';
+import { PICTURES } from './cover';
+import { drawnAt, mergeSides, NOTES, type Side } from './backupMerge';
 import {
-  dropArriving,
   fileFromBackup,
+  getFile,
   goneFrom,
   holdsSynced,
+  localRows,
   localSide,
   mergeIn,
   noteSynced,
@@ -25,10 +28,14 @@ import {
   readBase,
   readGone,
   sideFromBackup,
+  TRASH_DAYS,
   type StudioFile,
   type StudioProject,
 } from './files';
-import { assertReadable, FORMAT, MOT_MIME, motName, packMot, readMot, roughSize } from './mot';
+import { rowOf, type FileRow } from './fileRows';
+import type { LibraryInfo } from './libraries';
+import { away } from './motWorker';
+import { assertReadable, FORMAT, isWhole, MOT_MIME, motName, pack, packParts, PARTS_FORMAT, readMot, roughSize } from './mot';
 
 export type DriveItem = { id: string; name: string; md5Checksum?: string; createdTime?: string; webViewLink?: string; appProperties?: Record<string, string> };
 export type DriveApi = {
@@ -36,7 +43,8 @@ export type DriveApi = {
   find(query: string): Promise<DriveItem[]>;
   /** null: not there (any more), or in Drive's trash. */
   about(id: string): Promise<DriveItem | null>;
-  read(id: string): Promise<Blob | null>;
+  /** `part`: only these bytes of it. */
+  read(id: string, part?: [number, number]): Promise<Blob | null>;
   create(meta: { name: string; parents?: string[]; mimeType?: string; appProperties?: Record<string, string> }, data?: Blob): Promise<DriveItem>;
   replace(id: string, data: Blob): Promise<DriveItem>;
   change(id: string, meta: { name?: string }, move?: { to: string; from: string }): Promise<void>;
@@ -63,7 +71,17 @@ const STRAY_AFTER = HOUR;
 
 /** A file in the list: what it's filed under, when it was drawn on, and its .mot. */
 type Entry = Pick<StudioFile, 'id' | 'name' | 'projectId' | 'trashedAt' | 'createdAt' | 'updatedAt'> &
-  Partial<Pick<StudioFile, 'favourite' | 'tool' | 'thumbId' | 'notedAt' | 'savedAt'>> & { drive: string; size?: number; sent?: number };
+  Partial<Pick<StudioFile, 'favourite' | 'tool' | 'thumbId' | 'notedAt' | 'savedAt'>> & {
+    drive: string;
+    size?: number;
+    sent?: number;
+    /** How much of the .mot opens it, when its other pages are parts of their own. */
+    head?: number;
+    /** Its picture, and which drawing it's of; no `drive`: none could be made. */
+    cover?: { drive?: string; of: string };
+    /** What it published, for the list of libraries. */
+    lib?: LibraryInfo;
+  };
 /** An earlier Studio kept added fonts in Drive too. Fonts stay on each computer now (see `bringFontsHome`). */
 type FontEntry = { id: string; label: string; drive: string };
 type List = {
@@ -78,7 +96,7 @@ type List = {
   settings?: { drive: string };
 };
 
-type Places = { root: string; data: string; list?: string; checked?: number };
+type Places = { root: string; data: string; list?: string; checked?: number; covers?: number };
 const placesKey = (owner: string) => `mvs-drive-places:${owner}`;
 function readPlaces(owner: string): Places | null {
   try {
@@ -176,51 +194,16 @@ const listText = (l: List) =>
     l.settings?.drive,
   ]);
 
-/* ------------------------------------------------- packing big files elsewhere */
+/* ------------------------------------------------------ packing and opening */
 
-let worker: Worker | null = null;
-let jobs = 0;
-let rest: ReturnType<typeof setTimeout> | undefined;
-const waiting = new Map<number, (d: import('./mot.worker').MotDone | null) => void>();
-/** Hands a job to the packing worker; null when there is none (then it's done here). */
-function away(job: { pack: { owner: string; file: string } } | { read: Blob }): Promise<import('./mot.worker').MotDone | null> {
-  if (typeof Worker === 'undefined') return Promise.resolve(null);
-  try {
-    worker ??= new Worker(new URL('./mot.worker.ts', import.meta.url), { type: 'module' });
-  } catch {
-    return Promise.resolve(null);
-  }
-  const mine = worker;
-  mine.onmessage = (e: MessageEvent<import('./mot.worker').MotDone>) => {
-    waiting.get(e.data.id)?.(e.data);
-    waiting.delete(e.data.id);
-    clearTimeout(rest);
-    rest = setTimeout(() => {
-      if (waiting.size) return;
-      worker?.terminate();
-      worker = null;
-    }, 20_000);
-  };
-  mine.onerror = () => {
-    waiting.forEach((f) => f(null));
-    waiting.clear();
-    worker = null;
-  };
-  const id = ++jobs;
-  return new Promise((resolve) => {
-    waiting.set(id, resolve);
-    mine.postMessage({ id, ...job });
-  });
-}
-
-async function packed(owner: string, f: StudioFile): Promise<{ at: Pick<StudioFile, 'updatedAt' | 'savedAt'>; blob: Blob } | null> {
+async function packed(owner: string, f: StudioFile): Promise<{ at: Pick<StudioFile, 'updatedAt' | 'savedAt'>; blob: Blob; head?: number } | null> {
   if (roughSize(f) > HEAVY) {
     const d = await away({ pack: { owner, file: f.id } });
-    if (d && !d.error) return d.packed ? { at: d.packed.file, blob: d.packed.blob } : null;
+    if (d && !d.error) return d.packed ? { at: d.packed.file, blob: d.packed.blob, head: d.packed.head } : null;
   }
-  return { at: { updatedAt: f.updatedAt, savedAt: f.savedAt }, blob: await packMot(f) };
+  return { at: { updatedAt: f.updatedAt, savedAt: f.savedAt }, ...(await packParts(f)) };
 }
-async function opened(blob: Blob) {
+export async function opened(blob: Blob) {
   if (blob.size > HEAVY / 4) {
     const d = await away({ read: blob });
     if (d?.file) return d.file;
@@ -257,12 +240,6 @@ export type SyncOptions = {
   /** The list came down and the page shows what it names (files still on their way show as arriving). */
   onListed?: () => void;
 };
-
-/** Files someone is waiting on (opened before they came down): fetched first. */
-const wanted = new Set<string>();
-export function wantFirst(id: string) {
-  wanted.add(id);
-}
 
 export async function syncDrive(owner: string, api: DriveApi, options: SyncOptions): Promise<SyncResult> {
   try {
@@ -304,7 +281,8 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
     keepPlaces(owner, places);
     check = true;
   }
-  if (Date.now() - (places.checked ?? 0) > LOOK_EVERY) check = true;
+  // (The first time with pictures, or with new ones: every file gets its own.)
+  if (Date.now() - (places.checked ?? 0) > LOOK_EVERY || places.covers !== PICTURES) check = true;
   const at = places;
 
   // (A cleared browser has nothing to compare with: everything comes down again.)
@@ -313,11 +291,12 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
   /** Sent in an earlier round, while the list hadn't taken them in yet. */
   const sent = new Map<string, Entry>();
   const spare = new Set<string>();
+  const covers = new Map<string, NonNullable<Entry['cover']>>();
 
   for (let round = 0; ; round++) {
     if (item && item.md5Checksum && item.md5Checksum === known && !pending && !check) {
       const at = stamp();
-      const { files } = await localSide(owner);
+      const { files } = await localRows(owner);
       return { files: files.length, pulled, seen: known, sent: at };
     }
 
@@ -329,9 +308,9 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
     const items = all || !list ? await (all ?? api.find(ours())) : null;
     const present = items && new Set(items.map((x) => x.id));
     let oldBackup: DriveItem | undefined;
-    const side = await localSide(owner);
-    if (list) pulled += await takeIn(owner, api, side, list, present, told);
+    if (list) pulled += await takeIn(owner, api, list, present, told);
     else {
+      const side = await localSide(owner);
       // No list (a first sync, or it was deleted): from the .mot files themselves, or what an earlier Studio kept.
       const mots = (items ?? []).filter((x) => x.appProperties?.mvsKind === 'file');
       list = { kind: LIST_KIND, version: FORMAT, needs: 1, files: [], projects: [], gone: {} };
@@ -346,7 +325,10 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
           const other = newest.get(file.id);
           if (other && drawnAt(other) >= drawnAt(file)) return;
           newest.set(file.id, file);
-          list!.files = [...list!.files.filter((e) => e.id !== file.id), entryOf(file, m.id)];
+          list!.files = [
+            ...list!.files.filter((e) => e.id !== file.id),
+            { ...entryOf(rowOf(file), m.id), head: Number(m.appProperties?.mvsHead) || undefined },
+          ];
         });
         there.files = [...newest.values()];
         pulled += await mergeIn(owner, side, there);
@@ -361,7 +343,8 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
 
     /* what's here, sent where Drive doesn't have it */
     const at0 = stamp();
-    const here = await localSide(owner);
+    // (Without their drawings: only what goes up is read whole, when its turn comes.)
+    const here = await localRows(owner);
     const gone = readGone(owner);
     const before = new Map(list.files.map((e) => [e.id, e]));
     const next: List = {
@@ -374,39 +357,102 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
       settings: undefined,
     };
     let later: number | undefined;
-    const send: StudioFile[] = [];
+    const send: FileRow[] = [];
     for (const f of here.files) {
       if (f.arriving) {
-        // (Still coming down: the list goes on saying what it said; nothing of it goes up.)
+        // (Only its name is here: its star, project or Trash may have changed; its drawing is the list's.)
         const e = before.get(f.id);
-        if (e) next.files.push(e);
+        if (!e) continue;
+        if (e.name !== f.name) await api.change(e.drive, { name: motName(f.name) });
+        const { updatedAt, savedAt, createdAt, drive, size, sent, head, cover, lib } = e;
+        next.files.push({ ...entryOf(f, drive), updatedAt, savedAt, createdAt, size, sent, head, cover, lib });
         continue;
       }
       const has = [before.get(f.id), sent.get(f.id)].find((e) => e && entryAt(e) === drawnAt(f) && (!present || present.has(e.drive) || sent.get(f.id) === e));
       const was = before.get(f.id);
       if (has) {
         if (has.name !== f.name) await api.change(has.drive, { name: motName(f.name) });
-        next.files.push({ ...entryOf(f, has.drive), size: has.size, sent: has.sent });
+        next.files.push({ ...entryOf(f, has.drive), size: has.size, sent: has.sent, head: has.head, cover: has.cover });
       } else if (!everything && was?.sent && (was.size ?? 0) > HUGE && Date.now() - was.sent < HUGE_EVERY && (!present || present.has(was.drive))) {
         // A very big one, sent a short while ago: its new name or star goes now, its drawing in a while.
-        next.files.push({ ...entryOf(f, was.drive), updatedAt: was.updatedAt, savedAt: was.savedAt, size: was.size, sent: was.sent });
+        next.files.push({
+          ...entryOf(f, was.drive),
+          updatedAt: was.updatedAt,
+          savedAt: was.savedAt,
+          size: was.size,
+          sent: was.sent,
+          head: was.head,
+          cover: was.cover,
+        });
         later = Math.min(later ?? Infinity, was.sent + HUGE_EVERY);
       } else send.push(f);
     }
     // (One that couldn't be read just now, though the list has it: left as it is.)
     const mentioned = new Set(here.files.map((f) => f.id));
     for (const e of list.files) if (!mentioned.has(e.id) && gone[e.id] === undefined && (!present || present.has(e.drive))) next.files.push(e);
-    const sendFiles = few(send, async (f) => {
+    const sendFiles = few(send, async (row) => {
+      const kept = await getFile(owner, row.id);
+      if (!kept) {
+        // (Deleted this very moment: the next sync takes it from Drive too.)
+        const e = before.get(row.id);
+        if (e) next.files.push(e);
+        return;
+      }
+      // (Pages never opened here go up with it: they come down first, before the .mot they're in goes.)
+      const f = isWhole(kept) ? kept : await (await import('./fileDown')).withEveryPage(api, kept);
+      if (!f) {
+        // (They can't be had right now: nothing half goes up. Tried again in a minute.)
+        const e = before.get(kept.id);
+        if (e)
+          next.files.push({
+            ...entryOf(rowOf(kept), e.drive),
+            updatedAt: e.updatedAt,
+            savedAt: e.savedAt,
+            size: e.size,
+            sent: e.sent,
+            head: e.head,
+            cover: e.cover,
+          });
+        later = Math.min(later ?? Infinity, Date.now() + 60_000);
+        return;
+      }
       const p = await packed(owner, f);
       if (!p) return;
-      const up = await api.create({ name: motName(f.name), parents: [at.root], mimeType: MOT_MIME, appProperties: props('file', f.id) }, p.blob);
+      const up = await api.create(
+        {
+          name: motName(f.name),
+          parents: [at.root],
+          mimeType: MOT_MIME,
+          appProperties: { ...props('file', f.id), ...(p.head ? { mvsHead: String(p.head) } : {}) },
+        },
+        p.blob,
+      );
       const earlier = sent.get(f.id);
       if (earlier) spare.add(earlier.drive);
-      const e: Entry = { ...entryOf(f, up.id), ...p.at, size: roughSize(f), sent: Date.now() };
+      const e: Entry = { ...entryOf(rowOf(f), up.id), ...p.at, size: roughSize(f), sent: Date.now(), head: p.head, cover: before.get(f.id)?.cover };
       sent.set(f.id, e);
       next.files.push(e);
     });
     await sendFiles;
+    next.needs = Math.max(next.files.some((e) => e.head) ? PARTS_FORMAT : 1, Number(list.needs) > FORMAT ? Number(list.needs) : 1);
+
+    /* a new picture for each one drawn on (or that has none) */
+    const mine = new Set(here.files.filter((f) => f.whole).map((f) => f.id));
+    await few(next.files, async (e) => {
+      const of = `${entryAt(e)} ${e.thumbId ?? ''} ${PICTURES}`;
+      const now = covers.get(e.id) ?? e.cover;
+      if (now?.of === of && (!now.drive || !present || present.has(now.drive) || now === covers.get(e.id))) return void (e.cover = now);
+      const f = mine.has(e.id) ? await getFile(owner, e.id) : null;
+      if (!f || !isWhole(f) || drawnAt(f) !== entryAt(e)) return;
+      const cover = await import('./drawnPictures').then((d) => d.pictureOf(owner, rowOf(f), f)).catch(() => null);
+      const up =
+        cover &&
+        (await api.create({ name: `${e.id}.picture`, parents: [at.data], mimeType: MOT_MIME, appProperties: props('picture', e.id) }, await pack(cover)));
+      const was = covers.get(e.id)?.drive;
+      if (was) spare.add(was);
+      e.cover = { drive: up?.id, of };
+      covers.set(e.id, e.cover);
+    });
 
     /* the list, last */
     const wrote = !item || listText(next) !== listText(list);
@@ -440,10 +486,12 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
     noteSynced(owner, Object.fromEntries([...next.files.map((e) => [e.id, entryAt(e)]), ...next.projects.map((p) => [p.id, p.createdAt])]));
 
     /* what nothing points at any more */
-    const kept = new Set(next.files.map((e) => e.drive));
+    const drives = (list: Entry[]) => list.flatMap((e) => [e.drive, ...(e.cover?.drive ? [e.cover.drive] : [])]);
+    const kept = new Set(drives(next.files));
     const drop = new Set([
       ...spare,
-      ...[...list.files, ...(list.fonts ?? []), ...(list.settings ? [list.settings] : []), ...sent.values()].map((e) => e.drive),
+      ...drives([...list.files, ...sent.values()]),
+      ...[...(list.fonts ?? []), ...(list.settings ? [list.settings] : [])].map((e) => e.drive),
     ]);
     // (And every hour, what a sync that stopped halfway left behind: a tab closed before its old .mot went.)
     for (const x of items ?? []) if (x.appProperties?.mvsKind !== 'list' && Date.now() - Date.parse(x.createdTime ?? '') > STRAY_AFTER) drop.add(x.id);
@@ -457,54 +505,108 @@ async function sync(owner: string, api: DriveApi, { seen, pending, stamp, everyt
     ]).then(() => {});
 
     if (check) at.checked = Date.now();
+    at.covers = PICTURES;
     keepPlaces(owner, at);
     return { files: here.files.length, pulled, seen: known, sent: at0, later, tidy };
   }
 }
 
-function entryOf(f: StudioFile, drive: string): Entry {
+function entryOf(f: FileRow, drive: string): Entry {
   const { id, name, projectId, trashedAt, createdAt, updatedAt, favourite, tool, thumbId, notedAt, savedAt } = f;
-  return { id, name, projectId, trashedAt, createdAt, updatedAt, favourite, tool, thumbId, notedAt, savedAt, drive };
+  return {
+    id,
+    name,
+    projectId,
+    trashedAt,
+    createdAt,
+    updatedAt,
+    favourite,
+    tool,
+    thumbId,
+    notedAt,
+    savedAt,
+    drive,
+    lib: f.lib,
+  };
 }
 
+/** A file as the small list knows it, to see what a merge would do: nothing drawn, and marked where it isn't all here. */
+const lightFile = ({ whole: _whole, size: _size, coverId: _coverId, lib: _lib, ...row }: FileRow): StudioFile => {
+  void [_whole, _size, _coverId, _lib];
+  return { ...row, source: '' };
+};
+
+/** What a file here keeps of where the rest of it is in Drive. */
+const fromEntry = (e: Entry): NonNullable<StudioFile['from']> => ({ mot: e.drive, head: e.head, cover: e.cover?.drive, lib: e.lib });
+
 /**
- * Brings in what the list has newer. What the list says goes on the page first (a file not here yet shows as
- * arriving), then only those drawings are fetched, a few at once, each landing as it comes: the one someone opened first.
+ * Brings in what the list has newer. A file that isn't on this computer is only named (`arriving`): it comes down when
+ * someone opens it. One that is here has its newer drawing fetched, a few at once, each landing as it comes.
  */
-async function takeIn(owner: string, api: DriveApi, here: Side, list: List, present: Set<string> | null, onListed?: () => void): Promise<number> {
-  const mine = new Map(here.files.map((f) => [f.id, f]));
+async function takeIn(owner: string, api: DriveApi, list: List, present: Set<string> | null, onListed?: () => void): Promise<number> {
   const base = readBase(owner);
   // (What it's filed under comes from the list; what's in it from its .mot.)
   const withNotes = (inside: Partial<StudioFile>, e: Entry): StudioFile => {
-    const { drive: _drive, size: _size, sent: _sent, ...notes } = e;
-    void [_drive, _size, _sent];
+    const { drive: _drive, size: _size, sent: _sent, head: _head, cover: _cover, lib: _lib, ...notes } = e;
+    void [_drive, _size, _sent, _head, _cover, _lib];
     const bare: Partial<StudioFile> = { ...inside };
     for (const k of [...NOTES, 'notedAt', 'updatedAt', 'savedAt'] as const) delete bare[k];
     return fileFromBackup({ ...bare, ...notes } as StudioFile, owner);
   };
-  const files: StudioFile[] = [];
-  const fetch: Entry[] = [];
-  for (const e of list.files) {
-    const f = mine.get(e.id);
-    const at = entryAt(e);
-    const over = Math.max(at, e.notedAt ?? 0) <= Math.max(here.gone[e.id] ?? 0, list.gone[e.id] ?? 0);
-    const want = f ? f.arriving || at > drawnAt(f) || (at !== base[e.id] && at !== drawnAt(f)) : !over;
-    if (!want) {
-      if (f) files.push(withNotes(f, e));
-      continue;
+  /** The same, still (partly) in Drive: where the list says it is now. */
+  const waiting = (f: StudioFile, was: StudioFile | undefined, e: Entry): StudioFile => ({
+    ...f,
+    from: { ...fromEntry(e), of: was?.from?.of },
+    ...(was?.cover ? { cover: was.cover } : {}),
+  });
+  /** What the list says of these files, over what's here of them; `fetch`: the ones whose newer drawing has to come. */
+  const says = (here: Side, entries: Entry[], allHere: (f: StudioFile) => boolean): { files: StudioFile[]; fetch: Entry[] } => {
+    const mine = new Map(here.files.map((f) => [f.id, f]));
+    const files: StudioFile[] = [];
+    const fetch: Entry[] = [];
+    for (const e of entries) {
+      const f = mine.get(e.id);
+      const at = entryAt(e);
+      if (f?.arriving) {
+        files.push({ ...waiting(withNotes({ source: '' }, e), f, e), arriving: true });
+        continue;
+      }
+      const over = Math.max(at, e.notedAt ?? 0) <= Math.max(here.gone[e.id] ?? 0, list.gone[e.id] ?? 0);
+      const want = f ? at > drawnAt(f) || (at !== base[e.id] && at !== drawnAt(f)) : !over;
+      if (!want) {
+        if (f) files.push(allHere(f) ? withNotes(f, e) : waiting(withNotes(f, e), f, e));
+        continue;
+      }
+      if (present && !present.has(e.drive)) continue; // gone from Drive: what's here stays, and goes up again
+      if (f) fetch.push(e);
+      else files.push({ ...waiting(withNotes({ source: '' }, e), f, e), arriving: true });
     }
-    if (present && !present.has(e.drive)) continue; // gone from Drive: what's here stays, and goes up again
-    fetch.push(e);
-    if (!f) files.push({ ...withNotes({ source: '' }, e), arriving: true });
-  }
-  let pulled = await mergeIn(owner, here, { files, projects: projectsFrom(list.projects, owner), gone: list.gone });
+    return { files, fetch };
+  };
+  // First without the drawings, to see which files something changes for (mostly none); then with those read whole.
+  const rows = await localRows(owner);
+  const whole = new Set(rows.files.filter((f) => f.whole).map((f) => f.id));
+  const light: Side = { ...rows, files: rows.files.map(lightFile) };
+  const { files: named, fetch } = says(light, list.files, (f) => whole.has(f.id));
+  const theirs = { projects: projectsFrom(list.projects, owner), gone: list.gone };
+  const m = mergeSides(light, { files: named, ...theirs }, Date.now() - TRASH_DAYS * 24 * HOUR, base);
+  const touched = new Set([...m.putFiles.map((f) => f.id), ...m.dropFiles, ...m.outdone.map((f) => f.id)]);
+  for (const id of [...Object.keys(light.gone), ...Object.keys(list.gone)]) touched.add(id);
+  const had = new Set(rows.files.map((f) => f.id));
+  const here = await localSide(
+    owner,
+    [...touched].filter((id) => had.has(id)),
+  );
+  const still = new Set(here.files.map((f) => f.id));
+  // (One deleted here meanwhile isn't brought back.)
+  const { files } = says(
+    here,
+    list.files.filter((e) => touched.has(e.id) && (!had.has(e.id) || still.has(e.id))),
+    isWhole,
+  );
+  let pulled = await mergeIn(owner, here, { files, ...theirs });
   onListed?.();
 
-  const left = [...fetch];
-  const next = () => {
-    const i = left.findIndex((e) => wanted.has(e.id));
-    return i >= 0 ? left.splice(i, 1)[0] : left.shift();
-  };
   let landed: StudioFile[] = [];
   let landing = Promise.resolve();
   const land = () =>
@@ -512,23 +614,16 @@ async function takeIn(owner: string, api: DriveApi, here: Side, list: List, pres
       if (!landed.length) return;
       const batch = landed;
       landed = [];
-      pulled += await mergeIn(owner, await localSide(owner), { files: batch, projects: [], gone: {} });
+      const ids = batch.map((f) => f.id);
+      pulled += await mergeIn(owner, await localSide(owner, ids), { files: batch, projects: [], gone: {} });
     }));
-  await Promise.all(
-    Array.from({ length: Math.min(4, left.length) }, async () => {
-      for (let e = next(); e !== undefined; e = next()) {
-        const blob = await api.read(e.drive);
-        const inside = blob && (await opened(blob).catch((x) => (x instanceof OldStudioError ? Promise.reject(x) : null)));
-        if (!inside) {
-          // Gone from Drive meanwhile: what was here stays (and goes up again); one only waited for is nothing.
-          if (!mine.has(e.id)) await dropArriving(owner, e.id);
-          continue;
-        }
-        landed.push(withNotes(inside, e));
-        void land();
-      }
-    }),
-  );
+  await few(fetch, async (e) => {
+    const blob = await api.read(e.drive);
+    const inside = blob && (await opened(blob).catch((x) => (x instanceof OldStudioError ? Promise.reject(x) : null)));
+    if (!inside) return; // gone from Drive meanwhile: what was here stays, and goes up again
+    landed.push(withNotes(inside, e));
+    void land();
+  });
   await land();
   return pulled;
 }

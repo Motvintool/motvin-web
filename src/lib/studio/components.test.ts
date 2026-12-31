@@ -170,8 +170,12 @@ describe('figma component picking and copying', () => {
   };
 
   it('double-click goes into a component that holds one group, to the shape clicked', () => {
-    const { source, select } = made();
+    // (Create component on a group makes the group itself the main, like Figma; this main was drawn holding a group.)
+    const source = nameLayers(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g data-mvs-symbol="k1" data-name="Component 1"><g><circle cx="6" cy="6" r="3"/><rect x="12" y="12" width="4" height="4"/></g></g></svg>',
+    );
     const doc = parseSvg(source);
+    const select = doc.shapes.map((n) => n.id);
     const circle = doc.shapes.find((n) => n.tag === 'circle')!;
     // One level at a time: the group inside, then the shape, then no further.
     const group = drillLayer(doc, select!, circle.id)!;

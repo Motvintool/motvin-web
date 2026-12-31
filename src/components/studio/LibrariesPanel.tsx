@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { bringLibraries } from '@/lib/studio/fileDown';
 import { getLibraries, listLibraries, onFilesChange, publishLibrary } from '@/lib/studio/files';
 import { emptyLibrary, libraryInfo, sameLibrary, type Library, type LibraryInfo } from '@/lib/studio/libraries';
 import { Section } from './EditPanel';
@@ -27,7 +28,10 @@ export function useLibraryNews(owner: string, used: Library[]): { fresh: Library
     let timer = 0;
     const look = () => {
       if (!ids) return setNews((n) => (n.fresh.length ? { fresh: [] } : n));
-      void getLibraries(owner, ids.split(','))
+      // (One published again on another computer, in a file never opened here: it comes down now.)
+      void bringLibraries(owner, ids.split(','), Object.fromEntries(used.map((u) => [u.id, u.at])))
+        .catch(() => {})
+        .then(() => getLibraries(owner, ids.split(',')))
         .then((now) => {
           if (!on) return;
           const fresh = now.filter((l) => used.some((u) => u.id === l.id && u.at < l.at && !sameLibrary(u, l)));
@@ -135,6 +139,11 @@ export function LibrariesPanel({
     }
   };
   const add = async (id: string) => {
+    try {
+      await bringLibraries(owner, [id]);
+    } catch (e) {
+      return onDone((e as Error).message);
+    }
     const [l] = await getLibraries(owner, [id]).catch(() => []);
     if (!l) return onDone('That library is gone');
     onUse([...used.filter((u) => u.id !== id), l]);

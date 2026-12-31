@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { blendSteps, halftone, offsetRings, sunburst } from './effects';
-import { parseSvg } from './svgDoc';
+import { attr, parseSvg } from './svgDoc';
 import { addLive, refreshLive } from './warp';
 
 const doc = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">\n  ${body}\n</svg>`;
@@ -84,5 +84,41 @@ describe('removing a live effect', () => {
     const d = removeLive(c.source, c.select!, 0);
     expect(d.source).not.toMatch(/data-mvs-live|data-mvs-made/);
     expect(parseSvg(d.source).error).toBeFalsy();
+  });
+});
+
+describe('effects on a group picked whole', () => {
+  it('puts a drop shadow on the nested group itself, like Figma, not on its parent or a new group', () => {
+    const src = doc(
+      '<g id="outer">\n    <rect id="bg" width="100" height="100" fill="#eee" />\n    <g id="inner">\n      <circle id="a" cx="30" cy="50" r="10" fill="#f00" />\n      <circle id="b" cx="70" cy="50" r="10" fill="#00f" />\n    </g>\n  </g>',
+    );
+    const d = parseSvg(src);
+    const inner = d.nodes.find((n) => attr(n, 'id') === 'inner')!;
+    const picked = d.shapes.filter((s) => s.parent === inner.id).map((s) => s.id);
+    const out = addLive(src, picked, { kind: 'soft', dx: 0, dy: 4, r: 2, color: '#000000', opacity: 0.25 });
+    const after = parseSvg(out.source);
+    expect(after.nodes.filter((n) => n.tag === 'g')).toHaveLength(2);
+    const g = after.nodes.find((n) => attr(n, 'id') === 'inner')!;
+    expect(out.source.slice(g.start, g.end)).toMatch(/^<g id="inner" data-mvs-live=/);
+    expect(out.source).not.toMatch(/<g id="outer" data-mvs-live/);
+    expect(out.select).toEqual(picked);
+  });
+
+  it('keeps the group picked after an effect that makes copies (long shadow)', () => {
+    const src = doc(
+      '<g id="pair">\n    <circle id="a" cx="30" cy="50" r="10" fill="#f00" />\n    <circle id="b" cx="70" cy="50" r="10" fill="#00f" />\n  </g>',
+    );
+    const d = parseSvg(src);
+    const picked = d.shapes.map((s) => s.id);
+    const out = addLive(src, picked, { kind: 'shadow', dx: 10, dy: 10, color: '#1d1442' });
+    const after = parseSvg(out.source);
+    expect(after.shapes.length).toBeGreaterThan(2);
+    const made = (id: number): boolean => {
+      for (let c: number | null = id; c !== null; c = after.nodes[c].parent) if (attr(after.nodes[c], 'data-mvs-made') !== undefined) return true;
+      return false;
+    };
+    const own = after.shapes.filter((s) => !made(s.id)).map((s) => s.id);
+    expect(out.select).toEqual(expect.arrayContaining(own));
+    expect(own).toHaveLength(2);
   });
 });

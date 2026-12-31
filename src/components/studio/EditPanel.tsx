@@ -747,8 +747,13 @@ function EditTab({
   // A pattern or a shader: what its row says.
   const fillMade = hasSel && fill !== MIXED ? madeText(doc, doc.nodes[paintIds[0]], 'fill') : null;
   const strokeMade = hasSel && stroke !== MIXED ? madeText(doc, doc.nodes[paintIds[0]], 'stroke') : null;
-  const opacity = shared('opacity', '1');
-  const blend = sharedBlend(doc, targets);
+  // Opacity, blend and Visible are the layer's own, like Figma's: a group picked whole reads and changes its own,
+  // not its shapes'.
+  const fadeIds = hasSel ? pickedLayers(doc, selection.ids).map((n) => n.id) : targets;
+  const fadeShared = new Set(fadeIds.map((id) => inherited(doc, doc.nodes[id], 'opacity') ?? '1'));
+  const opacity = fadeShared.size === 1 ? [...fadeShared][0] : MIXED;
+  const setFade = (v: string | null, key: string | null) => apply((src) => setAttrsOn(src, fadeIds, { opacity: v }), key);
+  const blend = sharedBlend(doc, fadeIds);
   // Boolean groups, like Figma: the group picked whole hides as one (on the group); its own shapes are never drawn,
   // so for them Visible means "used in the result" (the layer eye does the same).
   const boolParts = !!boolG && !boolWhole;
@@ -757,13 +762,13 @@ function EditTab({
       paint.loose.every((i) => inherited(doc, doc.nodes[i], 'visibility') !== 'hidden')
     : boolParts
       ? selection.ids.every((i) => attr(doc.nodes[i], BOOL_OFF_ATTR) !== 'true')
-      : shared('visibility', 'visible') !== 'hidden';
+      : fadeIds.every((id) => (inherited(doc, doc.nodes[id], 'visibility') ?? 'visible') !== 'hidden');
   const setVisible = (on: boolean) =>
     boolWhole
       ? apply((src) => setAttrsOn(src, [...paint.groups, ...paint.loose], { visibility: on ? null : 'hidden' }))
       : boolParts
         ? apply((src) => setAttrsOn(src, selection.ids, { [BOOL_OFF_ATTR]: on ? null : 'true' }))
-        : set({ visibility: on ? null : 'hidden' });
+        : apply((src) => setAttrsOn(src, fadeIds, { visibility: on ? null : 'hidden' }));
 
   const label = root ? (attr(root, 'aria-label') ?? '') : '';
 
@@ -2339,7 +2344,7 @@ function EditTab({
                     min={0}
                     max={100}
                     step={1}
-                    onChange={(v) => set({ opacity: v >= 100 ? null : fmt(clamp(v, 0, 100) / 100, 2) }, 'opacity')}
+                    onChange={(v) => setFade(v >= 100 ? null : fmt(clamp(v, 0, 100) / 100, 2), 'opacity')}
                   />
                   <input
                     type="range"
@@ -2349,14 +2354,14 @@ function EditTab({
                     step={0.05}
                     value={numOr(opacity, 1)}
                     aria-label="Opacity"
-                    onChange={(e) => set({ opacity: Number(e.target.value) >= 1 ? null : e.target.value }, 'opacity')}
+                    onChange={(e) => setFade(Number(e.target.value) >= 1 ? null : e.target.value, 'opacity')}
                   />
                 </>,
               )}
             </Row>
             {hasSel && (
               <Row label="Blend">
-                <BlendPick value={blend} onChange={(m) => apply((src) => setBlendMode(src, targets, m), null)} />
+                <BlendPick value={blend} onChange={(m) => apply((src) => setBlendMode(src, fadeIds, m), null)} />
               </Row>
             )}
             {/* (A mask layer is used, not drawn: it has nothing to show or hide.) */}

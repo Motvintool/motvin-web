@@ -4,7 +4,8 @@ import { parsePath, serializePath, type Point, type Segment } from './pathData';
 import { joinEnds, type EndRef } from './points';
 import { applyEdits, attr, LOCK_ATTR, nameOf, parseSvg, removeAttrEdit, setAttrEdit, type SvgNode } from './svgDoc';
 import { makeSymbol } from './symbols';
-import type { StudioFile, StudioFrame, StudioPage } from './files';
+import type { StudioFile, StudioPage } from './files';
+import { firstPageOf } from './firstPage';
 import { normalizePath } from './vector';
 
 /** Figma's smaller menu commands: rotate by a quarter, pack, unlock all, delete a point leaving a gap, smooth join… */
@@ -246,22 +247,14 @@ export function stepPage(pages: StudioPage[], open: string, back: boolean): stri
   return real[real.findIndex((p) => p.id === open) + (back ? -1 : 1)]?.id ?? null;
 }
 
-/** The artboard a file shows in My files: the one set as its thumbnail (Figma's Set as thumbnail), else its first. */
-export function thumbSource(f: Pick<StudioFile, 'source' | 'frames' | 'pages' | 'thumbId'>): string {
-  if (!f.thumbId) return f.source;
-  const all: StudioFrame[] = [...(f.frames ?? []), ...(f.pages ?? []).flatMap((p) => p.frames)];
-  return all.find((x) => x.id === f.thumbId)?.source ?? f.source;
-}
-
 /** A colour and nothing else (a file from elsewhere could say anything here). */
 const plainColour = (c: string | undefined) => (c && /^(#[0-9a-f]{3,8}|(rgb|hsl)a?\([\d.,%\s/]+\))$/i.test(c) ? c : null);
 
-/** The background of a file's page: the one its thumbnail is on, else the one it was left on. Null: the theme's. */
+/** The background of the page a file's picture shows: the one its thumbnail is on, else the first. Null: the theme's. */
 export function thumbBg(f: Pick<StudioFile, 'frames' | 'pages' | 'pageId' | 'thumbId'>): string | null {
-  const open = f.pages?.find((p) => p.id === f.pageId) ?? f.pages?.[0];
   // (The page it was left on keeps its artboards in the file's own `frames`.)
-  const on = f.thumbId && !f.frames?.some((x) => x.id === f.thumbId) ? f.pages?.find((p) => p.frames.some((x) => x.id === f.thumbId)) : open;
-  return plainColour((on ?? open)?.bg);
+  const on = f.thumbId && f.pages?.find((p) => (p.id === f.pageId ? f.frames : p.frames)?.some((x) => x.id === f.thumbId));
+  return plainColour((on || firstPageOf(f))?.bg);
 }
 
 /**

@@ -1392,7 +1392,9 @@ function isOval(d: string, [cx, cy]: Point, rx: number, ry: number): boolean {
 
 /** The icon's exported size in pixels (its width/height, else its viewBox), for placing it on the canvas. */
 export function iconSize(source: string): { w: number; h: number } {
-  const doc = parseSvg(source);
+  // (A big drawing isn't read through for it: its opening tag says it.)
+  const tag = source.length > 20_000 ? /^\s*<svg\b(?:[^<>"']|"[^"<]*"|'[^'<]*')*>/.exec(source)?.[0] : undefined;
+  const doc = parseSvg(tag && !tag.endsWith('/>') ? `${tag}</svg>` : source);
   const [, , vw, vh] = viewBoxOf(doc);
   const w = (doc.root && parseFloat(attr(doc.root, 'width') ?? '')) || vw || 24;
   const h = (doc.root && parseFloat(attr(doc.root, 'height') ?? '')) || (vw ? (w * vh) / vw : w);

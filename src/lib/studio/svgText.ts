@@ -1,6 +1,7 @@
 import type { Font } from 'opentype.js';
 import { applyEdits, attr, keepAttr, parseSvg, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
 import { readStyle } from './fontNames';
+import { plainColours } from './plainColours';
 import { DEFAULT_TEXT, LOGO_FONTS, lineMetrics, layoutText, listFonts, loadFont, textMarkup, type LogoFont, type LogoText } from './text';
 import { parseTransform } from './transform';
 
@@ -218,7 +219,9 @@ function textsOf(doc: SvgDoc): Found[] {
  * The SVG with its texts made into Motvin text (each in its own place in the layers). Fonts are loaded first;
  * `read` and `own` stand in for the font files and the person's own fonts (tests).
  */
-export async function textToLayers(svg: string, opts: { read?: (file: string) => Promise<ArrayBuffer>; own?: LogoFont[] } = {}): Promise<string> {
+export async function textToLayers(raw: string, opts: { read?: (file: string) => Promise<ArrayBuffer>; own?: LogoFont[] } = {}): Promise<string> {
+  // Everything from another app comes through here: its colours become the editor's own (hex + opacity) first.
+  const svg = plainColours(raw);
   if (!hasSvgText(svg)) return svg;
   const doc = parseSvg(svg);
   const found = textsOf(doc);

@@ -1,4 +1,4 @@
-import { duplicateNodes, rotateNodes, selectionBounds, shapesWithin, translateNodes, type EditResult } from './edit';
+import { duplicateNodes, pickedLayers, rotateNodes, selectionBounds, shapesWithin, translateNodes, type EditResult } from './edit';
 import { fmt } from './pathData';
 import { shapeBounds } from './shapes';
 import { DESC_ATTR, LINK_ATTR, ORDER_ATTR, SET_ATTR, SET_NAME, SET_NOTES, SLOT_ATTR, SLOT_OWN, SWAPS_ATTR, TURN_ATTR } from './variantNotes';
@@ -56,6 +56,18 @@ export function makeSymbol(source: string, ids: number[], taken: Iterable<string
   let k = 1;
   while (names.has(`Component ${k}`)) k++;
   const key = newComponentKey();
+  // Like Figma's Create component on a group: the group itself becomes the main (keeping its name), no new wrapper.
+  const layer = pickedLayers(doc, ids);
+  const plain = (n: SvgNode) => n.tag === 'g' && ['data-mvs-bool', INSTANCE_ATTR, MADE_ATTR].every((a) => attr(n, a) === undefined);
+  if (nodes.length === 1 && layer.length === 1 && layer[0].id === nodes[0].id && plain(nodes[0])) {
+    const g0 = nodes[0];
+    const edits: TextEdit[] = [setAttrEdit(g0, SYMBOL_ATTR, key)];
+    if (attr(g0, 'data-name') === undefined) edits.push(setAttrEdit(g0, 'data-name', `Component ${k}`));
+    const next = applyEdits(source, edits);
+    const after = parseSvg(next);
+    const g = after.nodes.find((n) => attr(n, SYMBOL_ATTR) === key);
+    return { source: next, select: g ? shapesWithin(after, g) : ids };
+  }
   const first = nodes[0];
   const indent = source.slice(source.lastIndexOf('\n', first.start - 1) + 1, first.start).match(/^\s*/)?.[0] ?? '  ';
   const inner = nodes.map((n) => indent + '  ' + source.slice(n.start, n.end)).join('\n');
@@ -375,6 +387,13 @@ function straightInner(source: string, doc: SvgDoc, n: SvgNode): string {
   return out;
 }
 
+const mastersKept = new WeakMap<object, Masters>();
+/** An artboard's main components, looked for once (a changed artboard is a new object): a big file isn't read through at every edit. */
+export function mastersIn(frame: { source: string }): Masters {
+  let m = mastersKept.get(frame);
+  if (!m) mastersKept.set(frame, (m = mastersOf(frame.source)));
+  return m;
+}
 export function mastersOf(source: string): Masters {
   const out: Masters = new Map();
   if (!source.includes(SYMBOL_ATTR)) return out;

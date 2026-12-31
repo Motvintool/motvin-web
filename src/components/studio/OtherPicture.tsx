@@ -59,18 +59,66 @@ function watch(el: Element, near: () => void): () => void {
   return () => watcher?.unobserve(el);
 }
 
+/** A drawing of more letters than this is big: thousands of shapes. */
+export const BIG_PICTURE = 60_000;
+/** Zooming is over once the size stayed the same this long. */
+const SETTLE_MS = 160;
+/** Then the big ones are drawn sharp one after another, this far apart, so the canvas keeps moving. */
+const APART_MS = 24;
+let sharpAt = 0;
+
+/**
+ * Like the open artboard's drawing: while zooming, the graphics card scales the picture that's there, and it's drawn
+ * sharp at the new size once the zoom stops. (Drawing 24 artboards of 2,000 shapes at every step made zooming lag.)
+ */
+function useStill(w?: number, h?: number): CSSProperties | null {
+  const [size, setSize] = useState({ w, h });
+  useEffect(() => {
+    if (size.w === w && size.h === h) return;
+    let late: ReturnType<typeof setTimeout>;
+    const settled = setTimeout(() => {
+      const now = performance.now();
+      sharpAt = Math.max(now, sharpAt + APART_MS);
+      late = setTimeout(() => setSize({ w, h }), sharpAt - now);
+    }, SETTLE_MS);
+    return () => {
+      clearTimeout(settled);
+      clearTimeout(late);
+    };
+  }, [size, w, h]);
+  if (!w || !h) return null;
+  const at = size.w && size.h ? { w: size.w, h: size.h } : { w, h };
+  // (right and bottom off, or they'd set the size; a layer of its own, so scaling it redraws nothing.)
+  return {
+    right: 'auto',
+    bottom: 'auto',
+    width: at.w,
+    height: at.h,
+    maxWidth: 'none',
+    transformOrigin: '0 0',
+    transform: at.w === w && at.h === h ? 'none' : `scale(${w / at.w}, ${h / at.h})`,
+    willChange: 'transform',
+  };
+}
+
 export const OtherPicture = memo(function OtherPicture({
   source,
   ink,
   draw,
+  w,
+  h,
   style,
 }: {
   source: string;
   ink: string;
   /** The picture's address (the same function each time). */
   draw: (source: string, ink: string) => string;
+  /** A big drawing's size on screen: see `useStill`. Not given for a small one, which is quick to draw at every size. */
+  w?: number;
+  h?: number;
   style?: CSSProperties;
 }) {
+  const still = useStill(w, h);
   const [shown, setShown] = useState(room);
   const spot = useRef<HTMLSpanElement | null>(null);
   const turn = useRef<(() => void) | null>(null);
@@ -102,6 +150,8 @@ export const OtherPicture = memo(function OtherPicture({
   useEffect(() => () => turn.current?.(), []);
   const src = useMemo(() => (shown ? draw(source, ink) : ''), [shown, draw, source, ink]);
   if (!shown) return <span ref={spot} style={{ position: 'absolute', inset: 0 }} aria-hidden="true" />;
-  // eslint-disable-next-line @next/next/no-img-element -- an inline SVG preview, not a photo
-  return <img src={src} style={style} alt="" draggable={false} onLoad={() => turn.current?.()} onError={() => turn.current?.()} />;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element -- an inline SVG preview, not a photo
+    <img src={src} style={still ? { ...style, ...still } : style} alt="" draggable={false} onLoad={() => turn.current?.()} onError={() => turn.current?.()} />
+  );
 });

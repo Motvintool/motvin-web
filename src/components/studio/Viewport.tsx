@@ -46,7 +46,7 @@ import { FreeHover } from './FreeHover';
 import { layerHover, noLayerHover, subscribeLayerHover } from './layerHover';
 import { useHoverGuard } from './useHoverGuard';
 import type { TypingState } from './TextTyping';
-import { OtherPicture } from './OtherPicture';
+import { BIG_PICTURE, OtherPicture } from './OtherPicture';
 import type { Reference } from '@/lib/studio/reference';
 import {
   isBoolSource,
@@ -120,6 +120,8 @@ type Props = {
   toCanvasRef?: RefObject<((clientX: number, clientY: number) => Point) | null>;
   /** The page's canvas colour (Figma's page background); the theme's when unset. */
   canvasBg?: string;
+  /** The page being opened is still coming down from Google Drive. */
+  waiting?: boolean;
   /** Layers in other artboards picked along with the ones here, by artboard. */
   matched?: Map<string, number[]> | null;
   /** Cropping a picture: the whole picture, faint, behind the window (see StudioCanvas). */
@@ -330,6 +332,7 @@ export function Viewport({
   onStartFree,
   toCanvasRef,
   canvasBg,
+  waiting,
   matched,
   cropGhost = null,
   onCropScale,
@@ -2303,6 +2306,11 @@ export function Viewport({
 
   return (
     <div className="mvs-stage" style={canvasBg ? ({ '--mvs-stage': canvasBg } as CSSProperties) : undefined}>
+      {waiting && (
+        <div className="mvs-page-wait" role="status" aria-label="Loading page">
+          <span />
+        </div>
+      )}
       {zKey && (
         <div
           className={`mvs-zoom-tool${zKey === 'out' ? ' is-out' : ''}`}
@@ -2632,6 +2640,7 @@ export function Viewport({
                         source={roomy ? roomy.src : fill ? f.source.replace(` ${FRAME_FILL}="${fill}"`, '') : f.source}
                         ink={ink}
                         draw={roomy ? asIs : svgImage}
+                        {...(f.source.length > BIG_PICTURE ? { w: f.w * pxOnScreen + 2 * spill, h: f.h * pxOnScreen + 2 * spill } : {})}
                         style={
                           spill
                             ? { left: -spill, top: -spill, width: f.w * pxOnScreen + 2 * spill, height: f.h * pxOnScreen + 2 * spill, maxWidth: 'none' }

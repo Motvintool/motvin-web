@@ -13,7 +13,6 @@ import {
   stepPage,
   swapForPicture,
   thumbBg,
-  thumbSource,
   unlockAll,
 } from './commands';
 import { selectionBounds } from './edit';
@@ -108,13 +107,6 @@ it('steps through artboards in reading order, and pages past dividers', () => {
   expect(stepPage(pages, '1', false)).toBe('3');
   expect(stepPage(pages, '3', true)).toBe('1');
   expect(stepPage(pages, '3', false)).toBeNull();
-});
-
-it('shows the artboard set as thumbnail, else the first', () => {
-  const frame = { id: 'b', name: 'B', source: 'two', x: 0, y: 0 };
-  expect(thumbSource({ source: 'one', frames: [frame], thumbId: 'b' })).toBe('two');
-  expect(thumbSource({ source: 'one', frames: [frame], thumbId: 'gone' })).toBe('one');
-  expect(thumbSource({ source: 'one', pages: [{ id: 'p', name: 'P', frames: [frame] }], thumbId: 'b' })).toBe('two');
 });
 
 it('a file’s card has the background of the page its picture is on', () => {

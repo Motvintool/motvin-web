@@ -489,6 +489,12 @@ export function liveGroupOf(doc: SvgDoc, ids: number[]): SvgNode | null {
   return groups.length && groups.every((g) => g && g === groups[0]) ? groups[0] : null;
 }
 
+/** The layer's own shapes (not the made copies of its effects): what stays picked after an effect is added. */
+function ownShapesWithin(doc: SvgDoc, node: SvgNode): number[] {
+  const own = shapesWithin(doc, node).filter((id) => !insideMade(doc, doc.nodes[id]));
+  return own.length ? own : shapesWithin(doc, node);
+}
+
 /** Wraps the picked shapes in a live group with `effect` (or adds the effect to the live group picked). */
 export function addLive(source: string, ids: number[], effect: LiveEffect): EditResult {
   const doc = parseSvg(source);
@@ -504,8 +510,9 @@ export function addLive(source: string, ids: number[], effect: LiveEffect): Edit
         (e.kind === 'mirror' && effect.kind === 'mirror' && e.axis !== effect.axis),
     );
     const next = refreshLive(applyEdits(source, [setAttrEdit(one, LIVE_ATTR, liveValue([...list, effect]))]));
-    const g = parseSvg(next).nodes[one.id];
-    return { source: next, select: g ? shapesWithin(parseSvg(next), g) : ids };
+    const after = parseSvg(next);
+    const g = after.nodes[one.id];
+    return { source: next, select: g ? ownShapesWithin(after, g) : ids };
   }
   // A pick inside a group (its shapes) wraps the whole top group.
   const top = (id: number) => {
@@ -519,19 +526,26 @@ export function addLive(source: string, ids: number[], effect: LiveEffect): Edit
     .sort((a, b) => a.start - b.start);
   if (!nodes.length) return { source, select: ids };
   // Like Figma, an effect belongs to the layer: one shape takes a filter effect (drop shadow, blur, glow, grain)
-  // itself, and one plain group takes any effect itself. No new group, and the selection stays as it was.
+  // itself, and one plain group picked whole (nested or not) takes any effect itself. No new group, and the
+  // selection stays as it was.
   const lone = ids.length === 1 ? doc.nodes[ids[0]] : undefined;
   const plainGroup = (n: SvgNode) =>
     n.tag === 'g' && ['data-mvs-bool', 'data-mvs-symbol', 'data-mvs-instance', MADE_ATTR].every((k) => attr(n, k) === undefined);
   const filterKind = FILTER_KINDS.has(effect.kind) || effect.kind === 'backdrop' || effect.kind === 'glass';
-  const owner = lone && SHAPE_TAGS.has(lone.tag) && filterKind && !insideMade(doc, lone) ? lone : nodes.length === 1 && plainGroup(nodes[0]) ? nodes[0] : null;
+  const layers = pickedLayers(doc, ids);
+  const owner =
+    lone && SHAPE_TAGS.has(lone.tag) && filterKind && !insideMade(doc, lone) ? lone : layers.length === 1 && plainGroup(layers[0]) ? layers[0] : null;
   if (owner) {
     const next = refreshLive(applyEdits(source, [setAttrEdit(owner, LIVE_ATTR, liveValue([effect]))]));
-    return { source: next, select: ids };
+    // The made copies (a long shadow's, an extrusion's) go in before the layer's own shapes and shift their ids: the
+    // pick is the layer's shapes as they are now (the made ones are left out of a selection), so it stays picked.
+    const after = parseSvg(next);
+    const same = after.nodes.find((n) => n.tag === owner.tag && n.start === owner.start);
+    return { source: next, select: same ? ownShapesWithin(after, same) : ids };
   }
   // Several layers: a layer effect goes on each of them, like Figma's (they stay where they are, no group made).
-  if (nodes.length > 1 && filterKind && nodes.every((n) => (SHAPE_TAGS.has(n.tag) && !insideMade(doc, n)) || plainGroup(n))) {
-    const edits = nodes.map((n) =>
+  if (layers.length > 1 && filterKind && layers.every((n) => (SHAPE_TAGS.has(n.tag) && !insideMade(doc, n)) || plainGroup(n))) {
+    const edits = layers.map((n) =>
       setAttrEdit(
         n,
         LIVE_ATTR,

@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { InlineScript } from '@/components/shared/InlineScript';
 import { StudioThemeSync } from '@/components/studio-home/StudioThemeSync';
+import { SHOWN_SCRIPT } from '@/lib/studio/shown';
 import { THEME_SCRIPT } from '@/lib/studio/theme-script';
 import '@/styles/theme.css';
 import '@/styles/studio-theme.css';
@@ -20,8 +21,8 @@ export const metadata: Metadata = {
 export default function StudioLayout({ children }: { children: ReactNode }) {
   return (
     <>
-      {/* Sets the Studio's light or dark theme before the first paint (full loads); StudioThemeSync keeps it after. */}
-      <InlineScript html={THEME_SCRIPT} />
+      {/* Sets the Studio's light or dark theme, and how many grey cards to show, before the first paint (full loads); StudioThemeSync keeps the theme after. */}
+      <InlineScript html={THEME_SCRIPT + ';' + SHOWN_SCRIPT} />
       <StudioThemeSync />
       {children}
     </>

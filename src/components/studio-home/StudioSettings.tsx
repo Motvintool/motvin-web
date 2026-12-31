@@ -16,6 +16,7 @@ import {
   writeSettings,
   type StudioSettings as Settings,
 } from '@/lib/studio/files';
+import { bringEverything } from '@/lib/studio/fileDown';
 import { backupToDrive, connectDrive, disconnectDrive, driveAvailable } from '@/lib/studio/google';
 import { ConfirmDialog, DriveLogo, formatBytes, timeAgo, Toast, useDriveState, useNow, useSignOut, useToast, type ConfirmRequest } from './common';
 import { StudioShell } from './StudioShell';
@@ -78,6 +79,8 @@ export function StudioSettings({ owner }: { owner: string }) {
   };
 
   const downloadBackup = async () => {
+    // (Files never opened on this computer are in the backup too.)
+    await bringEverything(owner);
     const backup = await exportBackup(owner);
     const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
     const a = Object.assign(document.createElement('a'), { href: url, download: `motvin-studio-backup-${new Date().toISOString().slice(0, 10)}.json` });

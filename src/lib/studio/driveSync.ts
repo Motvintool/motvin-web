@@ -307,6 +307,29 @@ export function driveKnown(owner: string): boolean {
   return answered.has(owner);
 }
 
+/** Accounts Motvin's server answered for in this browser, ever: a refresh needn't wait for it again. */
+const ASKED_KEY = 'mvs-drive-asked';
+const askedBefore = () => {
+  const v = read<string[]>(ASKED_KEY);
+  return Array.isArray(v) ? v : [];
+};
+function setAnswered(owner: string) {
+  answered.add(owner);
+  try {
+    const before = askedBefore();
+    if (!before.includes(owner)) localStorage.setItem(ASKED_KEY, JSON.stringify([...before, owner]));
+  } catch {
+    /* no storage: asked again next time */
+  }
+}
+
+/** Whether this browser was used with the account before (its files are here), so pages open without asking the server first. */
+export function driveMet(owner: string): boolean {
+  if (answered.has(owner)) return true;
+  const link = readLink();
+  return (link?.owner === owner && Boolean(link.last || link.listed)) || askedBefore().includes(owner);
+}
+
 /**
  * Connect once, every computer: Drive connected through Motvin's server shows up here by itself (and syncs your
  * files in), and one disconnected on another computer goes here too. Asked once per page load.
@@ -319,7 +342,7 @@ async function checkServer(owner: string) {
     const asked = Date.now();
     const status = await driveServerStatus();
     if (!status.configured) {
-      answered.add(owner);
+      setAnswered(owner);
       emit();
       return;
     }
@@ -338,7 +361,7 @@ async function checkServer(owner: string) {
       // (A link made while asking, by signing in with Drive, is newer than this answer.)
       forgetDrive();
     }
-    answered.add(owner);
+    setAnswered(owner);
     emit();
   } catch {
     checked.delete(owner); // offline or signed out: ask again next time

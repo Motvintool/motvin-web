@@ -14,6 +14,7 @@ import {
   type Opportunity,
   type PerformanceReport,
 } from '@/lib/studio/performance';
+import { tabMemory } from '@/lib/studio/tabMemory';
 
 type TestResult = { source: string; open: number; draw: number; gzip: number | null };
 
@@ -63,12 +64,6 @@ async function runTest(svg: string): Promise<Omit<TestResult, 'source'>> {
 }
 
 const ms = (v: number) => (v < 10 ? `${v.toFixed(1)} ms` : `${Math.round(v)} ms`);
-
-/** The whole tab's memory right now, where the browser tells it (Chrome). */
-function tabMemory(): { used: number; limit: number } | null {
-  const m = (performance as Performance & { memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
-  return m && m.jsHeapSizeLimit ? { used: m.usedJSHeapSize, limit: m.jsHeapSizeLimit } : null;
-}
 
 const pct = (share: number) => `${share < 0.1 ? (share * 100).toFixed(1) : Math.round(share * 100)}%`;
 

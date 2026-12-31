@@ -25,8 +25,9 @@ export type Merge = {
 /** What a file is filed under, apart from what's in it. */
 export const NOTES = ['name', 'projectId', 'trashedAt', 'favourite', 'tool', 'thumbId'] as const;
 
-export const drawnAt = (f: StudioFile) => Math.max(f.updatedAt, f.savedAt ?? 0);
-export const lastAt = (f: StudioFile) => Math.max(drawnAt(f), f.notedAt ?? 0);
+type Times = Pick<StudioFile, 'updatedAt' | 'savedAt' | 'notedAt'>;
+export const drawnAt = (f: Times) => Math.max(f.updatedAt, f.savedAt ?? 0);
+export const lastAt = (f: Times) => Math.max(drawnAt(f), f.notedAt ?? 0);
 export const projectAt = (p: StudioProject) => Math.max(p.createdAt, p.notedAt ?? 0);
 
 /** What something holds, whatever order it's in and however "nothing" is written; two that hold the same read the same. */
@@ -51,6 +52,9 @@ function mergeFile(here: StudioFile, there: StudioFile): StudioFile {
     if (noted[k] === undefined) delete next[k];
     else Object.assign(next, { [k]: noted[k] });
   }
+  // (Where the rest of it is: as Drive's list says now. Its picture stays until a new one comes.)
+  if (next.from && there.from && drawnAt(here) === drawnAt(there)) next.from = there.from;
+  if (next.from && !next.cover && here.cover) next.cover = here.cover;
   if (noted.notedAt) next.notedAt = noted.notedAt;
   else delete next.notedAt;
   // Drawn on after it went to Trash on another computer: it's still in use.
@@ -104,14 +108,14 @@ export function mergeSides(here: Side, there: Side, before = 0, base: Record<str
     }
     delete gone[id]; // used again since, on another computer
     if (next.projectId && !kept.has(next.projectId)) next = { ...next, projectId: null };
-    if (a && b && drawnAt(a) !== drawnAt(b)) {
+    if (a && b && !a.arriving && !b.arriving && drawnAt(a) !== drawnAt(b)) {
       const newer = drawnAt(b) > drawnAt(a);
       if (newer) out.redrawn.push(id);
       if (drawnAt(a) !== base[id] && drawnAt(b) !== base[id] && !sameDrawing(a, b)) out.outdone.push(newer ? a : b);
     }
     if (a && same(a, next)) continue;
     out.putFiles.push(next);
-    if (!a || (b && drawnAt(b) > drawnAt(a))) out.pulled++;
+    if (!a || (b && !b.arriving && drawnAt(b) > drawnAt(a))) out.pulled++;
   }
   return out;
 }

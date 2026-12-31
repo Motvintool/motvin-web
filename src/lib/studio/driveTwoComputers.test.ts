@@ -4,8 +4,8 @@ import { gunzipSync } from 'zlib';
 import type { StudioFile } from './files';
 
 /** Just enough of IndexedDB for files.ts, one per pretend computer. */
-function pretendDb() {
-  const tables: Record<string, Map<string, { id: string; owner: string }>> = { files: new Map(), projects: new Map() };
+function pretendDb(read: string[] = []) {
+  const tables: Record<string, Map<string, { id: string; owner: string }>> = { files: new Map(), projects: new Map(), pictures: new Map() };
   const ask = (work: () => unknown) => {
     const r = { result: undefined as unknown, error: null, onsuccess: null as null | (() => void), onerror: null };
     queueMicrotask(() => {
@@ -15,16 +15,19 @@ function pretendDb() {
     return r;
   };
   const objectStore = (name: string) => ({
-    get: (id: string) => ask(() => structuredClone(tables[name].get(id))),
+    get: (id: string) => ask(() => (name === 'files' && id[0] !== '~' && read.push(id), structuredClone(tables[name].get(id)))),
     put: (v: { id: string; owner: string }) => ask(() => void tables[name].set(v.id, structuredClone(v))),
     delete: (id: string) => ask(() => void tables[name].delete(id)),
-    index: () => ({ getAll: (owner: string) => ask(() => structuredClone([...tables[name].values()].filter((v) => v.owner === owner))) }),
+    index: () => ({
+      getAll: (owner: string) => ask(() => structuredClone([...tables[name].values()].filter((v) => v.owner === owner))),
+      getAllKeys: (owner: string) => ask(() => [...tables[name].values()].filter((v) => v.owner === owner).map((v) => v.id)),
+    }),
   });
   const transaction = () => {
     const tx = { objectStore, oncomplete: null as null | (() => void), onabort: null, onerror: null, error: null };
     // (Done once nothing asked in it is left, as the browser's is.)
     const settle = (n: number) => void (n ? queueMicrotask(() => settle(n - 1)) : tx.oncomplete?.());
-    settle(12);
+    settle(24);
     return tx;
   };
   return { open: () => ask(() => ({ transaction })) };
@@ -50,6 +53,7 @@ type Kept = { id: string; name: string; data: Buffer; mimeType?: string; parents
 const google = {
   files: [] as Kept[],
   asked: [] as string[],
+  pictures: [] as string[],
   /** Runs once, right after someone read the list. */
   meanwhile: null as null | (() => Promise<unknown>),
   /** The next answers, instead of the real thing. */
@@ -58,6 +62,8 @@ const google = {
 let ids = 0;
 const about = (f: Kept) => ({ ...f, data: undefined, md5Checksum: createHash('md5').update(f.data).digest('hex'), trashed: false });
 const named = (name: string) => google.files.filter((f) => f.name === name);
+/** (The files' pictures are counted apart.) */
+const asked = (what: string) => void (what.includes('.picture') ? google.pictures : google.asked).push(what);
 const mots = () => google.files.filter((f) => f.name.endsWith('.mot'));
 const inMot = (f: Kept) => JSON.parse(gunzipSync(f.data).toString()) as { file: Omit<StudioFile, 'owner'> };
 const list = () => JSON.parse(named('list')[0].data.toString()) as { files: { id: string; name: string; favourite?: boolean; drive: string }[]; needs: number };
@@ -79,7 +85,7 @@ async function pretendGoogle(address: string, init: RequestInit = {}): Promise<R
       google.files.push(f);
     }
     f.data = data;
-    google.asked.push(`save ${f.name}`);
+    asked(`save ${f.name}`);
     return Response.json(about(f));
   };
   if (url.pathname === '/session') return keep(waiting!.id, waiting!.meta, Buffer.from(await (init.body as Blob).arrayBuffer()));
@@ -108,8 +114,10 @@ async function pretendGoogle(address: string, init: RequestInit = {}): Promise<R
     return Response.json(about(f!));
   }
   if (url.searchParams.get('alt') === 'media') {
-    google.asked.push(`read ${f!.name}`);
-    const answer = new Response(new Uint8Array(f!.data));
+    const range = /bytes=(\d+)-(\d+)/.exec(new Headers(init.headers).get('Range') ?? '');
+    const data = range ? f!.data.subarray(Number(range[1]), Number(range[2]) + 1) : f!.data;
+    asked(`read ${f!.name}${range ? ` ${data.length} of ${f!.data.length}` : ''}`);
+    const answer = new Response(new Uint8Array(data), { status: range ? 206 : 200 });
     if (google.meanwhile && f!.name === 'list') {
       const run = google.meanwhile;
       google.meanwhile = null;
@@ -137,7 +145,8 @@ async function pretendGoogle(address: string, init: RequestInit = {}): Promise<R
 }
 
 async function computer(ME = 'me') {
-  const db = pretendDb();
+  const read: string[] = [];
+  const db = pretendDb(read);
   const kept = new Map<string, string>();
   const storage = {
     getItem: (k: string) => kept.get(k) ?? null,
@@ -167,9 +176,17 @@ async function computer(ME = 'me') {
   };
   return {
     on,
+    /** The files read whole, by id. */
+    read,
     sync: (asked = false) => on(async () => (await backupToDrive(ME, { silent: !asked })).pulled),
     syncTold: (onListed: () => void) => on(async () => (await backupToDrive(ME, { silent: true, onListed })).pulled),
-    want: (id: string) => on(async () => (await import('./driveFiles')).wantFirst(id)),
+    /** Clicks the file open: only what it opens on comes down. */
+    open: (id: string) => on(async () => (await import('./fileDown')).bringFile(ME, id)),
+    page: (id: string, ...pages: string[]) => on(async () => (await import('./fileDown')).bringPages(ME, id, pages.length ? pages : undefined)),
+    whole: (id: string) => on(async () => (await import('./fileDown')).wholeFile(ME, id)),
+    /** Opens every file, as if each was used on this computer. */
+    openAll: () => on(async () => (await import('./fileDown')).bringEverything(ME)),
+    covers: () => on(async (f) => (await import('./fileDown')).bringCovers(ME, (await f.listFiles({ owner: ME, scope: 'all' })).items)),
     link: (patch: object) => on(async () => (await import('./driveSync')).writeLink(patch)),
     leave: () => on(async () => backupToDrive(ME, { silent: true, leaving: true })),
     list: (scope: string) => on(async (f) => (await f.listFiles({ owner: ME, scope })).items.map((x) => x.name)),
@@ -182,6 +199,7 @@ describe('two computers and one Drive', () => {
     vi.stubGlobal('BroadcastChannel', undefined);
     google.files = [];
     google.asked = [];
+    google.pictures = [];
     google.meanwhile = null;
     google.refuse = [];
     fonts.here = [];
@@ -199,6 +217,7 @@ describe('two computers and one Drive', () => {
     const file = await a.on((f) => f.createFile(ME, { name: 'Star', source: '<svg/>' }));
     await a.sync();
     expect(await b.sync()).toBe(1);
+    await b.openAll();
     return { a, b, id: file.id };
   };
 
@@ -419,7 +438,8 @@ describe('two computers and one Drive', () => {
     const [root, data] = ['Motvin Studio', 'Studio data'].map((n) => named(n)[0].id);
     const inside = (p: string) => google.files.filter((f) => f.parents[0] === p).map((f) => f.name);
     expect(inside(root).sort()).toEqual(['Star.mot', 'Studio data', 'a-b- c.mot', 'test 1.mot']);
-    expect(inside(data).sort()).toEqual(['list']);
+    expect(inside(data).filter((n) => !n.endsWith('.picture'))).toEqual(['list']);
+    expect(inside(data).filter((n) => n.endsWith('.picture'))).toHaveLength(3);
     // (Settings and own fonts stay on the computer.)
     expect(named('Mine')).toHaveLength(0);
     expect(inMot(named('test 1.mot')[0]).file.frames).toHaveLength(1);
@@ -430,6 +450,7 @@ describe('two computers and one Drive', () => {
     const other = await a.on((f) => f.createFile(ME, { name: 'Moon', source: '<svg/>' }));
     await a.sync();
     await b.sync();
+    await b.openAll();
     google.asked = [];
     await a.on((f) => f.updateFile(ME, other.id, { source: '<svg id="2"/>' }));
     await a.sync();
@@ -546,6 +567,7 @@ describe('two computers and one Drive', () => {
     await a.on((f) => f.createFile(ME, { name: 'Moon', source: '<svg/>' }));
     await a.sync();
     await b.sync();
+    await b.openAll();
     const lose = (test: (f: Kept) => boolean) => (google.files = google.files.filter((f) => !test(f)));
     lose((f) => f.name === 'Star.mot'); // one file
     await a.sync(true);
@@ -669,36 +691,229 @@ describe('two computers and one Drive', () => {
     google.refuse = [no(403, 'domainPolicy')];
     await expect(a.sync(true)).rejects.toThrow('Your company blocks');
   }, 10_000);
-  it('a new computer gets the list first, then each file lands; a placeholder never goes up', async () => {
+  it('a new computer only gets the names and pictures; a file comes down when it’s opened, and stays', async () => {
     const { a, id } = await start();
-    await a.on((f) => f.createFile(ME, { name: 'Moon', source: '<svg id="moon"/>' }));
+    const moon = await a.on((f) => f.createFile(ME, { name: 'Moon', source: '<svg id="moon"/>' }));
     await a.sync();
     const c = await computer();
     google.asked = [];
-    let readsAtListed = -1;
-    await c.syncTold(() => {
-      readsAtListed = google.asked.filter((x) => /^read .*\.mot$/.test(x)).length;
-    });
-    expect(readsAtListed).toBe(0); // (the page knows the files before any drawing is fetched)
+    expect(await c.sync()).toBe(2);
+    await c.sync();
+    expect(google.asked.filter((x) => x.includes('.mot'))).toEqual([]);
     expect((await c.list('all')).sort()).toEqual(['Moon', 'Star']);
-    const star = await c.on((f) => f.getFile(ME, id));
-    expect(star!.arriving).toBeUndefined();
-    expect(star!.source).toBe('<svg/>');
-    expect(google.asked.filter((x) => x.startsWith('save'))).toEqual([]);
-    expect(mots()).toHaveLength(2);
-  });
-
-  it('a file opened before it came down is fetched first', async () => {
-    const { a } = await start();
-    const ids: string[] = [];
-    for (const n of [1, 2, 3, 4, 5, 6]) ids.push((await a.on((f) => f.createFile(ME, { name: `F${n}`, source: `<svg id="${n}"/>` }))).id);
-    await a.sync();
-    const c = await computer();
-    await c.want(ids[5]);
+    await c.covers();
+    expect(google.pictures.filter((x) => x.startsWith('read'))).toHaveLength(2);
+    expect((await c.on((f) => f.getFile(ME, moon.id)))!).toMatchObject({ arriving: true, source: '', cover: { source: '<svg id="moon"/>' } });
+    await c.covers();
+    expect(google.pictures.filter((x) => x.startsWith('read'))).toHaveLength(2); // (once each)
+    expect((await c.open(moon.id))!.source).toBe('<svg id="moon"/>');
+    expect(google.asked.filter((x) => x.includes('.mot'))).toEqual(['read Moon.mot']);
+    await c.open(moon.id);
+    expect(google.asked.filter((x) => x.includes('.mot'))).toEqual(['read Moon.mot']); // (it's here now)
+    const kept = (await c.on((f) => f.getFile(ME, moon.id)))!;
+    expect([kept.arriving, kept.from, kept.cover]).toEqual([undefined, undefined, undefined]);
     google.asked = [];
     await c.sync();
-    expect(google.asked.filter((x) => /^read .*\.mot$/.test(x))[0]).toBe('read F6.mot');
-    expect((await c.list('all')).sort()).toEqual(['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'Star']);
+    expect(google.asked).toEqual([]);
+    expect((await c.on((f) => f.getFile(ME, id)))!.arriving).toBe(true);
+    // Drawn on there: only the one opened here follows, the other's name and picture do.
+    await a.on((f) => f.updateFile(ME, moon.id, { source: '<svg id="moon2"/>' }));
+    await a.on((f) => f.updateFile(ME, id, { source: '<svg id="star2"/>' }));
+    await a.sync();
+    google.asked = [];
+    await c.sync();
+    expect(google.asked).toEqual(['read list', 'read Moon.mot']);
+    await c.covers();
+    expect((await c.on((f) => f.getFile(ME, id)))!.cover!.source).toBe('<svg id="star2"/>');
+    expect((await c.open(id))!.source).toBe('<svg id="star2"/>');
+    expect(versions).toEqual([]);
+  });
+
+  it('200 files: changing one sends only that one, and only that one is read whole, on both computers', async () => {
+    const a = await computer();
+    const made: StudioFile[] = [];
+    for (let i = 0; i < 200; i++) made.push(await a.on((f) => f.createFile(ME, { name: `File ${i}`, source: `<svg id="${i}"/>` })));
+    await a.sync();
+    expect(mots()).toHaveLength(200);
+    const b = await computer();
+    expect(await b.sync()).toBe(200);
+    await b.open(made[7].id);
+    await a.sync();
+    await b.sync();
+    a.read.length = b.read.length = google.asked.length = google.pictures.length = 0;
+    await a.on((f) => f.updateFile(ME, made[7].id, { source: '<svg id="new"/>' }));
+    await a.sync();
+    expect(new Set(a.read)).toEqual(new Set([made[7].id]));
+    expect(google.asked.filter((x) => x.includes('.mot')).every((x) => x.includes('File 7.mot'))).toBe(true);
+    expect(google.pictures.filter((x) => x.startsWith('save'))).toHaveLength(1);
+    await b.sync();
+    expect(new Set(b.read)).toEqual(new Set([made[7].id]));
+    expect((await b.on((f) => f.getFile(ME, made[7].id)))!.source).toBe('<svg id="new"/>');
+    // One never opened there: only its row and picture follow.
+    await a.on((f) => f.updateFile(ME, made[9].id, { source: '<svg id="other"/>', name: 'Nine' }));
+    await a.sync();
+    google.asked.length = 0;
+    await b.sync();
+    expect(google.asked).toEqual(['read list']);
+    expect(await b.list('all')).toContain('Nine');
+    expect(mots()).toHaveLength(200);
+    expect(google.files.filter((f) => f.name.endsWith('.picture'))).toHaveLength(200);
+  }, 20_000);
+
+  it('one never opened here can be named, starred, filed and thrown away here; its drawing is never touched', async () => {
+    const { a, id } = await start();
+    const c = await computer();
+    await c.sync();
+    const mot = mots()[0].id;
+    await c.on((f) => f.updateFile(ME, id, { name: 'Sun' }, { touch: false }));
+    await c.on((f) => f.setFavourite(ME, id, true));
+    await c.sync();
+    expect(mots().map((f) => [f.id, f.name])).toEqual([[mot, 'Sun.mot']]);
+    await a.sync();
+    expect(await a.list('favourites')).toEqual(['Sun']);
+    expect((await a.on((f) => f.getFile(ME, id)))!.source).toBe('<svg/>');
+    await c.on((f) => f.trashFile(ME, id));
+    await c.sync();
+    await a.sync();
+    expect(await a.list('trash')).toEqual(['Sun']);
+    await c.on((f) => f.deleteFileForever(ME, id));
+    await c.sync();
+    expect(mots()).toEqual([]);
+    expect(google.files.filter((f) => f.name.endsWith('.picture'))).toEqual([]);
+  });
+
+  it('saved again elsewhere just before it’s opened: the newer one opens; gone from Drive: it says so', async () => {
+    const { a, id } = await start();
+    const c = await computer();
+    await c.sync();
+    await a.on((f) => f.updateFile(ME, id, { source: '<svg id="new"/>' }));
+    await a.sync();
+    expect((await c.open(id))!.source).toBe('<svg id="new"/>');
+    const d = await computer();
+    await d.sync();
+    google.files = google.files.filter((f) => !f.name.endsWith('.mot'));
+    await expect(d.open(id)).rejects.toThrow('isn’t in Google Drive');
+    expect(await d.list('all')).toEqual([]);
+    await a.sync(true); // (a computer that has it puts it back)
+    await d.sync();
+    expect((await d.open(id))!.source).toBe('<svg id="new"/>');
+  });
+
+  it('nothing half here can be packed, copied or backed up', async () => {
+    const { id } = await start();
+    const c = await computer();
+    await c.sync();
+    const { packMot, packParts } = await import('./mot');
+    const f = (await c.on((f) => f.getFile(ME, id)))!;
+    await expect(packMot(f)).rejects.toThrow();
+    await expect(packParts(f)).rejects.toThrow();
+    expect(await c.on((x) => x.duplicateFile(ME, id))).toBeNull();
+    await expect(c.on((x) => x.exportBackup(ME))).rejects.toThrow();
+    await c.openAll();
+    expect((await c.on((x) => x.exportBackup(ME))).files).toHaveLength(1);
+  });
+
+  /* ------------------------------------------------------ pages of their own */
+
+  const frame = (id: string, extra = '') => ({ id, name: id, source: `<svg id="${id}">${extra}</svg>`, x: 0, y: 0 });
+  const paged = async () => {
+    const { a, b } = await start();
+    const f = await a.on((f) =>
+      f.createFile(ME, {
+        name: 'Book',
+        source: frame('one').source,
+        frames: [frame('one')],
+        pages: [
+          { id: 'p1', name: 'Page 1', frames: [] },
+          { id: 'p2', name: 'Page 2', frames: [frame('two', 'x'.repeat(5000))] },
+          { id: 'p3', name: 'Page 3', frames: [frame('three')] },
+        ],
+        pageId: 'p1',
+      }),
+    );
+    await a.sync();
+    const c = await computer();
+    await c.sync();
+    const get = (at: typeof a) => at.on((x) => x.getFile(ME, f.id)).then((x) => x!);
+    return { a, b, c, id: f.id, get };
+  };
+  const idsOf = (f: StudioFile) =>
+    f.pages!.map((p) => (p.away ? 'away' : p.id === f.pageId ? f.frames!.map((x) => x.id).join() : p.frames.map((x) => x.id).join()));
+
+  it('a file with pages opens on its first one; each other page comes down when it’s opened', async () => {
+    const { c, id, get } = await paged();
+    expect(list().needs).toBe(2); // (an older Studio leaves it alone, instead of taking it for broken)
+    google.asked = [];
+    expect(idsOf((await c.open(id))!)).toEqual(['one', 'away', 'away']);
+    const pages = await c.page(id, 'p3');
+    expect(pages.get('p3')!.map((x) => x.id)).toEqual(['three']);
+    expect(google.asked).toHaveLength(2);
+    expect(google.asked.every((x) => /^read Book\.mot \d+ of \d+$/.test(x))).toBe(true);
+    expect(idsOf(await get(c))).toEqual(['one', 'away', 'three']);
+    await c.page(id, 'p3');
+    expect(google.asked).toHaveLength(2);
+    // Looking at pages is no change: nothing goes up.
+    expect(await c.on(async () => (await import('./driveSync')).driveDue(ME))).toBe(false);
+    await c.sync();
+    expect(google.asked).toHaveLength(2);
+    await c.page(id);
+    const all = await get(c);
+    expect(idsOf(all)).toEqual(['one', 'two', 'three']);
+    expect(all.from).toBeUndefined();
+  });
+
+  it('drawn on with pages still in Drive: what goes up has every page', async () => {
+    const { a, c, id, get } = await paged();
+    const f = (await c.open(id))!;
+    await c.on((x) => x.updateFile(ME, id, { source: frame('new').source, frames: [frame('new')], pages: f.pages, pageId: 'p1' }));
+    await c.sync();
+    expect(idsOf(await get(c))).toEqual(['new', 'two', 'three']);
+    await a.sync();
+    expect(idsOf(await get(a))).toEqual(['new', 'two', 'three']);
+    expect((await get(a)).pages![1].frames[0].source.length).toBeGreaterThan(5000);
+    expect(mots().filter((m) => m.name === 'Book.mot')).toHaveLength(1);
+  });
+
+  it('an editor that hasn’t got a page yet never saves over the page', async () => {
+    const { c, id, get } = await paged();
+    const old = (await c.open(id))!.pages!; // (what the editor holds)
+    await c.page(id, 'p2');
+    await c.on((x) => x.updateFile(ME, id, { frames: [frame('new')], pages: old, pageId: 'p1' }));
+    expect(idsOf(await get(c))).toEqual(['new', 'two', 'away']);
+  });
+
+  it('drawn on both sides with pages still in Drive: no page is lost, the older drawing is in version history', async () => {
+    const { a, c, id, get } = await paged();
+    const f = (await c.open(id))!;
+    await a.on((x) => x.updateFile(ME, id, { frames: [frame('theirs')] }));
+    await c.on((x) => x.updateFile(ME, id, { frames: [frame('mine')], pages: f.pages }));
+    await a.sync(); // (the .mot this one's pages were in is gone now)
+    await c.sync();
+    expect(idsOf(await get(c))).toEqual(['mine', 'two', 'three']);
+    await a.sync();
+    expect(idsOf(await get(a))).toEqual(['mine', 'two', 'three']);
+    expect(versions.length).toBeGreaterThan(0);
+  });
+
+  it('put back in Drive under a new .mot: its pages are still found', async () => {
+    const { a, c, id, get } = await paged();
+    await c.open(id);
+    google.files = google.files.filter((f) => f.name !== 'Book.mot');
+    await a.sync(true);
+    expect((await c.page(id, 'p2')).get('p2')!.map((x) => x.id)).toEqual(['two']);
+    expect(idsOf(await get(c))).toEqual(['one', 'two', 'away']);
+  });
+
+  it('every page of a deleted list’s files comes back too', async () => {
+    const { id, get } = await paged();
+    google.files = google.files.filter((f) => f.name !== 'list');
+    const d = await computer();
+    await d.sync();
+    expect(idsOf(await get(d))).toEqual(['one', 'two', 'three']);
+    expect(list().needs).toBe(2);
+    const e = await computer();
+    await e.sync();
+    expect(idsOf((await e.open(id))!)).toEqual(['one', 'away', 'away']);
   });
 
   it('a placeholder a stopped sync left behind is fetched again, never sent', async () => {
@@ -710,7 +925,7 @@ describe('two computers and one Drive', () => {
     await a.link({ changedAt: 0 }); // (nothing waiting to go up, and the list in Drive unchanged: it still looks again)
     google.asked = [];
     await a.sync();
-    const back = (await a.on((f) => f.getFile(ME, id)))!;
+    const back = (await a.open(id))!;
     expect(back.arriving).toBeUndefined();
     expect(back.source).toBe('<svg/>');
     expect(google.asked.filter((x) => x.startsWith('save'))).toEqual([]);

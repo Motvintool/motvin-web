@@ -136,7 +136,7 @@ import { behind, OtherTiles, VideoFrame } from './FillCard';
 import { refreshPatterns, tileCopy } from '@/lib/studio/madeFill';
 import { onFontReady } from '@/lib/studio/fontNames';
 import type { AnyStyle, StyleKind, StyleTools } from './StylesUI';
-import { pasteAsInstances, rekeyMains, resetInstance, restoreMain, swapInstance, mastersOf, type Masters } from '@/lib/studio/symbols';
+import { pasteAsInstances, rekeyMains, resetInstance, restoreMain, swapInstance, mastersIn, mastersOf, type Masters } from '@/lib/studio/symbols';
 import { deleteOrHide, detachSymbol, duplicateOrInstance, mainOf, makeSymbol, placeInstance, refreshSymbols, symbolOf } from '@/lib/studio/symbols';
 import { GUIDES_ATTR, guidesValue } from '@/lib/studio/guides';
 import { blendSteps, fillOf, halftone, offsetRings, sunburst } from '@/lib/studio/effects';
@@ -170,6 +170,7 @@ import {
 } from '@/lib/studio/warp';
 import { imageAngle, shapeHandles, shapeToPathData } from '@/lib/studio/shapes';
 import { alignPoints, continueFrom, joinEnds, openEnds } from '@/lib/studio/points';
+import { fadeTo } from '@/lib/studio/pageFade';
 import { hidePictures, showPictures } from '@/lib/studio/pictureKeys';
 import { SIDE_ATTR, strokeReach } from '@/lib/studio/strokeSide';
 import { CODE_FORMATS, codeFor, componentName, exportSvg, fileHref, slugName, studioHref, type CodeFormat } from '@/lib/studio/share';
@@ -436,9 +437,15 @@ import { refreshSides } from '@/lib/studio/sides';
 import { SIDE_WIDTHS_ATTR } from '@/lib/studio/sideWidths';
 import { ShortcutsPanel } from './ShortcutsPanel';
 import { LibrariesPanel, LibrariesSection, useLibraryNews } from './LibrariesPanel';
+import { MemoryWarning } from './MemoryWarning';
 import { PerformancePanel } from './PerformancePanel';
 import { VersionHistory } from './VersionHistory';
 import { syncNow } from '@/lib/studio/driveSync';
+import { keyWithDown, nameInKey, renamedKey, saveKey } from '@/lib/studio/saveKey';
+import { bringPages, wholeFile } from '@/lib/studio/fileDown';
+import { opened } from '@/lib/studio/opened';
+import { noteOpenPage } from '@/lib/studio/openPage';
+import { usePageTitle } from '@/lib/studio/pageTitle';
 import { BEFORE_RESTORE, saveVersion, saveVersionIfNew, type FileVersion } from '@/lib/studio/versions';
 import { PanelResizer, useSavedPanelWidths } from './PanelResizer';
 import { highlight, SourceEditor, type Mark } from './SourceEditor';
@@ -581,6 +588,7 @@ type Snapshot = {
   libs?: Library[];
   pages?: StudioPage[];
   pageId?: string;
+  owed?: Owed[];
 };
 /**
  * Undo keeps each picture once: in a history step a picture's embedded data is a short key into this store, so a
@@ -648,8 +656,16 @@ async function textRestyler(style: TextStyle, frames: { source: string }[]): Pro
 }
 const freshHistory = () => ({ past: [] as Snapshot[], future: [] as Snapshot[], lastKey: null as string | null, lastAt: 0 });
 const newFrameId = () => `icon-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-/** What the file store keeps, as one string, to tell whether anything changed since the last save. */
-const saveKey = (fileName: string, frames: StudioFrame[], pages: StudioPage[], pageId: string) => JSON.stringify([fileName, frames, pages, pageId]);
+/** A change to every artboard of the file, still owed to pages that are only in Drive so far. */
+type Owed = (f: StudioFrame) => StudioFrame;
+/** A page with its artboards, if they came down from Drive since (with what was done to every artboard meanwhile). */
+function withDown(p: StudioPage, down: Map<string, StudioFrame[]>, owed: Owed[] = []): StudioPage {
+  const frames = p.away && down.get(p.id);
+  if (!frames) return p;
+  const { away: _away, ...rest } = p;
+  void _away;
+  return { ...rest, frames: owed.length ? frames.map((f) => owed.reduce((x, fn) => fn(x), f)) : frames };
+}
 /** Where the canvas is on screen (for the middle of the view). */
 const boxRefOfViewport = () => (typeof document === 'undefined' ? null : (document.querySelector('.mvs-viewport')?.getBoundingClientRect() ?? null));
 const newPageId = () => `page-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -747,9 +763,16 @@ const stageColour = () =>
     ? '#ffffff'
     : (asLetterColour(getComputedStyle(document.querySelector('.mvs-stage') ?? document.body).backgroundColor)?.slice(0, 7) ?? '#ffffff');
 
+const slotsKept = new WeakMap<StudioFrame, boolean>();
+/** Whether an artboard has slots, looked for once (this is asked at every step of a drag). */
+function hasSlot(f: StudioFrame): boolean {
+  let has = slotsKept.get(f);
+  if (has === undefined) slotsKept.set(f, (has = f.source.includes('data-mvs-slot')));
+  return has;
+}
 /** The instance's slot a dragged layer would go into: components' own main layers and parts of instances don't. */
 function slotFor(list: StudioFrame[], from: StudioFrame, layers: number[] | null, at: [number, number]): [number, number, number, number] | null {
-  if (!list.some((f) => f.source.includes('data-mvs-slot'))) return null;
+  if (!list.some(hasSlot)) return null;
   const d = parseSvg(from.source);
   if (!layers) return from.free && !from.source.includes('data-mvs-symbol') ? (instanceAt(list, at, [from.id])?.page ?? null) : null;
   if (from.free && layers.length === d.shapes.length) return from.source.includes('data-mvs-symbol') ? null : (instanceAt(list, at, [from.id])?.page ?? null);
@@ -795,9 +818,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   // `source`/`name` (with its own undo history); the others wait in `frames` until you pick them.
   const [fileName, setFileName] = useState(() => file.name ?? '');
   // The browser tab follows the file's name as you rename it (the page title only knew the name it opened with).
-  useEffect(() => {
-    document.title = `${fileName.trim() || 'Untitled'} · Motvin Studio`;
-  }, [file, fileName]);
+  usePageTitle(`${fileName.trim() || 'Untitled'} · Motvin Studio`);
   const [projectId, setProjectId] = useState(() => file.projectId ?? null);
 
   // Icon or logo: the same canvas with its own tools, artboard size and new-shape look. Snapping is one setting for both.
@@ -877,6 +898,13 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const [pageId, setPageIdState] = useState(() => (file.pageId && pages.some((p) => p.id === file.pageId) ? file.pageId : pages[0].id));
   const pagesRef = useRef(pages);
   const pageRef = useRef(pageId);
+  // (A refresh stays on the page you're on.)
+  useEffect(() => noteOpenPage(file.id, pageId), [file, pageId]);
+  // Pages that are only in Google Drive so far (`away`, on a computer that never opened them): each comes down when
+  // it's opened, like Figma's, and the rest once something is changed. What a change does to every artboard waits here
+  // for them; `cameDown` keeps each as it came, for an undo to a moment before it did.
+  const owedRef = useRef<Owed[]>([]);
+  const cameDown = useRef(new Map<string, StudioFrame[]>());
   useState(() => setFontOwner(file.owner)); // (whose own fonts the lists show; before they're read)
   const online = useOnline();
   const [saveState, setSaveState] = useState<SaveState>('saved');
@@ -1148,6 +1176,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       libs: libsRef.current,
       pages: pagesRef.current.map((pg) => (pg.frames.length ? { ...pg, frames: packFrames(pg.frames) } : pg)),
       pageId: pageRef.current,
+      owed: owedRef.current,
     }),
     [],
   );
@@ -1180,10 +1209,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const c = otherMasters.current;
     if (c.frames !== framesRef.current || c.active !== activeRef.current || c.pages !== pagesRef.current || c.libs !== libsRef.current) {
       const masters: Masters = new Map();
-      for (const f of framesRef.current) if (f.id !== activeRef.current) for (const [k, v] of mastersOf(f.source)) if (!masters.has(k)) masters.set(k, v);
+      for (const f of framesRef.current) if (f.id !== activeRef.current) for (const [k, v] of mastersIn(f)) if (!masters.has(k)) masters.set(k, v);
       // The other pages' components, then the libraries', like Figma's.
       for (const p of pagesRef.current)
-        if (p.id !== pageRef.current) for (const f of p.frames) for (const [k, v] of mastersOf(f.source)) if (!masters.has(k)) masters.set(k, v);
+        if (p.id !== pageRef.current) for (const f of p.frames) for (const [k, v] of mastersIn(f)) if (!masters.has(k)) masters.set(k, v);
       libraryMasters(libsRef.current, masters);
       otherMasters.current = { frames: framesRef.current, pages: pagesRef.current, libs: libsRef.current, active: activeRef.current, masters };
     }
@@ -1218,7 +1247,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const isBoard = (f: StudioFrame) => !f.free;
       const here = framesRef.current.filter((f) => f.id !== activeRef.current && isBoard(f));
       const away = pagesRef.current.filter((p) => p.id !== pageRef.current).flatMap((p) => p.frames.filter(isBoard));
-      if (!here.length && !away.length) return;
+      const inDrive = pagesRef.current.some((p) => p.away);
+      if (!here.length && !away.length && !inDrive) return;
       pushPast(snapshot(), null);
       // Scaled to each artboard's width, so a 24 grid on a 24 icon is a 48 grid's double on a 48 one.
       const widthOf = (src: string) => Number(/viewBox="[^"]*?([\d.]+)\s+[\d.]+"/.exec(src)?.[1]) || width;
@@ -1226,6 +1256,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         ...f,
         source: withLayout(f.source, grids.length ? layoutValue(scaleLayout(grids, widthOf(f.source) / width, widthOf(f.source))) : null),
       });
+      if (inDrive) owedRef.current = [...owedRef.current, (f) => (isBoard(f) ? put(f) : f)];
       if (here.length) {
         const list = framesRef.current.map((f) => (here.includes(f) ? put(f) : f));
         framesRef.current = list;
@@ -1461,8 +1492,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const snap: Snapshot = {
       ...packed,
       frames: unpackFrames(packed.frames),
-      pages: packed.pages?.map((pg) => (pg.frames.length ? { ...pg, frames: unpackFrames(pg.frames) } : pg)),
+      pages: packed.pages?.map((pg) => (pg.frames.length ? { ...pg, frames: unpackFrames(pg.frames) } : withDown(pg, cameDown.current, packed.owed))),
     };
+    owedRef.current = packed.owed ?? [];
     cancelAnimationFrame(liveFrame.current);
     liveFrame.current = 0;
     alsoFrom.current = null;
@@ -1541,25 +1573,36 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   // With a file, every change is saved to it shortly after you stop.
   const [savedKey] = useState(() => saveKey(fileName, allFrames, pages, pageId));
   const savedRef = useRef(savedKey);
+  /** The page it was left on, as saved: going to another one is kept, but is no change to the file. */
+  const leftOn = useRef(pageId);
   /** Saves what isn't saved yet without the wait; false when it couldn't be. */
   const saveNowRef = useRef<() => Promise<boolean>>(async () => true);
   useEffect(() => {
     const key = saveKey(fileName, allFrames, pages, pageId);
     const save = async () => {
-      if (key === savedRef.current) return true;
-      setSaveState('saving');
+      const looked = key === savedRef.current;
+      if (looked && leftOn.current === pageId) return true;
+      if (!looked) setSaveState('saving');
       // The first page's first icon is also the file's own source (its thumbnail in My files).
-      const first = pages[0].id === pageId ? allFrames[0] : (pages[0].frames[0] ?? allFrames[0]);
+      // (Not down from Drive yet: it stays what it was.)
+      const first = pages[0].id === pageId ? allFrames[0] : pages[0].away ? null : (pages[0].frames[0] ?? allFrames[0]);
       // A one-page file keeps no page list (as before pages); the open page's entry keeps no artboards (they're `frames`).
       const pageList = pages.length > 1 || pages[0].bg ? pages.map((p) => (p.id === pageId ? { ...p, frames: [] } : p)) : undefined;
-      return updateFile(file.owner, file.id, {
-        name: fileName,
-        source: first.source,
-        frames: allFrames.map(hugged),
-        pages: pageList,
-        pageId: pageList ? pageId : undefined,
-      })
+      return updateFile(
+        file.owner,
+        file.id,
+        {
+          name: fileName,
+          ...(first ? { source: first.source } : {}),
+          frames: allFrames.map(hugged),
+          pages: pageList,
+          pageId: pageList ? pageId : undefined,
+        },
+        { quiet: looked },
+      )
         .then((saved) => {
+          leftOn.current = pageId;
+          if (looked) return Boolean(saved);
           savedRef.current = key;
           knownAt.current = Date.now();
           setSaveState(saved ? 'saved' : 'error');
@@ -1567,6 +1610,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           return Boolean(saved);
         })
         .catch((e) => {
+          if (looked) return true;
           setSaveState('error');
           setFull(e instanceof StorageFullError || e instanceof FileTooBigError ? e : null);
           // (Tried again by itself: once there's room, it's kept.)
@@ -1574,7 +1618,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           return false;
         });
     };
-    const id = key === savedRef.current ? undefined : window.setTimeout(() => void save(), 500);
+    const id = key === savedRef.current && leftOn.current === pageId ? undefined : window.setTimeout(() => void save(), 500);
     saveNowRef.current = () => {
       window.clearTimeout(id);
       return save();
@@ -1613,7 +1657,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const id = window.setTimeout(() => hello && flash(hello), 0);
     return () => window.clearTimeout(id);
   }, [hello, flash]);
-  const keyNow = saveKey(fileName, allFrames, pages, pageId);
+  const keyNow = useMemo(() => saveKey(fileName, allFrames, pages, pageId), [fileName, allFrames, pages, pageId]);
   const keyNowRef = useRef(keyNow);
   useEffect(() => {
     keyNowRef.current = keyNow;
@@ -1656,7 +1700,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
             return flash('Another computer’s copy is in Version history');
           }
           if (clean) {
-            savedRef.current = JSON.stringify([f.name, ...(JSON.parse(savedRef.current) as unknown[]).slice(1)]);
+            savedRef.current = renamedKey(savedRef.current, f.name);
             setFileName(f.name);
           }
           setProjectId(f.projectId);
@@ -1668,18 +1712,62 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   /* ---------------------------------------------------- version history */
 
   const [versionsOpen, setVersionsOpen] = useState(false);
+  /** The page being opened that's still coming down from Drive. */
+  const [pageComing, setPageComing] = useState<string | null>(null);
+  const lastVersionKey = useRef(savedKey);
+  /**
+   * Pages that are only in Google Drive come down: these, or all of them (for what needs the whole file). False when
+   * they can't, which it says unless `quietly`. Not a change to the file.
+   */
+  const bring = useCallback(
+    async (only?: string[] | null, quietly = false): Promise<boolean> => {
+      const missing = () => pagesRef.current.some((p) => p.away && (!only || only.includes(p.id)));
+      if (!missing()) return true;
+      try {
+        const came = await bringPages(file.owner, file.id, only ?? undefined);
+        for (const [id, frames] of came)
+          cameDown.current.set(
+            id,
+            frames.map((f) => ({ ...f, source: opened(f.source) })),
+          );
+      } catch (e) {
+        if (!quietly) flash((e as Error).message);
+        return false;
+      }
+      const next = pagesRef.current.map((p) => withDown(p, cameDown.current, owedRef.current));
+      pagesRef.current = next;
+      setPagesState(next);
+      // What's saved has them too now, as they came.
+      const known = (key: string) => keyWithDown(key, (p) => withDown(p, cameDown.current));
+      savedRef.current = known(savedRef.current);
+      lastVersionKey.current = known(lastVersionKey.current);
+      return !missing();
+    },
+    [file, flash],
+  );
+  // Something changed: the other pages come down now, so what goes up to Drive (and its version history) is whole.
+  const unfinished = pages.some((p) => p.away);
+  useEffect(() => {
+    if (!unfinished || keyNow === savedRef.current) return;
+    const id = window.setTimeout(() => void bring(null, true), 300);
+    return () => window.clearTimeout(id);
+  }, [unfinished, keyNow, bring]);
   /** The whole file now (every page with its artboards), for a version. */
   const snapshotNow = useCallback(() => {
-    const all = pages.map((p) => (p.id === pageId ? { ...p, frames: allFrames } : p));
+    // (From the ref: pages that just came down from Drive are in it already.)
+    const all = pagesRef.current.map((p) => (p.id === pageId ? { ...p, frames: allFrames } : p));
     return { frames: allFrames, pages: all.length > 1 || all[0].bg ? all : undefined, pageId };
-  }, [pages, pageId, allFrames]);
+  }, [pageId, allFrames]);
   /** Figma's Save local copy: the whole file on this computer, to open in Studio again. */
   const saveLocalCopy = useCallback(async () => {
+    if (!(await bring())) return;
     const kept = await getFile(file.owner, file.id);
     if (!kept) return;
     const now = snapshotNow();
     await downloadMot({
       ...kept,
+      from: undefined,
+      cover: undefined,
       name: fileName,
       source: now.frames[0]?.source ?? kept.source,
       frames: now.frames,
@@ -1687,21 +1775,21 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       pageId: now.pages ? now.pageId : undefined,
     });
     flash('Saved a copy to this computer');
-  }, [file, fileName, snapshotNow, flash]);
+  }, [file, fileName, snapshotNow, flash, bring]);
   const saveNamedVersion = useCallback(
     async (name: string) => {
+      if (!(await bring())) return;
       const saved = await saveVersionIfNew({ fileId: file.id, name, ...snapshotNow() });
       flash(saved ? 'Saved to version history' : 'Already saved');
     },
-    [file, snapshotNow, flash],
+    [file, snapshotNow, flash, bring],
   );
   // Autosave, like Figma's: a version every 10 minutes while the file is being changed.
-  const lastVersionKey = useRef(savedKey);
   useEffect(() => {
     const id = window.setInterval(
       () => {
         const key = saveKey(fileName, allFrames, pages, pageId);
-        if (key === lastVersionKey.current) return;
+        if (key === lastVersionKey.current || pages.some((p) => p.away)) return;
         lastVersionKey.current = key;
         void saveVersionIfNew({ fileId: file.id, ...snapshotNow() }).catch(() => {});
       },
@@ -1711,6 +1799,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   }, [file, fileName, allFrames, pages, pageId, snapshotNow]);
   const restoreVersion = useCallback(
     async (v: FileVersion) => {
+      if (!(await bring())) return;
       // The work as it is now becomes a version first, so a restore can be undone from the list.
       await saveVersionIfNew({ fileId: file.id, name: BEFORE_RESTORE, ...snapshotNow() });
       const first = v.pages?.find((p) => p.id === v.pageId)?.frames[0] ?? v.frames[0];
@@ -1720,7 +1809,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       savedRef.current = saveKey(fileName, allFrames, pages, pageId);
       window.location.reload();
     },
-    [file, snapshotNow, source, fileName, allFrames, pages, pageId],
+    [file, snapshotNow, source, fileName, allFrames, pages, pageId, bring],
   );
 
   // Don't lose the last half second of work when the tab closes.
@@ -1915,7 +2004,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const s = setPlaces(spaceFrom.current).find((x) => x.key === key && x.home === home);
       if (!s) return;
       const next = turnSet(spaceFrom.current, s, degrees, (src) => refreshBool(refreshLive(src)));
-      const masters: Masters = new Map([...externalMasters(), ...next.flatMap((f) => [...mastersOf(f.source)])]);
+      const masters: Masters = new Map([...externalMasters(), ...next.flatMap((f) => [...mastersIn(f)])]);
       putSet(
         next.map((f) => ({ ...f, source: refreshSymbols(f.source, masters) })),
         key,
@@ -2211,13 +2300,31 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     [kind],
   );
   /** Opens another page, like Figma's Pages list: no undo step (undo still goes back to where a change was made). */
+  const goingTo = useRef<string | null>(null);
+  const openPageRef = useRef<(id: string) => void>(() => {});
   const openPage = useCallback(
     (id: string, list?: StudioPage[]) => {
+      goingTo.current = null;
+      setPageComing(null);
+      if (!list && pagesRef.current.some((p) => p.id === id && p.away)) {
+        // Never opened on this computer: it comes down from Drive first, like Figma's.
+        goingTo.current = id;
+        setPageComing(id);
+        void bring([id]).then((ok) => {
+          if (goingTo.current !== id) return; // (on to another one meanwhile)
+          goingTo.current = null;
+          setPageComing(null);
+          if (ok) openPageRef.current(id);
+        });
+        return;
+      }
       const all = list ?? pagesWithOpen();
       const target = all.find((p) => p.id === id);
       if (!target || (id === pageRef.current && !list)) return;
+      const name = nameInKey(keyNowRef.current);
+      const before = saveKey(name, syncedFrames(), pagesRef.current, pageRef.current);
       // What changed on other pages while this one was shut reaches it now: variables, and its instances' mains.
-      const masters: Masters = new Map([...externalMasters(), ...all.flatMap((p) => p.frames.flatMap((f) => [...mastersOf(f.source)]))]);
+      const masters: Masters = new Map([...externalMasters(), ...all.flatMap((p) => p.frames.flatMap((f) => [...mastersIn(f)]))]);
       const next = pageFrames(target).map((f) => {
         const source = refreshVariables(refreshSymbols(f.source, masters), varsRef.current);
         return source === f.source ? f : { ...f, source };
@@ -2228,9 +2335,17 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       );
       loadFrame(next[0], next, EMPTY_SELECTION);
       setFitSignal((n) => n + 1);
+      if (list) return;
+      // Looking at a page is no change to the file, though opening it names its layers and brings its instances up to date.
+      const after = saveKey(name, syncedFrames(), pagesRef.current, pageRef.current);
+      if (savedRef.current === before) savedRef.current = after;
+      if (lastVersionKey.current === before) lastVersionKey.current = after;
     },
-    [pagesWithOpen, pageFrames, setPages, loadFrame, externalMasters],
+    [pagesWithOpen, pageFrames, setPages, loadFrame, externalMasters, bring, syncedFrames],
   );
+  useEffect(() => {
+    openPageRef.current = openPage;
+  }, [openPage]);
   const addPage = useCallback(() => {
     record();
     const all = pagesWithOpen();
@@ -2252,7 +2367,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     [record, setPages],
   );
   const duplicatePage = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      if (!(await bring([id]))) return;
       record();
       const all = pagesWithOpen();
       const from = all.find((p) => p.id === id);
@@ -2261,10 +2377,12 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const at = all.indexOf(from) + 1;
       openPage(page.id, [...all.slice(0, at), page, ...all.slice(at)]);
     },
-    [record, pagesWithOpen, openPage],
+    [record, pagesWithOpen, openPage, bring],
   );
   const deletePage = useCallback(
-    (id: string) => {
+    async (id: string) => {
+      // (The page it goes to instead has to be here.)
+      if (id === pageRef.current && !(await bring())) return;
       const all = pagesWithOpen();
       // (A divider can always go; the last real page can't.)
       if (id === pageRef.current ? all.filter((p) => p.id === id || !isDivider(p)).length < 2 : all.length < 2) return;
@@ -2285,7 +2403,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         );
       else setPages(rest.map((p) => (p.id === pageRef.current ? { ...p, frames: [] } : p)));
     },
-    [record, pagesWithOpen, openPage, setPages],
+    [record, pagesWithOpen, openPage, setPages, bring],
   );
   const movePage = useCallback(
     (id: string, before: string | null) => {
@@ -2301,7 +2419,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   );
   /** Figma's Move to page: whole artboards or loose layers, or just the picked layers (loose there), at the same place. */
   const moveToPage = useCallback(
-    (to: string) => {
+    async (to: string) => {
+      if (!(await bring([to]))) return;
       const list = syncedFrames();
       const s = selectionRef.current;
       const open = list.find((f) => f.id === activeRef.current);
@@ -2339,7 +2458,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       loadFrame(rest.find((f) => f.id === open.id) ?? rest[0], rest, EMPTY_SELECTION);
       flash(`Moved to ${pagesRef.current.find((p) => p.id === to)?.name ?? 'the page'}`);
     },
-    [syncedFrames, record, setPages, loadFrame, flash],
+    [syncedFrames, record, setPages, loadFrame, flash, bring],
   );
   /** Figma's page divider: a line between pages, under the one whose menu was used. */
   const addDivider = useCallback(
@@ -2571,7 +2690,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     setOverSlot(at && from.length === 1 ? slotFor(list, from[0], layers, at) : null);
     if (!at || !from.some((f) => f.source.includes('data-mvs-symbol'))) return setOverSet(null);
     const places = setPlaces(list);
-    const keys = new Set(from.flatMap((f) => (layers ? [...wholeMains(f.source, layers)] : f.free ? [...mastersOf(f.source).keys()] : [])));
+    const keys = new Set(from.flatMap((f) => (layers ? [...wholeMains(f.source, layers)] : f.free ? [...mastersIn(f).keys()] : [])));
     const home = from[0].free ? '' : from[0].id;
     const spot = keys.size ? setAt(places, at) : null;
     setOverSet(spot ? `${spot.home} ${spot.key}` : null);
@@ -2615,7 +2734,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
           next = next.map((x) => (x.id === f.id ? { ...x, source } : x));
         }
       } else if (!whole && places.length + next.length) {
-        const keys = new Set(mine.flatMap((f) => [...mastersOf(f.source).keys()]));
+        const keys = new Set(mine.flatMap((f) => [...mastersIn(f).keys()]));
         if (keys.size) next = rehome(next, keys, at).frames;
       }
       if (next !== list) putFrames(next);
@@ -2803,7 +2922,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       return;
     }
     const created = await createFile(signedInOwner, { name, source: sourceRef.current });
-    router.push(`/studio/icon/${created.id}`);
+    fadeTo(() => router.push(`/studio/icon/${created.id}`));
   };
 
   const shareUrl = () => `${window.location.origin}${studioHref(sourceRef.current, name)}`;
@@ -2813,8 +2932,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
    */
   const shareFile = async () => {
     const text = (async () => {
+      if (await bring()) await new Promise((r) => setTimeout(r, 50)); // (every page, then saved with them)
       await saveNowRef.current();
-      const f = await getFile(file.owner, file.id);
+      const f = await wholeFile(file.owner, file.id).catch(() => null);
       const href = f ? await fileHref(f) : null;
       return href
         ? { url: `${window.location.origin}${href}`, note: 'Link copied — it opens a copy of this file' }
@@ -3463,7 +3583,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     (result: { source: string; select?: number[] }, key: string | null = null) => {
       if (result.source === sourceRef.current) return;
       commit(result.source, key);
-      setSelection({ ids: result.select ?? [], point: null });
+      // (An action may name a shape twice, as Offset rings can: each is picked once.)
+      setSelection({ ids: [...new Set(result.select ?? [])], point: null });
     },
     [commit],
   );
@@ -3806,7 +3927,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const at = moved.free ? (above ? i + 1 : i) : above ? i : i + 1;
       record();
       let next = [...rest.slice(0, at), ...moving, ...rest.slice(at)];
-      const mains = new Set(moving.flatMap((f) => (f.free ? [...mastersOf(f.source).keys()] : [])));
+      const mains = new Set(moving.flatMap((f) => (f.free ? [...mastersIn(f).keys()] : [])));
       if (set !== undefined && mains.size) next = rehome(next, mains, null, set).frames;
       putFrames(next);
     },
@@ -3843,7 +3964,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     if (!onPickedLayers(groupNodes) && sel.ids.length) applyResult(groupNodes(sourceRef.current, sel.ids));
   }, [sel, applyResult, onPickedLayers]);
   /** The names components in this file have, so a new one gets the next number (Component 2). */
-  const componentNames = useCallback(() => [...new Set(syncedFrames().flatMap((f) => [...mastersOf(f.source).values()].map((m) => m.name)))], [syncedFrames]);
+  const componentNames = useCallback(() => [...new Set(syncedFrames().flatMap((f) => [...mastersIn(f).values()].map((m) => m.name)))], [syncedFrames]);
   // Components, like Figma's: ⌥⌘K makes the selection a main component, ⌥⌘B detaches an instance.
   const createComponent = useCallback(() => {
     const make = (src: string, ids: number[]) => makeSymbol(src, ids, componentNames());
@@ -3929,8 +4050,10 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         return frames.every((f, i) => f === p.frames[i]) ? p : { ...p, frames };
       });
       const awayChanged = away.some((p, i) => p !== pagesRef.current[i]);
-      if (!awayChanged && next.every((f, i) => f.source === list[i].source)) return;
+      const inDrive = pagesRef.current.some((p) => p.away);
+      if (!awayChanged && !inDrive && next.every((f, i) => f.source === list[i].source)) return;
       if (!recorded) record(key);
+      if (inDrive) owedRef.current = [...owedRef.current, (f) => ({ ...f, source: fn(f.source) })];
       if (awayChanged) {
         pagesRef.current = away;
         setPagesState(away);
@@ -4093,8 +4216,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         const look = (s: AnyStyle) => JSON.stringify({ ...s, name: '', description: '' });
         if (look(old) === look(style)) return setStyles(kind, list(), null, key);
         if (kind !== 'text') return setStyles(kind, list(), restyler(kind, old, style), key);
-        void textRestyler(style as TextStyle, [...syncedFrames(), ...pagesRef.current.flatMap((p) => p.frames)])
-          .then((redraw) => setStyles(kind, list(), redraw, key))
+        void bring()
+          .then((ok) => (ok ? textRestyler(style as TextStyle, [...syncedFrames(), ...pagesRef.current.flatMap((p) => p.frames)]) : null))
+          .then((redraw) => redraw && setStyles(kind, list(), redraw, key))
           .catch(noFont);
       },
       onRemove: (kind, ids_) => {
@@ -4147,7 +4271,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         layerImageRef.current?.click();
       },
     };
-  }, [doc, sel, styles, setStyles, syncedFrames, loadFrame, commit, flash]);
+  }, [doc, sel, styles, setStyles, syncedFrames, loadFrame, commit, flash, bring]);
 
   /* ---------------------------------------------------- colour variables */
 
@@ -4216,6 +4340,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   /** The libraries this file uses from now on (added, removed or updated): linked layers take their new looks, one undo step. */
   const applyLibraries = useCallback(
     async (next: Library[]) => {
+      if (!(await bring())) return;
       const now = joinStyles(stylesRef.current, next);
       const redraws: ((src: string) => string)[] = [];
       const everywhere = [...syncedFrames(), ...pagesRef.current.flatMap((p) => p.frames)];
@@ -4255,9 +4380,11 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         true,
       );
     },
-    [record, rewriteAll, syncedFrames, flash],
+    [record, rewriteAll, syncedFrames, flash, bring],
   );
   const { fresh: freshLibs } = useLibraryNews(file.owner, libs);
+  /** Libraries: what this file would publish is on every page of it. */
+  const openLibs = useCallback(() => void bring().then((ok) => ok && setLibsOpen(true)), [bring]);
   const updateLibraries = useCallback(
     (list: Library[]) => {
       void applyLibraries(libsRef.current.map((l) => list.find((x) => x.id === l.id) ?? l));
@@ -4438,7 +4565,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const g = d.nodes.filter((n) => attr(n, 'data-mvs-instance') !== undefined)[cameFrom.order];
     if (g) setSelection({ ids: shapesWithin(d, g), point: null });
   };
-  const goToMain = useCallback(() => {
+  const goToMain = useCallback(async () => {
     const d = parseSvg(sourceRef.current);
     const inst = symbolOf(d, sel.ids);
     const instKey = inst && attr(inst, 'data-mvs-instance');
@@ -4453,21 +4580,24 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     if (here) return setSelection({ ids: shapesWithin(d, here), point: null });
     const g = symbolOf(d, sel.ids);
     const key = g ? attr(g, 'data-mvs-instance') : undefined;
-    const frame = key ? framesRef.current.find((f) => f.id !== activeRef.current && mastersOf(f.source).has(key)) : undefined;
+    const frame = key ? framesRef.current.find((f) => f.id !== activeRef.current && mastersIn(f).has(key)) : undefined;
     if (!frame) {
       const lib = key ? libsRef.current.find((l) => l.components.some((c) => c.key === key)) : undefined;
       if (lib) return flash(`The main component is in “${lib.name}”`);
-      const page = key ? pagesRef.current.find((p) => p.id !== pageRef.current && p.frames.some((f) => mastersOf(f.source).has(key))) : undefined;
+      const holder = () => (key ? pagesRef.current.find((p) => p.id !== pageRef.current && p.frames.some((f) => mastersIn(f).has(key))) : undefined);
+      // (It may be on a page that's only in Drive so far.)
+      if (key && !holder() && !(await bring())) return;
+      const page = holder();
       if (!page || !key) return flash('Main component not found');
       // On another page: that page opens at it.
       openPage(page.id);
-      const at = framesRef.current.find((f) => mastersOf(f.source).has(key));
+      const at = framesRef.current.find((f) => mastersIn(f).has(key));
       if (at) activateFrame(at.id);
     } else activateFrame(frame.id);
     const d2 = parseSvg(sourceRef.current);
     const main = d2.nodes.find((n) => attr(n, 'data-mvs-symbol') === key);
     if (main) setSelection({ ids: shapesWithin(d2, main), point: null });
-  }, [sel, activateFrame, openPage, flash]);
+  }, [sel, activateFrame, openPage, flash, bring]);
   const resetInstanceSel = useCallback(
     () => sel.ids.length && commit(resetInstance(sourceRef.current, sel.ids, externalMasters())),
     [sel, commit, externalMasters],
@@ -4588,7 +4718,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       const list = syncedFrames();
       const next = list.map((f) => ({ ...f, source: change(f.source) }));
       if (next.every((f, i) => f.source === list[i].source)) return;
-      const masters: Masters = new Map(next.flatMap((f) => [...mastersOf(f.source)]));
+      const masters: Masters = new Map(next.flatMap((f) => [...mastersIn(f)]));
       const drawn = followNames(
         list,
         next.map((f) => ({ ...f, source: refreshSymbols(f.source, masters) })),
@@ -4696,7 +4826,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const next = list.map((f) => {
       if (picked.length > 1) {
         const d = parseSvg(f.source);
-        if (!picked.includes(f.id) || !f.free || mastersOf(f.source).size) return f;
+        if (!picked.includes(f.id) || !f.free || mastersIn(f).size) return f;
         return {
           ...f,
           source: makeSymbol(
@@ -4710,8 +4840,8 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       select = made.select ?? select;
       return { ...f, source: made.source };
     });
-    const had = new Set(list.flatMap((f) => [...mastersOf(f.source).keys()]));
-    const mains = [...new Map(next.flatMap((f) => [...mastersOf(f.source)]))].filter(([key]) => !had.has(key) || pickedMains.some((m) => m.key === key));
+    const had = new Set(list.flatMap((f) => [...mastersIn(f).keys()]));
+    const mains = [...new Map(next.flatMap((f) => [...mastersIn(f)]))].filter(([key]) => !had.has(key) || pickedMains.some((m) => m.key === key));
     const active = next.find((f) => f.id === activeRef.current);
     if (mains.length < 2 || pickedMains.some((m) => m.set) || !active) return flash('Pick two or more layers that aren’t in a set');
     // Each variant goes by its layer's name (Rectangle 6), like Figma's; the set is the next Component.
@@ -4768,12 +4898,12 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
       frameName: string;
       set?: string;
     }[] = [];
-    const sets = setsOf(allFrames.map((f) => f.source));
+    const sets = setsOf(allFrames.filter((f) => mastersIn(f).size).map((f) => f.source));
     const setFor = new Map([...sets.values()].flatMap((s) => s.variants.map((v) => [v.key, s.key] as const)));
     // One row per component (a file saved before keys were unique may repeat one: its first main counts).
     const seen = new Set<string>();
     for (const f of allFrames)
-      for (const [key, m] of mastersOf(f.source)) {
+      for (const [key, m] of mastersIn(f)) {
         if (seen.has(key)) continue;
         seen.add(key);
         out.push({ key, name: m.name, desc: m.desc, link: m.link, order: m.order, main: m, frameId: f.id, frameName: f.name, set: setFor.get(key) });
@@ -4782,7 +4912,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     for (const p of pages)
       if (p.id !== pageId)
         for (const f of p.frames)
-          for (const [key, m] of mastersOf(f.source)) {
+          for (const [key, m] of mastersIn(f)) {
             if (seen.has(key)) continue;
             seen.add(key);
             out.push({ key, name: m.name, desc: m.desc, link: m.link, order: m.order, main: m, frameId: f.id, frameName: p.name });
@@ -6213,7 +6343,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   );
 
   const newFile = () => {
-    void createFile(file.owner, { name: 'Untitled', source: newBlank() }).then((f) => router.push(`/studio/icon/${f.id}`));
+    void createFile(file.owner, { name: 'Untitled', source: newBlank() }).then((f) => fadeTo(() => router.push(`/studio/icon/${f.id}`)));
   };
 
   const openText = useCallback(
@@ -7233,7 +7363,15 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const isInstance = !!selComp && attr(selComp, 'data-mvs-instance') !== undefined;
   // Figma's component rows: Create component; on a component, Create instance, Go to main, Detach instance.
   const compKey = selComp ? (attr(selComp, 'data-mvs-instance') ?? attr(selComp, 'data-mvs-symbol')) : undefined;
-  const mainMissing = isInstance && !!compKey && !fileComponents.some((c) => c.key === compKey);
+  const mainUnseen = isInstance && !!compKey && !fileComponents.some((c) => c.key === compKey);
+  // (Its main may be on a page that's only in Drive so far: those come down when one is looked for.)
+  const mainMissing = mainUnseen && !unfinished;
+  const lookingFor = unfinished && (mainUnseen || insertOpen);
+  useEffect(() => {
+    if (!lookingFor) return;
+    const id = window.setTimeout(() => void bring(null, true), 0);
+    return () => window.clearTimeout(id);
+  }, [lookingFor, bring]);
   /** The file's components, each set once (it stands for its variants), for the list and Swap instance. */
   // (A set stands for its top left variant, its default, like Figma's.)
   const setFirst = new Map(
@@ -7544,7 +7682,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     const spot = instanceAt(list, at);
     const host = spot && list.find((f) => f.id === spot.frame)!;
     const markup = `<g data-mvs-instance="${key}" data-name="${escapeAttr(main.name)}"><g data-mvs-made="symbol"></g></g>`;
-    const masters: Masters = new Map(list.flatMap((f) => [...mastersOf(f.source)]));
+    const masters: Masters = new Map(list.flatMap((f) => [...mastersIn(f)]));
     for (const [k, v] of externalMasters()) if (!masters.has(k)) masters.set(k, v);
     const open = (f: StudioFrame, all: StudioFrame[], ids: number[]) => {
       record();
@@ -7818,7 +7956,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     {
       label: 'Go to My files',
       icon: <MenuGlyph d="M3.5 7.5a2 2 0 012-2h3.6c.5 0 1 .2 1.4.6l1.4 1.4h6.6a2 2 0 012 2V17a2 2 0 01-2 2h-13a2 2 0 01-2-2z" />,
-      onSelect: () => router.push('/studio'),
+      onSelect: () => fadeTo(() => router.push('/studio')),
     },
     {
       label: 'Settings',
@@ -7845,7 +7983,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
     label: 'Move to page',
     onSelect: () => {},
     disabled: pages.length < 2 || (!hasSel && !sel.frame && !picked.length),
-    items: pages.filter((p) => p.id !== pageId && !isDivider(p)).map((p) => ({ label: p.name, onSelect: () => moveToPage(p.id) })),
+    items: pages.filter((p) => p.id !== pageId && !isDivider(p)).map((p) => ({ label: p.name, onSelect: () => void moveToPage(p.id) })),
   };
   const rotateItems: MenuItem[] = [
     { label: 'Rotate 180°', onSelect: () => turn(180), disabled: !hasSel },
@@ -7873,7 +8011,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
         { label: 'New file', onSelect: newFile },
         { label: 'Import SVG…', onSelect: () => fileRef.current?.click() },
         { label: 'Place image…', shortcut: `⇧${mod}K`, onSelect: () => layerImageRef.current?.click() },
-        { label: 'Libraries…', onSelect: () => setLibsOpen(true) },
+        { label: 'Libraries…', onSelect: openLibs },
         { label: 'Place picture…', shortcut: `⇧${mod}P`, onSelect: () => imageRef.current?.click() },
         { label: 'Paste SVG', onSelect: pasteSvg },
         { kind: 'separator' },
@@ -8200,9 +8338,9 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
   const pageMenuItems: MenuItem[] = pageMenu
     ? [
         { label: 'Rename', onSelect: () => setRenamingPage(pageMenu.id) },
-        { label: 'Duplicate', onSelect: () => duplicatePage(pageMenu.id) },
+        { label: 'Duplicate', onSelect: () => void duplicatePage(pageMenu.id) },
         { kind: 'separator' },
-        { label: 'Delete', onSelect: () => deletePage(pageMenu.id), disabled: pages.length < 2 },
+        { label: 'Delete', onSelect: () => void deletePage(pageMenu.id), disabled: pages.length < 2 },
         { kind: 'separator' },
         { label: 'Add page divider', onSelect: () => addDivider(pageMenu.id) },
       ]
@@ -8624,6 +8762,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
             {versionsOpen && (
               <VersionHistory fileId={file.id} onSave={saveNamedVersion} onRestore={(v) => void restoreVersion(v)} onClose={() => setVersionsOpen(false)} />
             )}
+            <MemoryWarning onSave={() => saveNowRef.current()} onTips={() => setPerfAt(document.querySelector('.mvs-perf-btn')?.getBoundingClientRect() ?? null)} />
             {perfAt && (
               <PerformancePanel
                 source={source}
@@ -8698,7 +8837,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                   <button type="button" className="mvs-phone-btn" onClick={downloadSvg}>
                     Download SVG
                   </button>
-                  <button type="button" className="mvs-phone-btn is-ghost" onClick={() => router.push('/studio')}>
+                  <button type="button" className="mvs-phone-btn is-ghost" onClick={() => fadeTo(() => router.push('/studio'))}>
                     Go to My files
                   </button>
                 </div>
@@ -9030,6 +9169,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 />
               )}
               <Viewport
+                waiting={pageComing !== null}
                 onMenu={openMenuSoon}
                 doc={typingDoc}
                 name={name}
@@ -9168,7 +9308,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                 scaleBy={scaleOn ? scaleSelection : null}
                 styles={styleTools}
                 brushes={brushTools}
-                libraries={<LibrariesSection used={libs} fresh={freshLibs} onOpen={() => setLibsOpen(true)} onUpdate={updateLibraries} />}
+                libraries={<LibrariesSection used={libs} fresh={freshLibs} onOpen={openLibs} onUpdate={updateLibraries} />}
                 variables={varTools}
                 component={
                   selComp
@@ -9310,7 +9450,7 @@ export function IconStudio({ file, onNewer }: { file: StudioFileRef; /** Another
                       onBg={setPageBg}
                       styles={styleTools}
                       variables={varTools}
-                      libraries={<LibrariesSection used={libs} fresh={freshLibs} onOpen={() => setLibsOpen(true)} onUpdate={updateLibraries} />}
+                      libraries={<LibrariesSection used={libs} fresh={freshLibs} onOpen={openLibs} onUpdate={updateLibraries} />}
                     />
                   ) : undefined
                 }

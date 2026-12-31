@@ -2,29 +2,29 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { IconStudio, type StudioFileRef } from '@/components/studio/IconStudio';
-import { wantFirst } from '@/lib/studio/driveFiles';
+import { bringFile, bringPages, NotInDrive } from '@/lib/studio/fileDown';
 import { driveState, subscribeDrive } from '@/lib/studio/driveSync';
 import { addFromMot, blankIcon, createFile, getFile, onFilesChange, readSettings } from '@/lib/studio/files';
-import { flattened } from '@/lib/studio/flatten';
+import { onPage } from '@/lib/studio/firstPage';
 import { masksAsLayers } from '@/lib/studio/masks';
+import { opened } from '@/lib/studio/opened';
+import { enterFile, pageToOpen } from '@/lib/studio/openPage';
+import { pageReady } from '@/lib/studio/pageFade';
 import { inPixelUnits, linkedGradientsFilled, stylesAsAttributes } from '@/lib/studio/pixelUnits';
 import { textToLayers } from '@/lib/studio/svgText';
 import { decodeValue, slugName, takeHandoff, decodeFileLink } from '@/lib/studio/share';
 import { prettifySvg } from '@/lib/studio/tidy';
-import { StudioGate, StudioLoading, useOwner } from './common';
+import { StudioGate, StudioLoading, StudioSkeleton, useOwner } from './common';
 import { StudioHome } from './StudioHome';
 import { StudioSettings } from './StudioSettings';
-
-/** A saved drawing as the editor reads it: shapes at their real place and size, clips and masks as mask groups. */
-const opened = (source: string) => masksAsLayers(flattened(source));
 
 /* The client side of each /studio page: sign-in gate, then the page. */
 
 export function StudioHomeRoute({ view, projectId }: { view: 'files' | 'favourites' | 'templates' | 'trash'; projectId: string | null }) {
   const { owner } = useOwner();
-  return <StudioGate>{owner && <StudioHome owner={owner} view={view} projectId={projectId} />}</StudioGate>;
+  return <StudioGate loading={<StudioSkeleton />}>{owner && <StudioHome owner={owner} view={view} projectId={projectId} />}</StudioGate>;
 }
 
 export function StudioSettingsRoute() {
@@ -110,44 +110,60 @@ function LinkToFile({
 
 export function StudioFileRoute({ id }: { id: string }) {
   const { owner } = useOwner();
-  return <StudioGate>{owner && <FileLoader owner={owner} id={id} />}</StudioGate>;
+  return <StudioGate loading={<StudioLoading />}>{owner && <FileLoader owner={owner} id={id} />}</StudioGate>;
 }
 
 function FileLoader({ owner, id }: { owner: string; id: string }) {
-  const [state, setState] = useState<{ file: StudioFileRef; round: number } | 'loading' | 'arriving' | 'missing'>('loading');
+  const [state, setState] = useState<{ file: StudioFileRef; round: number } | 'loading' | 'arriving' | 'missing' | { cant: string }>('loading');
   // Goes up when Drive brought in a newer drawing of it: read again and opened afresh.
   const [round, setRound] = useState(0);
   const newer = useCallback(() => setRound((n) => n + 1), []);
   // Goes up while the file isn't here yet, as files land or the sync's state changes: read again.
   const [tick, setTick] = useState(0);
-  const waiting = state === 'arriving' || state === 'missing';
+  const cant = typeof state === 'object' && 'cant' in state;
+  const waiting = state === 'arriving' || state === 'missing' || cant;
   useEffect(() => {
     if (!waiting) return;
     const again = () => setTick((n) => n + 1);
     const offFiles = onFilesChange(again);
     const offDrive = subscribeDrive(again);
+    window.addEventListener('online', again);
     return () => {
+      window.removeEventListener('online', again);
       offFiles();
       offDrive();
     };
   }, [waiting]);
 
+  useEffect(() => enterFile(id), [id]);
+
   useEffect(() => {
     let live = true;
     getFile(owner, id)
-      .then((f) => {
+      .then(async (f) => {
         if (!live) return;
-        if (!f || f.arriving) {
-          // A new computer: its files are still coming down from Drive. This one goes first.
+        const to = f && !f.arriving && f.trashedAt === null ? pageToOpen(f) : undefined;
+        if (f && to && f.pages?.some((p) => p.id === to && p.away)) {
+          // That page isn't on this computer yet: it comes down first. (It can't: the page that is here opens.)
+          setState((s) => (typeof s === 'object' && 'file' in s ? s : 'arriving'));
+          await bringPages(owner, id, [to]).catch(() => {});
+          f = (await getFile(owner, id)) ?? f;
+          if (!live) return;
+        }
+        if (f && to) f = onPage(f, to);
+        if (!f) {
+          // A new computer: Drive's list of files isn't down yet.
           const d = driveState(owner);
           const syncing = d.account !== null && d.auto && d.phase !== 'paused' && d.phase !== 'error';
-          if (syncing && (f?.arriving || (d.last === null && !d.listed))) {
-            wantFirst(id);
-            return setState('arriving');
-          }
-          return setState('missing');
+          return setState(syncing && d.last === null && !d.listed ? 'arriving' : 'missing');
         }
         if (f.trashedAt !== null) return setState('missing');
+        if (f.arriving) {
+          // Not on this computer yet: it comes down now, and is read again once it's here (`onFilesChange`).
+          setState((s) => (typeof s === 'object' && 'cant' in s ? s : 'arriving'));
+          bringFile(owner, id).catch((e) => live && setState(e instanceof NotInDrive ? 'missing' : { cant: (e as Error).message }));
+          return;
+        }
         const s = readSettings();
         setState({
           round,
@@ -185,20 +201,32 @@ function FileLoader({ owner, id }: { owner: string; id: string }) {
     };
   }, [owner, id, round, tick]);
 
-  useEffect(() => {
-    if (typeof state === 'object') document.title = `${state.file.name} · Motvin Studio`;
+  // The editor is drawn (or there is something to say instead): fade to it from the page it was opened from.
+  useLayoutEffect(() => {
+    if (state !== 'loading') pageReady();
   }, [state]);
 
-  if (state === 'loading') return <div className="sth-gate" aria-busy="true" />;
-  if (state === 'arriving') return <StudioLoading />;
-  if (state === 'missing')
+  if (state === 'loading' || state === 'arriving') return <StudioLoading now={state === 'arriving'} />;
+  if (state === 'missing' || 'cant' in state)
     return (
       <div className="sth-gate">
         <div className="sth-gate-card">
-          <h1>File not found</h1>
-          <p>It may be in Trash, saved in another browser, or belong to another account.</p>
+          <h1>{state === 'missing' ? 'File not found' : 'This file isn’t on this computer yet'}</h1>
+          <p>{state === 'missing' ? 'It may be in Trash, saved in another browser, or belong to another account.' : state.cant}</p>
           <div className="sth-gate-actions">
-            <Link href="/studio" className="sth-btn sth-btn--primary sth-btn--lg">
+            {state !== 'missing' && (
+              <button
+                type="button"
+                className="sth-btn sth-btn--primary sth-btn--lg"
+                onClick={() => {
+                  setState('arriving');
+                  setTick((n) => n + 1);
+                }}
+              >
+                Try again
+              </button>
+            )}
+            <Link href="/studio" className={`sth-btn sth-btn--lg ${state === 'missing' ? 'sth-btn--primary' : 'sth-btn--soft'}`}>
               Go to my files
             </Link>
           </div>
