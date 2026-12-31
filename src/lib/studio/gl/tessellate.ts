@@ -316,6 +316,88 @@ export function fillTriangles(contours: Contour[], rule: 'nonzero' | 'evenodd'):
   return out;
 }
 
+/** The most edges, and edges times bands, that are cut into bands (more: the stencil is quicker). */
+const BAND_EDGES = 1500;
+const BAND_WORK = 400_000;
+
+/**
+ * Any fill, also one whose outline crosses itself, as triangles that never overlap: the shape is sliced at every corner
+ * and crossing, and each slice filled by the rule. The slices are level once placed by `m`, and share their ends exactly,
+ * so no gap shows between them. Null for one with too many edges.
+ */
+export function bandTriangles(contours: Contour[], rule: 'nonzero' | 'evenodd', m: [number, number, number, number, number, number]): Float32Array | null {
+  // Each edge from its top end down, and which way it ran.
+  const edges: { x0: number; y0: number; x1: number; y1: number; way: number }[] = [];
+  const ys: number[] = [];
+  for (const { pts } of contours) {
+    const placed = pts.map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+    placed.forEach((a, i) => {
+      const b = placed[(i + 1) % placed.length];
+      if (a[1] === b[1]) return;
+      const [t, u, way] = a[1] < b[1] ? [a, b, 1] : [b, a, -1];
+      edges.push({ x0: t[0], y0: t[1], x1: u[0], y1: u[1], way });
+      ys.push(a[1], b[1]);
+    });
+  }
+  if (edges.length > BAND_EDGES) return null;
+  edges.sort((a, b) => a.y0 - b.y0);
+  const at = (e: (typeof edges)[number], y: number) => (y <= e.y0 ? e.x0 : y >= e.y1 ? e.x1 : e.x0 + ((e.x1 - e.x0) * (y - e.y0)) / (e.y1 - e.y0));
+  for (let i = 0; i < edges.length; i++) {
+    const a = edges[i];
+    for (let j = i + 1; j < edges.length && edges[j].y0 < a.y1; j++) {
+      const b = edges[j];
+      const lo = b.y0;
+      const hi = Math.min(a.y1, b.y1);
+      const d0 = at(a, lo) - at(b, lo);
+      const d1 = at(a, hi) - at(b, hi);
+      if ((d0 < 0 && d1 > 0) || (d0 > 0 && d1 < 0)) ys.push(lo + ((hi - lo) * d0) / (d0 - d1));
+    }
+  }
+  ys.sort((a, b) => a - b);
+  const levels = ys.filter((y, i) => !i || y !== ys[i - 1]);
+  if (levels.length * edges.length > BAND_WORK) return null;
+  const out: number[] = [];
+  // A slice goes on down while the same two edges bound it.
+  let open = new Map<number, { l: number; r: number; y: number }>();
+  const close = (s: { l: number; r: number; y: number }, y: number) => {
+    const [l, r] = [edges[s.l], edges[s.r]];
+    const [a, b, c, d] = [at(l, s.y), at(r, s.y), at(r, y), at(l, y)];
+    if (b > a) out.push(a, s.y, b, s.y, c, y);
+    if (c > d) out.push(a, s.y, c, y, d, y);
+  };
+  let from = 0;
+  let live: number[] = [];
+  for (let i = 0; i + 1 < levels.length; i++) {
+    const [y0, y1] = [levels[i], levels[i + 1]];
+    const mid = (y0 + y1) / 2;
+    live = live.filter((e) => edges[e].y1 > y0);
+    while (from < edges.length && edges[from].y0 <= y0) {
+      if (edges[from].y1 > y0) live.push(from);
+      from++;
+    }
+    const row = live.map((e) => ({ e, x: at(edges[e], mid) })).sort((a, b) => a.x - b.x);
+    const next: typeof open = new Map();
+    let wind = 0;
+    let left = -1;
+    for (const { e } of row) {
+      const was = rule === 'evenodd' ? wind & 1 : wind;
+      wind += edges[e].way;
+      const now = rule === 'evenodd' ? wind & 1 : wind;
+      if (!was && now) left = e;
+      else if (was && !now) {
+        const key = left * BAND_EDGES + e;
+        const s = open.get(key);
+        if (s) open.delete(key);
+        next.set(key, s ?? { l: left, r: e, y: y0 });
+      }
+    }
+    for (const s of open.values()) close(s, y0);
+    open = next;
+  }
+  for (const s of open.values()) close(s, levels[levels.length - 1]);
+  return new Float32Array(out);
+}
+
 /**
  * Contours cut into dashes, as SVG's stroke-dasharray does: `dashes` the on/off lengths (an even count), `offset`
  * where the pattern starts. A closed contour that's dashed at its start and its end keeps them as one piece, joined.

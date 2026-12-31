@@ -100,6 +100,7 @@ import { boolOf } from '@/lib/studio/boolLive';
 import { parseTransform } from '@/lib/studio/transform';
 import { GlArt, type GlArtHub, type GlArtScene } from './GlArt';
 import { GlOutlines, type GlOutlineItem } from './GlOutlines';
+import { aheadFor } from '@/lib/studio/gl/boards';
 import { cutLayers, picturePaint, planLayers, type Area, type SceneOptions } from '@/lib/studio/gl/scene';
 import { maskLayersIn, type LiveEffect } from '@/lib/studio/warp';
 import { flushSync } from 'react-dom';
@@ -2439,9 +2440,13 @@ export function StudioCanvas({
   // gradient, a picture, text, a mask, an effect…): then the SVG draws it as before.
   // The curves' detail follows the zoom in steps of two, a step behind (or two ahead) before it's cut again: each cut
   // redoes every shape, which on a heavy drawing is a pause, so zooming in and out doesn't cut it at every step.
-  const wantTol = 2 ** Math.floor(Math.log2(Math.max(1e-9, hitUnit * 0.25)));
+  // Cut finer than it has to be, so the curves stay smooth into a zoom; and again while it goes on, but for a big one,
+  // which waits for the zoom to stop (taking up a new cut of it is a pause).
+  const glAhead = doc.source.length > 1_000_000 ? 1 : Math.max(4, aheadFor(doc.source.length));
+  const cutUnit = doc.source.length < 60_000 && width > 0 ? (vw + pad * 2) / width : hitUnit;
+  const wantTol = 2 ** Math.floor(Math.log2(Math.max(1e-9, (cutUnit * 0.25) / glAhead)));
   const [glTol, setGlTol] = useState(wantTol);
-  if (glTol > wantTol * 2 || glTol < wantTol / 4) setGlTol(wantTol);
+  if (glTol > wantTol * Math.max(2, glAhead) || glTol < wantTol / 4) setGlTol(wantTol);
   // Around what's on screen (three screens wide and high), for a heavy drawing's full detail (see SceneOptions.near):
   // moved once the view settles outside it.
   const [glNear, setGlNear] = useState<Area | null>(null);
@@ -2514,7 +2519,9 @@ export function StudioCanvas({
   // screen's, as the detail lags the zoom by up to a step.)
   const cutOpts = (c: Pick<GlCut, 'tol' | 'near'>): SceneOptions => ({
     tol: c.tol,
-    sharp: (typeof devicePixelRatio === 'number' ? devicePixelRatio : 1) / (2 * c.tol),
+    // (Shapes that cross themselves too: in one go with the rest, not a step each.)
+    flat: true,
+    sharp: (typeof devicePixelRatio === 'number' ? devicePixelRatio : 1) / (2 * c.tol * glAhead),
     color: cssColor,
     currentColor: ink ?? '#000',
     ...(glZoom ? { zoom: glZoom } : {}),
@@ -2770,7 +2777,7 @@ export function StudioCanvas({
             ),
         )}
       {!freeLayer && grid}
-      {gridsShown.length > 0 && !freeLayer && <LayoutGrids list={gridsShown} x={vx} y={vy} w={vw} h={vh} unit={unit} />}
+      {gridsShown.length > 0 && !freeLayer && <LayoutGrids list={gridsShown} x={vx} y={vy} w={vw} h={vh} unit={width > 0 ? (vw + pad * 2) / width : unit} />}
       {showKeylines && !freeLayer && (!vectorFile ? <Keylines x={vx} y={vy} w={vw} h={vh} px={step} /> : <LogoGrid x={vx} y={vy} w={vw} h={vh} />)}
 
       {/* Behind the drawing: only what the crop cuts off shows faint. */}
@@ -2831,7 +2838,8 @@ export function StudioCanvas({
 
   return (
     <>
-      <svg className="mvs-canvas-under" style={svgStyle} viewBox={svgViewBox} aria-hidden="true">
+      {/* (Always at its real size: it's a few boxes, and stretched their hairlines grew thick.) */}
+      <svg className="mvs-canvas-under" style={{ width, height, overflow: svgStyle.overflow }} viewBox={svgViewBox} aria-hidden="true">
         {underArt}
       </svg>
       {glPlan?.map((p) =>

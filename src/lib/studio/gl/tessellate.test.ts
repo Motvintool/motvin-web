@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fillTriangles, flatten, strokeTriangles, triangulate, dashed, type Contour } from './tessellate';
+import { bandTriangles, fillTriangles, flatten, strokeTriangles, triangulate, dashed, type Contour } from './tessellate';
 
 const area = (t: number[]) => {
   let s = 0;
@@ -230,5 +230,64 @@ describe('dashes', () => {
     };
     expect(dashed([line], [0, 0], 0)).toEqual([line]);
     expect(dashed([line], [3, -1], 0)).toEqual([line]);
+  });
+});
+
+describe('fills cut into level bands', () => {
+  const same: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
+  /** How many triangles cover a point. */
+  const over = (t: Float32Array, x: number, y: number) => {
+    let n = 0;
+    for (let i = 0; i < t.length; i += 6) {
+      const side = (a: number, b: number) => (t[i + b] - t[i + a]) * (y - t[i + a + 1]) - (t[i + b + 1] - t[i + a + 1]) * (x - t[i + a]);
+      const [p, q, r] = [side(0, 2), side(2, 4), side(4, 0)];
+      if ((p > 0 && q > 0 && r > 0) || (p < 0 && q < 0 && r < 0)) n++;
+    }
+    return n;
+  };
+  const wind = (cs: { pts: [number, number][] }[], x: number, y: number) => {
+    let w = 0;
+    for (const { pts } of cs)
+      pts.forEach((a, i) => {
+        const b = pts[(i + 1) % pts.length];
+        if (a[1] > y === b[1] > y) return;
+        if (a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) > x) w += b[1] > a[1] ? 1 : -1;
+      });
+    return w;
+  };
+
+  it('cover each point once where the rule fills it, and nothing else', () => {
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let k = 0; k < 40; k++) {
+      const cs = [...Array(1 + (k % 3))].map(() => ({ closed: true, pts: [...Array(3 + (k % 9))].map(() => [rnd() * 100, rnd() * 100] as [number, number]) }));
+      for (const rule of ['nonzero', 'evenodd'] as const) {
+        const t = bandTriangles(cs, rule, same)!;
+        for (let i = 0; i < 200; i++) {
+          const [x, y] = [rnd() * 100, rnd() * 100];
+          const w = wind(cs, x, y);
+          expect(over(t, x, y)).toBe((rule === 'evenodd' ? w & 1 : w) ? 1 : 0);
+        }
+      }
+    }
+  });
+
+  it('are placed by the matrix, and a very big outline is left to the stencil', () => {
+    const sq = [
+      {
+        closed: true,
+        pts: [
+          [0, 0],
+          [10, 0],
+          [10, 10],
+          [0, 10],
+        ] as [number, number][],
+      },
+    ];
+    const t = bandTriangles(sq, 'nonzero', [0, 2, -2, 0, 50, 0])!;
+    expect(t.length).toBe(12);
+    expect(over(t, 40, 11)).toBe(1);
+    expect(over(t, 55, 11)).toBe(0);
+    expect(bandTriangles([{ closed: true, pts: [...Array(1600)].map((_, i) => [i, i % 7] as [number, number]) }], 'nonzero', same)).toBeNull();
   });
 });

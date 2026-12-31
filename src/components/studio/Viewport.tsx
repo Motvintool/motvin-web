@@ -46,6 +46,8 @@ import { FreeHover } from './FreeHover';
 import { layerHover, noLayerHover, subscribeLayerHover } from './layerHover';
 import { useHoverGuard } from './useHoverGuard';
 import type { TypingState } from './TextTyping';
+import { boardsOver, cardCanDraw, givenUp, onDrawn as onBoards, onScreen, type Board } from '@/lib/studio/gl/boards';
+import { GlBoards } from './GlBoards';
 import { BIG_PICTURE, OtherPicture } from './OtherPicture';
 import type { Reference } from '@/lib/studio/reference';
 import {
@@ -303,6 +305,230 @@ function roomyImage(source: string, ink: string, behind?: ReturnType<typeof behi
   return out;
 }
 
+/** What an artboard's own tag says about how it looks: its preview background, plain Fill, viewBox and other notes. */
+const looks = new Map<string, { bg?: string; fill?: string; vb: number[]; mask?: string; grids?: string }>();
+function lookOf(f: OtherFrame) {
+  let out = looks.get(f.source);
+  if (!out) {
+    const tag = /<svg\b[^>]*>/i.exec(f.source)?.[0] ?? '';
+    const note = (k: string) => new RegExp(`\\s${k}="([^"]*)"`).exec(tag)?.[1];
+    const plain = (v?: string) => (v && /^#[0-9a-f]{3,8}$/i.test(v) ? v : undefined);
+    out = {
+      bg: plain(note(PREVIEW_BG)),
+      // A plain Fill sits under the grid, as on the open artboard (a gradient one is part of its picture).
+      fill: plain(note(FRAME_FILL)),
+      vb: (note('viewBox') ?? `0 0 ${f.w} ${f.h}`).split(/[\s,]+/).map(Number),
+      mask: note(PREVIEW_MASK),
+      grids: note(LAYOUT_ATTR),
+    };
+    if (looks.size > 5000) looks.clear();
+    looks.set(f.source, out);
+  }
+  return out;
+}
+/** An artboard's drawing without its plain Fill, which is a box under it. */
+const unfilled = new Map<string, string>();
+function drawnSource(f: OtherFrame): string {
+  const { fill } = lookOf(f);
+  if (!fill) return f.source;
+  let out = unfilled.get(f.source);
+  if (out === undefined) {
+    if (unfilled.size > 2000) unfilled.clear();
+    unfilled.set(f.source, (out = f.source.replace(` ${FRAME_FILL}="${fill}"`, '')));
+  }
+  return out;
+}
+
+/** A box on the page (page units), placed by the zoom on what holds it (see `placed`): zooming it takes no React at all. */
+const onPage = (x: number, y: number, w: number, h: number): CSSProperties => ({
+  left: `calc(var(--px) + ${x}px * var(--k))`,
+  top: `calc(var(--py) + ${y}px * var(--k))`,
+  width: `calc(${w}px * var(--k))`,
+  height: `calc(${h}px * var(--k))`,
+});
+
+type BoxActs = {
+  down: (e: React.PointerEvent<HTMLElement>, f: OtherFrame) => void;
+  enter: (f: OtherFrame) => void;
+  move: (e: React.PointerEvent<HTMLDivElement>, f: OtherFrame) => void;
+  leave: (f: OtherFrame) => void;
+  rename: () => void;
+};
+
+/** An artboard the graphics card draws: only what takes the presses. In page units: the group it's in is what zooms. */
+const CardBox = memo(function CardBox({ f, ink, on }: { f: OtherFrame; ink: string; on: BoxActs }) {
+  return (
+    <div
+      data-frame={f.id}
+      className="mvs-frame-other is-card"
+      style={{ left: f.x, top: f.y, width: f.w, height: f.h }}
+      onPointerDown={(e) => on.down(e, f)}
+      onPointerEnter={() => on.enter(f)}
+      onPointerMove={(e) => on.move(e, f)}
+      onPointerLeave={() => on.leave(f)}
+    >
+      <OtherPicture source={drawnSource(f)} card={f.id} ink={ink} draw={svgImage} />
+    </div>
+  );
+});
+
+/** Its name, above it; none for a spare one (see CardNames). */
+const CardName = memo(function CardName({ f, k, lit, on }: { f?: OtherFrame; k: number; lit: boolean; on: BoxActs }) {
+  if (!f)
+    return (
+      <span className="mvs-frame-label" style={{ display: 'none' }}>
+        &nbsp;
+      </span>
+    );
+  return (
+    <span
+      className={`mvs-frame-label${lit ? ' is-on' : ''}`}
+      style={{ transform: `translate(${f.x * k}px, ${f.y * k - 22}px)`, maxWidth: f.w * k }}
+      onPointerDown={(e) => on.down(e, f)}
+      onPointerEnter={() => on.enter(f)}
+      onPointerLeave={() => on.leave(f)}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        on.rename();
+      }}
+    >
+      {f.name || '\u00a0'}
+    </span>
+  );
+});
+/**
+ * The names on screen. They take turns in the same elements, with some spare: one put in or taken out of the page makes
+ * the browser restyle all of it (the site's `html:has()` rules), at every step of a zoom.
+ */
+function CardNames({ list, of, k, isLit, on }: { list: OtherFrame[]; of: number; k: number; isLit: (f: OtherFrame) => boolean; on: BoxActs }) {
+  const size = (n: number) => 2 ** Math.ceil(Math.log2(n + 1));
+  const room = Math.max(size(Math.min(of, 1000)), size(list.length));
+  return Array.from({ length: room }, (_, i) => (list[i] ? <CardName key={i} f={list[i]} k={k} lit={isLit(list[i])} on={on} /> : spare(i)));
+}
+const spares: React.JSX.Element[] = [];
+const spare = (i: number) => (spares[i] ??= <CardName key={i} k={0} lit={false} on={NO_ACTS} />);
+const NO_ACTS: BoxActs = { down: () => {}, enter: () => {}, move: () => {}, leave: () => {}, rename: () => {} };
+
+/** Names of artboards narrower than this on screen (px) aren't there: they'd be a letter and dots. */
+const NAMED_FROM = 24;
+
+/** What shows over an artboard's drawing: its layout grids and app icon mask, and the layers pointed at or matched. */
+function BoxMarks({
+  f,
+  k,
+  hovered,
+  rowIds,
+  marks,
+  showLayout,
+}: {
+  f: OtherFrame;
+  k: number;
+  hovered?: boolean;
+  rowIds?: number[];
+  marks?: number[];
+  showLayout: boolean;
+}) {
+  const { vb, mask: maskNote, grids: gridNote } = lookOf(f);
+  const mask = maskPreview(maskNote, vb[0], vb[1], vb[2], vb[3]);
+  // Its layout grids show too (⌃G), as Figma shows every frame's.
+  const grids = showLayout && !f.free ? parseLayout(gridNote) : [];
+  return (
+    <>
+      {grids.length > 0 && (
+        <svg className="mvs-frame-other-mask" viewBox={vb.join(' ')} preserveAspectRatio="none" aria-hidden="true">
+          <LayoutGrids list={grids} x={vb[0]} y={vb[1]} w={vb[2]} h={vb[3]} unit={vb[2] / Math.max(1, f.w * k)} />
+        </svg>
+      )}
+      {marks && <MatchMarks source={f.source} ids={marks} />}
+      {f.free && hovered && <FreeHover source={f.source} />}
+      {rowIds && <FreeHover source={f.source} only={rowIds} />}
+      {mask && (
+        <svg className="mvs-frame-other-mask" viewBox={vb.join(' ')} preserveAspectRatio="none" aria-hidden="true">
+          <path className="mvs-mask-preview" d={mask.cut} fillRule="evenodd" />
+          {mask.safe && <path className="mvs-mask-safe" d={mask.safe} fill="none" vectorEffect="non-scaling-stroke" />}
+        </svg>
+      )}
+    </>
+  );
+}
+
+/** One of the artboards the page draws, or a loose layer. */
+const OtherBox = memo(function OtherBox({
+  f,
+  k,
+  pictured,
+  behind,
+  ink,
+  picked,
+  hovered,
+  rowIds,
+  marks,
+  showGrid,
+  showLayout,
+  on,
+}: {
+  f: OtherFrame;
+  /** The zoom, for one whose picture depends on it (0 for the others, so zooming doesn't draw them again). */
+  k: number;
+  /** Its set's picture shows it. */
+  pictured: boolean;
+  behind?: ReturnType<typeof behindPieces>;
+  ink: string;
+  picked: boolean;
+  hovered: boolean;
+  rowIds?: number[];
+  marks?: number[];
+  showGrid: boolean;
+  showLayout: boolean;
+  on: BoxActs;
+}) {
+  // Its preview background and app icon mask show here too, as on the open artboard.
+  const { bg, fill, vb } = lookOf(f);
+  const roomy = f.free || behind ? roomyImage(f.source, ink, behind) : null;
+  const spill = roomy && f.free ? roomy.room * f.w * k : 0;
+  return (
+    <div
+      data-frame={f.id}
+      className={`mvs-frame-other${f.free ? ' is-free' : ''}${f.free && !f.front ? ' is-behind' : ''}${picked ? ` is-picked${f.free && COMPONENT_ROOT.test(f.source) ? ' is-component' : ''}` : ''}`}
+      style={onPage(f.x, f.y, f.w, f.h)}
+      onPointerDown={(e) => on.down(e, f)}
+      onPointerEnter={() => on.enter(f)}
+      onPointerMove={(e) => on.move(e, f)}
+      onPointerLeave={() => on.leave(f)}
+    >
+      {!f.free && (
+        <span
+          className="mvs-frame-label"
+          style={{ maxWidth: '100%' }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            on.rename();
+          }}
+        >
+          {f.name}
+        </span>
+      )}
+      {bg && <div className="mvs-frame-other-bg" style={{ background: bg }} />}
+      {fill && <div className="mvs-frame-other-bg" style={{ background: fill }} />}
+      {showGrid && !f.free && (
+        <svg className="mvs-frame-other-grid" viewBox={vb.join(' ')} preserveAspectRatio="none" aria-hidden="true">
+          <PixelGrid x={vb[0]} y={vb[1]} w={vb[2]} h={vb[3]} iconPx={f.w} />
+        </svg>
+      )}
+      {!pictured && (
+        <OtherPicture
+          source={roomy ? roomy.src : drawnSource(f)}
+          ink={ink}
+          draw={roomy ? asIs : svgImage}
+          {...(k && f.source.length > BIG_PICTURE ? { w: f.w * k + 2 * spill, h: f.h * k + 2 * spill } : {})}
+          style={spill ? { left: -spill, top: -spill, width: f.w * k + 2 * spill, height: f.h * k + 2 * spill, maxWidth: 'none' } : undefined}
+        />
+      )}
+      <BoxMarks f={f} k={k} hovered={hovered && !picked} rowIds={rowIds} marks={marks} showLayout={showLayout} />
+    </div>
+  );
+});
+
 /** A set's corners, in canvas pixels (Figma's are 5 until changed). */
 const radiusOf = (s: SetPlace) => Number(s.look?.radius ?? 5);
 /** The artboard's own Fill (an editor note on the root) drawn into its preview, under the art, as it exports. */
@@ -488,6 +714,11 @@ export function Viewport({
   const percent = Math.round(((scale * vw) / iconPx) * 100);
   /** Screen px per icon pixel: the zoom every icon on the canvas shares. */
   const pxOnScreen = (scale * vw) / iconPx;
+  /** Where the page's zero is on the canvas. */
+  const pageX = pad * scale - frameAt.x * pxOnScreen;
+  const pageY = pad * scale - frameAt.y * pxOnScreen;
+  // (Only on what holds such boxes: on the canvas itself, every step of a zoom would restyle all that's in it.)
+  const placed = { '--k': pxOnScreen, '--px': `${pageX}px`, '--py': `${pageY}px` } as CSSProperties;
   const guides = parseGuides(doc.root ? attr(doc.root, GUIDES_ATTR) : null);
   const [guidePick, setGuidePick] = useState<{ axis: 'x' | 'y'; at: number } | null>(null);
   const [guideDrag, setGuideDrag] = useState<{ axis: 'x' | 'y'; index: number | null; at: number; out: boolean } | null>(null);
@@ -1273,6 +1504,31 @@ export function Viewport({
     return out;
   }, [frameAt.id, frameAt.x, frameAt.y, doc.source, iconPx, vw, vh, activeFree, others, canvasBg, themeInk, ink]);
   const openBehind = behind.get(frameAt.id);
+  // The artboards the graphics card draws, all in one picture (GlBoards). One lying over an artboard the page draws, or
+  // over marks the page puts on one (a mask, layout grids), is the page's too, so it still covers them.
+  const refused = useSyncExternalStore(onBoards, givenUp, () => 0);
+  const boards = useMemo(() => {
+    const flat = others.filter((f) => !f.free);
+    const own = (f: OtherFrame) => refused >= 0 && !behind.has(f.id) && !pictures.some((p) => p.ids.has(f.id)) && cardCanDraw(drawnSource(f));
+    const page = new Set(flat.filter((f) => !own(f)).map((f) => f.id));
+    for (let more = true; more;) {
+      more = false;
+      const marked = (f: OtherFrame) => page.has(f.id) || !!lookOf(f).mask || (showLayout && !!lookOf(f).grids);
+      for (const i of boardsOver(flat, (low) => marked(flat[low])))
+        if (!page.has(flat[i].id)) {
+          page.add(flat[i].id);
+          more = true;
+        }
+    }
+    return flat
+      .filter((f) => !page.has(f.id))
+      .map((f): Board => {
+        const { bg, fill } = lookOf(f);
+        const under = [bg, fill].filter((c) => c !== undefined);
+        return { id: f.id, source: drawnSource(f), ink, x: f.x, y: f.y, w: f.w, h: f.h, under, grid: showGrid ? Math.max(1, Math.ceil(f.w / 128)) : 0 };
+      });
+  }, [others, behind, pictures, ink, showLayout, showGrid, refused]);
+  const onCard = useMemo(() => new Set(boards.map((b) => b.id)), [boards]);
   const drawnDoc = useMemo(() => (openBehind ? { ...doc, behind: openBehind as never } : doc), [doc, openBehind]);
   const openLoose = useMemo(
     () => (activeFree ? { id: frameAt.id, x: frameAt.x, y: frameAt.y, w: iconPx, source: doc.source } : null),
@@ -1436,21 +1692,19 @@ export function Viewport({
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
   };
-  const setPicture = (p: (typeof pictures)[number], behind: boolean) => (
-    // eslint-disable-next-line @next/next/no-img-element -- an inline SVG preview, not a photo
-    <img
-      key={`set ${p.key}`}
-      className={`mvs-set-picture${behind ? ' is-behind' : ''}`}
-      src={p.src}
-      style={{
-        left: pad * scale + (p.box[0] - frameAt.x) * pxOnScreen,
-        top: pad * scale + (p.box[1] - frameAt.y) * pxOnScreen,
-        width: (p.box[2] - p.box[0]) * pxOnScreen,
-        height: (p.box[3] - p.box[1]) * pxOnScreen,
-      }}
-      alt=""
-      draggable={false}
-    />
+  const setPicture = useCallback(
+    (p: (typeof pictures)[number], behind: boolean) => (
+      // eslint-disable-next-line @next/next/no-img-element -- an inline SVG preview, not a photo
+      <img
+        key={`set ${p.key}`}
+        className={`mvs-set-picture${behind ? ' is-behind' : ''}`}
+        src={p.src}
+        style={onPage(p.box[0], p.box[1], p.box[2] - p.box[0], p.box[3] - p.box[1])}
+        alt=""
+        draggable={false}
+      />
+    ),
+    [],
   );
   /** Turns the picked set by a corner, round its middle (Shift: 15 degrees at a time), like Figma's. */
   const [turning, setTurning] = useState<number | null>(null);
@@ -2302,6 +2556,115 @@ export function Viewport({
   });
 
   // The Motvin icons button on a picked, empty artboard (shown on its name row).
+  // The boxes of the page's other artboards. Zooming and panning leave them alone: they're placed by the
+  // zoom on what holds them, and what they do when pressed is looked up at the time.
+  const acts = useRef<BoxActs | null>(null);
+  useLayoutEffect(() => {
+    acts.current = {
+      down: (e, f) => {
+        if (panning || e.button !== 0) return;
+        // ⌘-click (Ctrl on Windows) goes straight to the layer under it, through its groups, like Figma.
+        const deep = e.metaKey || e.ctrlKey;
+        if (f.free) {
+          // A free layer is only its drawing: a press beside it reaches what's underneath.
+          const hit = DRAW_TOOLS.includes(tool) ? null : layerAt(f.source, e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, deep);
+          if (!hit) {
+            e.stopPropagation();
+            pressBelow(e, e.currentTarget);
+            return;
+          }
+          e.stopPropagation();
+          // Like any Figma layer: Shift adds it to the pick, several picked move together, and one press picks
+          // it and drags it (into an artboard too).
+          if (e.shiftKey) return onPickToggle(f.id);
+          if (picked.length > 1 && picked.includes(f.id)) return beginFrameDrag(e, picked, (moved) => !moved && onActivate(f.id));
+          onActivate(f.id);
+          onSelect({ ids: hit, layer: deep ? hit[0] : undefined, point: null });
+          if (tool !== 'select') return;
+          if (hit.length === parseSvg(f.source).shapes.length) return beginFrameDrag(e, [f.id], (moved, at) => moved && onDropLayers?.(hit, at));
+          // Only some of its layers: once it's open, the same press goes on there, dragging just those.
+          return goOnInside(e.nativeEvent);
+        }
+        e.stopPropagation();
+        const onLabel = !!(e.target as Element).closest('.mvs-frame-label');
+        const hit = onLabel ? null : layerAt(f.source, e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, deep);
+        if (!onLabel && tool !== 'select' && tool !== 'artboard') {
+          // A tool in hand works on this artboard right away, like Figma's: it opens, and the press goes on there.
+          onActivate(f.id);
+          return goOnInside(e.nativeEvent, true);
+        }
+        if (e.shiftKey) return onPickToggle(f.id);
+        if (!deep && picked.length > 1 && picked.includes(f.id)) return beginFrameDrag(e, picked);
+        // A press on its name counts as the first half of a double-click: the second lands on the
+        // same spot (now the edited icon's name) and renames it.
+        if (onLabel) lastLabelDown.current = e.timeStamp;
+        // On a shape: one click opens the artboard and picks that layer, like Figma.
+        onActivate(f.id);
+        if (hit) return onSelect({ ids: hit, layer: deep ? hit[0] : undefined, point: null });
+        // Press and drag moves it straight away, like a Figma frame.
+        beginFrameDrag(e, [f.id]);
+      },
+      enter: (f) => !f.free && setHoverFrame(f.id),
+      move: (e, f) => {
+        // A free layer lights up only where it's drawn; beside it, whichever is really under the pointer does.
+        if (!f.free || e.buttons) return;
+        const over = otherAt(e.clientX, e.clientY);
+        setHoverFrame(over?.f.id ?? null);
+      },
+      leave: (f) => setHoverFrame((h) => (h === f.id ? null : h)),
+      rename: () => setRenameNext(true),
+    };
+  });
+  const [boxActs] = useState<BoxActs>(() => ({
+    down: (e, f) => acts.current?.down(e, f),
+    enter: (f) => acts.current?.enter(f),
+    move: (e, f) => acts.current?.move(e, f),
+    leave: (f) => acts.current?.leave(f),
+    rename: () => acts.current?.rename(),
+  }));
+  const zooms = useMemo(
+    () => new Set(others.filter((f) => f.source.length > BIG_PICTURE || f.free || (showLayout && !!lookOf(f).grids)).map((f) => f.id)),
+    [others, showLayout],
+  );
+  const boxZoom = others.some((f) => zooms.has(f.id) && !onCard.has(f.id)) ? pxOnScreen : 0;
+  const boxPicked = setPick ? null : picked;
+  const boxHover = tool === 'select' ? hoverFrame : null;
+  const boxes = useMemo(() => {
+    const inSet = new Map(pictures.flatMap((p) => [...p.ids].map((id) => [id, p] as const)));
+    const isPicked = new Set(boxPicked);
+    return others.flatMap((f) => {
+      if (onCard.has(f.id)) return [];
+      const p = inSet.get(f.id);
+      const box = (
+        <OtherBox
+          key={f.id}
+          f={f}
+          k={zooms.has(f.id) ? boxZoom : 0}
+          pictured={!!p}
+          behind={behind.get(f.id)}
+          ink={ink}
+          picked={isPicked.has(f.id)}
+          hovered={!!f.free && boxHover === f.id}
+          rowIds={(rowHover?.frame === f.id && rowHover.ids) || undefined}
+          marks={matched?.get(f.id)}
+          showGrid={showGrid}
+          showLayout={showLayout}
+          on={boxActs}
+        />
+      );
+      return p && p.ids.values().next().value === f.id ? [setPicture(p, !f.front), box] : [box];
+    });
+  }, [others, pictures, setPicture, onCard, behind, ink, boxPicked, boxHover, rowHover, matched, showGrid, showLayout, zooms, boxZoom, boxActs]);
+  const cardFrames = useMemo(() => others.filter((f) => onCard.has(f.id)), [others, onCard]);
+  const cardBoxes = useMemo(() => cardFrames.map((f) => <CardBox key={f.id} f={f} ink={ink} on={boxActs} />), [cardFrames, ink, boxActs]);
+  const hoverCard = cardFrames.find((f) => f.id === hoverFrame && (setPick || !picked.includes(f.id)));
+  const overBox = (f: OtherFrame): CSSProperties => ({ left: f.x * pxOnScreen, top: f.y * pxOnScreen, width: f.w * pxOnScreen, height: f.h * pxOnScreen });
+  const inView = (f: OtherFrame, room: number) =>
+    onScreen(
+      { x: f.x, y: f.y - room / pxOnScreen, w: f.w, h: f.h + room / pxOnScreen },
+      { k: pxOnScreen, x: pageX + pan.x, y: pageY + pan.y, ...size, dpr: 1 },
+    );
+
   const frameAction = !emptyBoard && !activeFree && doc.shapes.length === 0 && (frameOn || picked.includes(frameAt.id)) && vw * scale >= 80;
 
   return (
@@ -2534,139 +2897,43 @@ export function Viewport({
               beginFrameDrag(e, [m.frame], (moved, at) => moved && onDropLayers?.(m.ids, at));
             }}
           />
-          {pictures.filter((p) => !p.ids.size).map((p) => setPicture(p, true))}
-          {others.flatMap((f) => [
-            ...pictures.filter((p) => p.ids.values().next().value === f.id).map((p) => setPicture(p, !f.front)),
-            <div
-              key={f.id}
-              data-frame={f.id}
-              className={`mvs-frame-other${f.free ? ' is-free' : ''}${f.free && !f.front ? ' is-behind' : ''}${picked.includes(f.id) && !setPick ? ` is-picked${f.free && COMPONENT_ROOT.test(f.source) ? ' is-component' : ''}` : ''}`}
-              style={
-                {
-                  left: pad * scale + (f.x - frameAt.x) * pxOnScreen,
-                  top: pad * scale + (f.y - frameAt.y) * pxOnScreen,
-                  width: f.w * pxOnScreen,
-                  height: f.h * pxOnScreen,
-                } as CSSProperties
-              }
-              onPointerDown={(e) => {
-                if (panning || e.button !== 0) return;
-                // ⌘-click (Ctrl on Windows) goes straight to the layer under it, through its groups, like Figma.
-                const deep = e.metaKey || e.ctrlKey;
-                if (f.free) {
-                  // A free layer is only its drawing: a press beside it reaches what's underneath.
-                  const hit = DRAW_TOOLS.includes(tool) ? null : layerAt(f.source, e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, deep);
-                  if (!hit) {
-                    e.stopPropagation();
-                    pressBelow(e, e.currentTarget);
-                    return;
-                  }
-                  e.stopPropagation();
-                  // Like any Figma layer: Shift adds it to the pick, several picked move together, and one press picks
-                  // it and drags it (into an artboard too).
-                  if (e.shiftKey) return onPickToggle(f.id);
-                  if (picked.length > 1 && picked.includes(f.id)) return beginFrameDrag(e, picked, (moved) => !moved && onActivate(f.id));
-                  onActivate(f.id);
-                  onSelect({ ids: hit, layer: deep ? hit[0] : undefined, point: null });
-                  if (tool !== 'select') return;
-                  if (hit.length === parseSvg(f.source).shapes.length) return beginFrameDrag(e, [f.id], (moved, at) => moved && onDropLayers?.(hit, at));
-                  // Only some of its layers: once it's open, the same press goes on there, dragging just those.
-                  return goOnInside(e.nativeEvent);
-                }
-                e.stopPropagation();
-                const onLabel = !!(e.target as Element).closest('.mvs-frame-label');
-                const hit = onLabel ? null : layerAt(f.source, e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, deep);
-                if (!onLabel && tool !== 'select' && tool !== 'artboard') {
-                  // A tool in hand works on this artboard right away, like Figma's: it opens, and the press goes on there.
-                  onActivate(f.id);
-                  return goOnInside(e.nativeEvent, true);
-                }
-                if (e.shiftKey) return onPickToggle(f.id);
-                if (!deep && picked.length > 1 && picked.includes(f.id)) return beginFrameDrag(e, picked);
-                // A press on its name counts as the first half of a double-click: the second lands on the
-                // same spot (now the edited icon's name) and renames it.
-                if (onLabel) lastLabelDown.current = e.timeStamp;
-                // On a shape: one click opens the artboard and picks that layer, like Figma.
-                onActivate(f.id);
-                if (hit) return onSelect({ ids: hit, layer: deep ? hit[0] : undefined, point: null });
-                // Press and drag moves it straight away, like a Figma frame.
-                beginFrameDrag(e, [f.id]);
-              }}
-              onPointerEnter={() => !f.free && setHoverFrame(f.id)}
-              onPointerMove={(e) => {
-                // A free layer lights up only where it's drawn; beside it, whichever is really under the pointer does.
-                if (!f.free || e.buttons) return;
-                const over = otherAt(e.clientX, e.clientY);
-                setHoverFrame(over?.f.id ?? null);
-              }}
-              onPointerLeave={() => setHoverFrame((h) => (h === f.id ? null : h))}
-            >
-              {!f.free && (
-                <span
-                  className="mvs-frame-label"
-                  style={{ maxWidth: f.w * pxOnScreen }}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    setRenameNext(true);
-                  }}
-                >
-                  {f.name}
-                </span>
-              )}
-              {(() => {
-                // Its preview background and app icon mask show here too, as on the open artboard.
-                const rootTag = /<svg\b[^>]*>/i.exec(f.source)?.[0] ?? '';
-                const note = (k: string) => new RegExp(`\\s${k}="([^"]*)"`).exec(rootTag)?.[1];
-                const bg = note(PREVIEW_BG);
-                const vb = (note('viewBox') ?? `0 0 ${f.w} ${f.h}`).split(/[\s,]+/).map(Number);
-                // A plain Fill sits under the grid, as on the open artboard (a gradient one is part of its picture).
-                const fill = /^#[0-9a-f]{3,8}$/i.test(note(FRAME_FILL) ?? '') ? note(FRAME_FILL) : undefined;
-                const mask = maskPreview(note(PREVIEW_MASK), vb[0], vb[1], vb[2], vb[3]);
-                // Its layout grids show too (⌃G), as Figma shows every frame's.
-                const grids = showLayout && !f.free ? parseLayout(note(LAYOUT_ATTR)) : [];
-                const roomy = f.free || behind.has(f.id) ? roomyImage(f.source, ink, behind.get(f.id)) : null;
-                const spill = roomy && f.free ? roomy.room * f.w * pxOnScreen : 0;
-                return (
-                  <>
-                    {bg && /^#[0-9a-f]{3,8}$/i.test(bg) && <div className="mvs-frame-other-bg" style={{ background: bg }} />}
-                    {fill && <div className="mvs-frame-other-bg" style={{ background: fill }} />}
-                    {showGrid && !f.free && (
-                      <svg className="mvs-frame-other-grid" viewBox={vb.join(' ')} preserveAspectRatio="none" aria-hidden="true">
-                        <PixelGrid x={vb[0]} y={vb[1]} w={vb[2]} h={vb[3]} iconPx={f.w} />
-                      </svg>
-                    )}
-                    {!pictures.some((p) => p.ids.has(f.id)) && (
-                      <OtherPicture
-                        source={roomy ? roomy.src : fill ? f.source.replace(` ${FRAME_FILL}="${fill}"`, '') : f.source}
-                        ink={ink}
-                        draw={roomy ? asIs : svgImage}
-                        {...(f.source.length > BIG_PICTURE ? { w: f.w * pxOnScreen + 2 * spill, h: f.h * pxOnScreen + 2 * spill, card: !roomy } : {})}
-                        style={
-                          spill
-                            ? { left: -spill, top: -spill, width: f.w * pxOnScreen + 2 * spill, height: f.h * pxOnScreen + 2 * spill, maxWidth: 'none' }
-                            : undefined
-                        }
-                      />
-                    )}
-                    {grids.length > 0 && (
-                      <svg className="mvs-frame-other-mask" viewBox={vb.join(' ')} preserveAspectRatio="none" aria-hidden="true">
-                        <LayoutGrids list={grids} x={vb[0]} y={vb[1]} w={vb[2]} h={vb[3]} unit={vb[2] / Math.max(1, f.w * pxOnScreen)} />
-                      </svg>
-                    )}
-                    {matched?.get(f.id) && <MatchMarks source={f.source} ids={matched.get(f.id)!} />}
-                    {f.free && hoverFrame === f.id && !picked.includes(f.id) && tool === 'select' && <FreeHover source={f.source} />}
-                    {rowHover?.frame === f.id && rowHover.ids && <FreeHover source={f.source} only={rowHover.ids} />}
-                    {mask && (
-                      <svg className="mvs-frame-other-mask" viewBox={vb.join(' ')} preserveAspectRatio="none" aria-hidden="true">
-                        <path className="mvs-mask-preview" d={mask.cut} fillRule="evenodd" />
-                        {mask.safe && <path className="mvs-mask-safe" d={mask.safe} fill="none" vectorEffect="non-scaling-stroke" />}
-                      </svg>
-                    )}
-                  </>
-                );
-              })()}
-            </div>,
-          ])}
+          <div className="mvs-page-boxes" style={placed}>
+            {pictures.filter((p) => !p.ids.size).map((p) => setPicture(p, true))}
+          </div>
+          {/* The artboards the card draws: their backgrounds, then all their drawings in one picture; the rest of them goes over it. */}
+          {boards.length > 0 && <GlBoards boards={boards} k={pxOnScreen} x={pageX} y={pageY} pan={pan} size={size} theme={themeInk} />}
+          {/* The artboards the card draws: the boxes that take the presses are one group, scaled as a whole. */}
+          {boards.length > 0 && (
+            <div className="mvs-frame-boxes" style={{ transform: `translate(${pageX}px, ${pageY}px) scale(${pxOnScreen})` }}>
+              {cardBoxes}
+            </div>
+          )}
+          <div className="mvs-page-boxes" style={placed}>
+            {boxes}
+          </div>
+          <div className="mvs-frame-names" style={{ transform: `translate(${pageX}px, ${pageY}px)` }}>
+            {cardFrames.map((f) => {
+              const row = rowHover?.frame === f.id ? rowHover.ids : undefined;
+              const marks = matched?.get(f.id);
+              const isPicked = !setPick && picked.includes(f.id);
+              const { mask, grids } = lookOf(f);
+              if (!(isPicked || row || marks || mask || (showLayout && grids)) || !inView(f, 0)) return null;
+              return (
+                <div key={f.id} className={`mvs-frame-over${isPicked ? ' is-picked' : ''}`} style={overBox(f)}>
+                  <BoxMarks f={f} k={pxOnScreen} rowIds={row || undefined} marks={marks} showLayout={showLayout} />
+                </div>
+              );
+            })}
+            {/* (Always there: see CardNames.) */}
+            <div className="mvs-frame-over is-lit" style={hoverCard ? overBox(hoverCard) : { display: 'none' }} />
+            <CardNames
+              list={cardFrames.filter((f) => f.w * pxOnScreen >= NAMED_FROM && inView(f, 24))}
+              of={cardFrames.length}
+              k={pxOnScreen}
+              isLit={(f) => hoverFrame === f.id || (!setPick && picked.includes(f.id))}
+              on={boxActs}
+            />
+          </div>
           {frameGaps.map((m, i) => {
             const toX = (v: number) => pad * scale + (v - frameAt.x) * pxOnScreen;
             const toY = (v: number) => pad * scale + (v - frameAt.y) * pxOnScreen;
@@ -2875,14 +3142,13 @@ export function Viewport({
 
         {hint && <div className="mvs-hint">{hint}</div>}
 
-        {outOfView && (
-          <div className="mvs-oov" onPointerDown={(e) => e.stopPropagation()}>
-            <span>The icon is out of view.</span>
-            <button type="button" onClick={fit}>
-              Show
-            </button>
-          </div>
-        )}
+        {/* (Always there: see CardNames.) */}
+        <div className="mvs-oov" style={outOfView ? undefined : { display: 'none' }} onPointerDown={(e) => e.stopPropagation()}>
+          <span>The icon is out of view.</span>
+          <button type="button" onClick={fit}>
+            Show
+          </button>
+        </div>
 
         {vectorBar}
         <nav

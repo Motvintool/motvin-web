@@ -14,7 +14,7 @@ import { attr, cleanAttrs, SHAPE_TAGS, type SvgDoc, type SvgNode } from '../svgD
 import { IDENTITY, multiply, parseTransform, type Matrix } from '../transform';
 import { PAINT } from './artLayer';
 import { imageFill, paintFill, PaintUnsupported, refOf, invert, type Box, type PaintFill } from './paint';
-import { dashed, fillTriangles, flatten, strokeTriangles, type StrokeStyle } from './tessellate';
+import { dashed, bandTriangles, fillTriangles, flatten, strokeTriangles, type StrokeStyle } from './tessellate';
 import { backdropLook, FX_ATTR, LIVE_ATTR, MADE_ATTR, MASKER_ATTR, parseLive, type LiveEffect } from '../warp';
 import { setWraps, type SetWrap } from '../setLook';
 import { parseSvg } from '../svgDoc';
@@ -212,6 +212,8 @@ export type SceneOptions = {
    */
   near?: Area;
   farTol?: number;
+  /** Outlines that cross themselves are cut into plain triangles too, not drawn by the stencil: far fewer draws. */
+  flat?: boolean;
 };
 
 /** Shapes already cut into triangles, by everything that shapes their triangles. Edits redo only what they change. */
@@ -1408,7 +1410,7 @@ function shapeDrawn(ctx: Ctx, n: SvgNode, style: Style, m: Matrix, alpha: number
   const hasStroke = stroke !== 'none' && sw > 0;
   if (!hasFill && !hasStroke) return [];
   const tolHere = opts.near && opts.farTol && opts.farTol > opts.tol && !isNear(n, doc, m, sw, opts.near) ? opts.farTol : opts.tol;
-  const key = `${n.id}|${doc.source.slice(n.start, n.end)}|${JSON.stringify(style)}|${m.join(',')}|${alpha}|${tolHere}|${opts.currentColor}|${paintSource(doc, hasFill ? fill : undefined)}|${paintSource(doc, hasStroke ? stroke : undefined)}|${geom ? `${geom.d}|${geom.boxD}` : ''}|${style['vector-effect'] === 'non-scaling-stroke' ? (opts.zoom ?? 1) : ''}`;
+  const key = `${n.id}|${doc.source.slice(n.start, n.end)}|${JSON.stringify(style)}|${m.join(',')}|${alpha}|${opts.flat ? 'f' : ''}${tolHere}|${opts.currentColor}|${paintSource(doc, hasFill ? fill : undefined)}|${paintSource(doc, hasStroke ? stroke : undefined)}|${geom ? `${geom.d}|${geom.boxD}` : ''}|${style['vector-effect'] === 'non-scaling-stroke' ? (opts.zoom ?? 1) : ''}`;
   const known = cut.get(key);
   if (known) return known;
   const d = geom ? geom.d : n.tag === 'path' ? (cleanAttrs(n).find(([k]) => k === 'd')?.[1] ?? '') : shapeToPathData(n);
@@ -1451,7 +1453,12 @@ function shapeDrawn(ctx: Ctx, n: SvgNode, style: Style, m: Matrix, alpha: number
       const tris = fillTriangles(contours, rule);
       if (tris?.length) out.push({ tris: mapTris(tris, m), ...p, mode: PAINT.plain });
       // An outline that crosses itself: filled by its rule through the stencil, exactly as SVG fills it.
-      else if (tris === null) out.push({ ...stencilFill(contours, m), ...p, mode: rule === 'evenodd' ? PAINT.evenodd : PAINT.nonzero });
+      else if (tris === null) {
+        const flat = opts.flat ? bandTriangles(contours, rule, m) : null;
+        out.push(
+          flat ? { tris: flat, ...p, mode: PAINT.plain } : { ...stencilFill(contours, m), ...p, mode: rule === 'evenodd' ? PAINT.evenodd : PAINT.nonzero },
+        );
+      }
     }
   }
   if (hasStroke) {
@@ -1474,7 +1481,10 @@ function shapeDrawn(ctx: Ctx, n: SvgNode, style: Style, m: Matrix, alpha: number
         const sc = flatten(styled.d, tol);
         const tris = fillTriangles(sc, 'nonzero');
         if (tris?.length) out.push({ tris: mapTris(tris, m), ...p, mode: PAINT.plain });
-        else if (tris === null) out.push({ ...stencilFill(sc, m), ...p, mode: PAINT.nonzero });
+        else if (tris === null) {
+          const flat = opts.flat ? bandTriangles(sc, 'nonzero', m) : null;
+          out.push(flat ? { tris: flat, ...p, mode: PAINT.plain } : { ...stencilFill(sc, m), ...p, mode: PAINT.nonzero });
+        }
       } else if (styled) {
         // A dynamic line: an ordinary stroke along its wobbly path.
         const sc = dash ? dashed(flatten(styled.d, tol / 16), dash.dashes, dash.offset) : flatten(styled.d, tol);

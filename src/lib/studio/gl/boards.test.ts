@@ -1,25 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { cardCanDraw, covers, partFor, tolFor } from './boards';
+import { aheadFor, boardsOver, cardCanDraw, nearOf, onScreen, tolFor } from './boards';
 
-describe('big artboards drawn by the graphics card', () => {
-  it('a small one is drawn whole; a zoomed in one only around what is on screen', () => {
-    expect(partFor(500, 500, [-100, -100, 900, 700], 2)).toEqual([0, 0, 500, 500]);
-    expect(partFor(8000, 8000, [3000, 3000, 4000, 3800], 2)).toEqual([2500, 2600, 4500, 4200]);
-    expect(partFor(8000, 8000, [-200, 7500, 800, 8300], 2)).toEqual([0, 7100, 1300, 8000]);
-    expect(partFor(500, 500, [2000, 0, 3000, 800], 2)).toBeNull();
+describe('artboards drawn by the graphics card', () => {
+  it('knows which are on screen, and where', () => {
+    const view = { k: 2, x: 100, y: -50, w: 1000, h: 800, dpr: 2 };
+    expect(onScreen({ x: 0, y: 0, w: 100, h: 200 }, view)).toEqual([100, -50, 300, 350]);
+    expect(onScreen({ x: -200, y: 0, w: 100, h: 200 }, view)).toBeNull();
+    expect(onScreen({ x: 450, y: 0, w: 100, h: 200 }, view)).toBeNull();
+    expect(onScreen({ x: 0, y: 424, w: 100, h: 200 }, view)).toEqual([100, 798, 300, 1198]);
   });
 
-  it('a big part starts and ends on whole screen pixels', () => {
-    for (const v of partFor(8000.3, 8000.3, [3000.37, 3000.41, 4000.13, 3800.77], 2)!) expect(v * 2).toBeCloseTo(Math.round(v * 2), 6);
-  });
-
-  it('knows when what is on screen left the part that is drawn', () => {
-    const view = [3000, 3000, 4000, 3800] as [number, number, number, number];
-    const part = partFor(8000, 8000, view, 2)!;
-    expect(covers(part, 8000, 8000, view)).toBe(true);
-    expect(covers(part, 8000, 8000, [3400, 3000, 4400, 3800])).toBe(true);
-    expect(covers(part, 8000, 8000, [3600, 3000, 4600, 3800])).toBe(false);
-    expect(covers([0, 0, 500, 500], 500, 500, [-900, -900, 900, 900])).toBe(true);
+  it('knows which lie over an earlier one, however they are placed', () => {
+    const at = (x: number, y: number, w = 100) => ({ x, y, w, h: 100 });
+    expect([...boardsOver([at(0, 0), at(200, 0), at(400, 0)])]).toEqual([]);
+    // Side by side, touching: not over.
+    expect([...boardsOver([at(0, 0), at(100, 0), at(0, 100)])]).toEqual([]);
+    expect([...boardsOver([at(50, 50), at(0, 0)])]).toEqual([1]);
+    expect([...boardsOver([at(0, 0), at(50, 50)])]).toEqual([1]);
+    expect([...boardsOver([at(0, 0, 1000), at(900, 50), at(500, 0)])].sort()).toEqual([1, 2]);
+    // Only over the ones that count.
+    expect([...boardsOver([at(0, 0), at(50, 0), at(500, 0), at(550, 0)], (low) => low === 2)]).toEqual([3]);
   });
 
   it('curves are cut finer the closer it is, in steps', () => {
@@ -29,9 +29,21 @@ describe('big artboards drawn by the graphics card', () => {
     expect(tolFor(0)).toBeGreaterThan(0);
   });
 
+  it('cuts small drawings well ahead of a zoom, big ones less', () => {
+    expect(aheadFor(500)).toBeGreaterThan(aheadFor(20_000));
+    expect(aheadFor(20_000)).toBeGreaterThan(aheadFor(400_000));
+    expect(aheadFor(400_000)).toBeGreaterThan(1);
+  });
+
+  it('knows which part of a drawing shows, in its own units', () => {
+    const view = { k: 10, x: -1000, y: -2000, w: 500, h: 400, dpr: 2 };
+    // 100..150 × 200..240 of the page: twice that in a drawing with a viewBox twice its size.
+    expect(nearOf({ x: 0, y: 0, w: 500, h: 500 }, [0, 0, 1000, 1000], view, 0)).toEqual([200, 400, 300, 480]);
+    expect(nearOf({ x: 100, y: 200, w: 500, h: 500 }, [5, 5, 500, 500], view)).toEqual([-45, -35, 105, 85]);
+  });
+
   it('leaves what the browser draws differently to the browser', () => {
-    expect(cardCanDraw('<svg><path d="M0 0"/><linearGradient/></svg>')).toBe(true);
-    for (const el of ['<text>a</text>', '<image href=""/>', '<use href="#a"/>', '<style>a{}</style>', '<path data-mvs-fill="x"/>'])
-      expect(cardCanDraw(`<svg>${el}</svg>`)).toBe(false);
+    for (const el of ['<path d="M0 0"/><linearGradient/>', '<text>a</text>', '<image href=""/>']) expect(cardCanDraw(`<svg>${el}</svg>`)).toBe(true);
+    for (const el of ['<use href="#a"/>', '<style>a{}</style>', '<path data-mvs-fill="x"/>']) expect(cardCanDraw(`<svg>${el}</svg>`)).toBe(false);
   });
 });

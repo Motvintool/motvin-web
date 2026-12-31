@@ -1114,6 +1114,7 @@ body .mvs-app .mvs-viewport .mvs-toolbar * {
 
 /* The file's other icons, beside the one being edited, like Figma frames. Click one to edit it. */
 .mvs-frame-other { position: absolute; background: var(--st-board); }
+.mvs-frame-other.is-card { background: none; }
 .mvs-frame-other-grid { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .mvs-frame-other img { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .mvs-frame-other .mvs-frame-label { left: 0; top: -22px; }
@@ -2028,9 +2029,9 @@ body .mvs-app .mvs-viewport .mvs-canvas .mvs-typing-hit { cursor: text; }
 .mvs-frame-other-mask { z-index: 1; overflow: visible; }
 
 /* Free layers (outside every artboard, like Figma's): only their drawing shows, above the artboards. */
-.mvs-world > .mvs-frame-other.is-free { background: none; z-index: 1; overflow: visible; }
+.mvs-page-boxes > .mvs-frame-other.is-free { background: none; z-index: 1; overflow: visible; }
 /* One behind the open free layer stays behind its drawing. */
-.mvs-world > .mvs-frame-other.is-free.is-behind { z-index: 0; }
+.mvs-page-boxes > .mvs-frame-other.is-free.is-behind { z-index: 0; }
 /* A hovered one shows its own outline (FreeHover): the line under its words, or round its shape. */
 .mvs-frame-other.is-free:hover { box-shadow: none; }
 .mvs-frame-other.is-free.is-picked:hover { box-shadow: 0 0 0 1.5px var(--mvs-accent); }
@@ -2654,6 +2655,18 @@ html[data-studio-theme='dark'] .mvs-app .mvs-perf-pop { --perf-warn: #fbbf24; }
 /* Both art layers sit under the editor's SVG; the rule above (`.mvs-world > :not(…)` z-index 2) would lift them over it. */
 .mvs-app .mvs-world > .mvs-canvas-under,
 .mvs-app .mvs-world > .mvs-gl-art { z-index: 0; }
+/* The artboards the card draws (GlBoards): one canvas; over it the boxes that take the presses, zoomed as one group (so
+   a new zoom restyles none of them); then their outlines, marks and names. */
+.mvs-app .mvs-world > .mvs-gl-boards { position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none; }
+.mvs-app .mvs-world > .mvs-frame-boxes { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 0; transform-origin: 0 0; }
+.mvs-app .mvs-frame-boxes > .mvs-frame-other { box-shadow: none; }
+.mvs-app .mvs-world > .mvs-frame-names { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 0; }
+/* Only holds the zoom for the boxes in it, which stay the canvas's own layers. */
+.mvs-app .mvs-page-boxes { display: contents; }
+.mvs-app .mvs-frame-names > .mvs-frame-label { left: 0; top: 0; }
+.mvs-app .mvs-frame-over { position: absolute; pointer-events: none; }
+.mvs-app .mvs-frame-over.is-lit { box-shadow: 0 0 0 1px var(--mvs-accent); }
+.mvs-app .mvs-frame-over.is-picked { box-shadow: 0 0 0 1.5px var(--mvs-accent); }
 
 /* Type settings (TypeSettings.tsx): Basics, Details and Variable, with the preview fixed above the settings. */
 .mvs-app .mvs-type-pop, .mvs-app .mvs-style-pop, .mvs-app .mvs-styles-pop { display: flex; flex-direction: column; max-height: calc(100vh - 16px); }
@@ -3058,8 +3071,8 @@ body .mvs-app .mvs-viewport.is-cur-text .mvs-world :not(.mvs-frame-label, .mvs-f
 .mvs-app .mvs-side-section > .mvs-field + .mvs-sort { margin-top: 10px; }
 .mvs-app .mvs-slot-add { flex: 1; min-width: 0; margin: 0; }
 /* A set drawn as one with its variants (its opacity and effects), and its corners' turning zones. */
-.mvs-app .mvs-world > .mvs-set-picture { position: absolute; max-width: none; pointer-events: none; z-index: 1; }
-.mvs-app .mvs-world > .mvs-set-picture.is-behind { z-index: 0; }
+.mvs-app .mvs-page-boxes > .mvs-set-picture { position: absolute; max-width: none; pointer-events: none; z-index: 1; }
+.mvs-app .mvs-page-boxes > .mvs-set-picture.is-behind { z-index: 0; }
 .mvs-set-turn { fill: transparent; pointer-events: all; cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 15.5A7 7 0 0 1 15.5 6' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M13 3.5l2.7 2.5-2.5 2.7M3.5 13l2.5 2.7 2.7-2.5' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M6 15.5A7 7 0 0 1 15.5 6' stroke='%230b0c0e' stroke-width='1.6'/%3E%3Cpath d='M13 3.5l2.7 2.5-2.5 2.7M3.5 13l2.5 2.7 2.7-2.5' stroke='%230b0c0e' stroke-width='1.6'/%3E%3C/g%3E%3C/svg%3E") 10 10, alias; }
 
 /* ------------------------------------------------- polish (QA, Dec 2026) */

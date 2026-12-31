@@ -95,6 +95,9 @@ const EDGE_VERTICES = 240_000;
 
 /** From this many triangles, a drawing keeps its drawn pictures (redrawing it all each frame would be slow). */
 export const KEEP_FROM = 60_000;
+/** Up to this many (in few enough draws) it's still drawn anew at every step of a zoom, so it stays sharp all through it. */
+const LIVE_TO = 500_000;
+const LIVE_RUNS = 5_000;
 
 const KEPT_VS = `#version 300 es
 in vec2 a_pos;
@@ -264,6 +267,8 @@ export class ArtLayer {
   private fxInfo = new Map<number, FxInfo>();
   private fx: FxPass | null = null;
   private fxFailed = false;
+  /** The layer whose canvas it draws on, when that's another's (see beside). */
+  private host: ArtLayer | null = null;
   /** How the last frame was drawn (for tests): live, kept (a moved kept picture) or fresh. */
   lastDraw: 'live' | 'kept' | 'fresh' | 'slide' = 'live';
   /** Called when a picture has loaded (the drawing needs drawing again). */
@@ -296,6 +301,20 @@ export class ArtLayer {
     if (!gl) return null;
     const prog = compile(gl);
     if (!prog) return null;
+    return ArtLayer.on(gl, prog);
+  }
+
+  /**
+   * Another drawing on the same canvas, with buffers of its own: `over` puts it where it's told, over what's there. It
+   * never slides, so it keeps only what drawing it takes.
+   */
+  static beside(base: ArtLayer): ArtLayer {
+    const l = ArtLayer.on(base.gl, base.prog);
+    l.host = base;
+    return l;
+  }
+
+  private static on(gl: WebGL2RenderingContext, prog: WebGLProgram): ArtLayer {
     const vao = gl.createVertexArray()!;
     gl.bindVertexArray(vao);
     const pos = gl.createBuffer()!;
@@ -334,8 +353,9 @@ export class ArtLayer {
     for (const p of paints) n += (p.tris.length + (p.cover?.length ?? 0) + (p.extra?.length ?? 0)) / 2;
     const pos = new Float32Array(n * 2);
     const col = new Uint8Array(n * 4);
-    const pnt = new Float32Array(n * 4);
-    const anc = new Float32Array(n * 2);
+    const guest = !!this.host;
+    const pnt = new Float32Array(guest && !paints.some((p) => p.fill) ? 0 : n * 4);
+    const anc = new Float32Array(guest ? 0 : n * 2);
     const runs: Run[] = [];
     const ranges: { first: number; count: number }[] = [];
     // One strip per different gradient.
@@ -349,7 +369,7 @@ export class ArtLayer {
     const put = (tris: Float32Array, c: [number, number, number, number], fill: ScenePaint['fill'], anchors?: Float32Array) => {
       const first = at;
       pos.set(tris, at * 2);
-      anc.set(anchors && anchors.length === tris.length ? anchors : tris, at * 2);
+      if (!guest) anc.set(anchors && anchors.length === tris.length ? anchors : tris, at * 2);
       const k = tris.length / 2;
       if (fill) {
         let kind: number = KIND.image;
@@ -487,12 +507,25 @@ export class ArtLayer {
     gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.col);
     gl.bufferData(gl.ARRAY_BUFFER, col, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.glide);
-    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(n * 4), gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.paint);
-    gl.bufferData(gl.ARRAY_BUFFER, pnt, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.anchor);
-    gl.bufferData(gl.ARRAY_BUFFER, anc, gl.STATIC_DRAW);
+    if (!guest) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.glide);
+      gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(n * 4), gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.anchor);
+      gl.bufferData(gl.ARRAY_BUFFER, anc, gl.STATIC_DRAW);
+    }
+    if (pnt.length || !guest) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.paint);
+      gl.bufferData(gl.ARRAY_BUFFER, pnt, gl.STATIC_DRAW);
+    }
+    if (guest) {
+      // (What it hasn't got reads as nothing: no slide, no gradient.)
+      gl.bindVertexArray(this.vao);
+      gl.disableVertexAttribArray(2);
+      gl.disableVertexAttribArray(4);
+      if (pnt.length) gl.enableVertexAttribArray(3);
+      else gl.disableVertexAttribArray(3);
+      gl.bindVertexArray(null);
+    }
     // The gradient strips: one row each, smooth between colours, held at the ends.
     this.gradRows = Math.max(1, strips.length);
     const data = new Uint8Array(256 * 4 * this.gradRows);
@@ -524,10 +557,12 @@ export class ArtLayer {
         this.pictures.delete(href);
       }
     this.runs = runs;
+    this.simple = null;
+    this.filled = pnt.length > 0;
     this.ver++;
     this.vertices = n;
-    this.paints = paints;
-    this.ranges = ranges;
+    this.paints = guest ? [] : paints;
+    this.ranges = guest ? [] : ranges;
     this.glideM = null;
   }
 
@@ -579,8 +614,14 @@ export class ArtLayer {
       })
       .catch(() => {
         p.failed = true;
+        this.onReady();
       });
     return pic;
+  }
+
+  /** Whether it uses pictures. */
+  get pictured() {
+    return this.pictures.size > 0;
   }
 
   /** Whether every picture the drawing uses is on the card (for tests). */
@@ -635,6 +676,10 @@ export class ArtLayer {
     return this.gl.canvas as HTMLCanvasElement;
   }
 
+  get context() {
+    return this.gl;
+  }
+
   get gliding() {
     return !!this.glideM;
   }
@@ -657,7 +702,18 @@ export class ArtLayer {
     }
     gl.viewport(0, 0, pw, ph);
     const all: [number, number] = [0, this.vertices];
-    if ((this.vertices / 3 < KEEP_FROM && this.fxInfo.size < KEEP_FX_FROM) || !this.keepReady()) {
+    const few = this.vertices / 3 < KEEP_FROM;
+    // A bigger one, while the zoom changes: drawn anew too. (Only moved, its kept picture is as sharp, and quicker.)
+    if (!few && !settled && !this.glideM && this.vertices / 3 < LIVE_TO && this.runs.length < LIVE_RUNS && this.fxInfo.size < KEEP_FX_FROM) {
+      const k = this.kept.whole;
+      if (!k || k.ver !== this.ver || !k.view.startsWith(`${m.a},${m.b},${m.c},${m.d},`)) {
+        this.clear();
+        this.paintRange(m, w, h, dpr, clip, all);
+        this.lastDraw = 'live';
+        return false;
+      }
+    }
+    if ((few && this.fxInfo.size < KEEP_FX_FROM) || !this.keepReady()) {
       this.clear();
       this.paintRange(m, w, h, dpr, clip, all);
       this.lastDraw = 'live';
@@ -702,6 +758,71 @@ export class ArtLayer {
     this.showKept(this.kept.above!, m, w, h);
     this.lastDraw = 'slide';
     return this.kept.below!.view === view;
+  }
+
+  /** Starts a frame that several drawings go into (see beside): the canvas at its size, empty. */
+  begin(w: number, h: number, dpr: number) {
+    const canvas = this.canvas;
+    const pw = Math.max(1, Math.round(w * dpr));
+    const ph = Math.max(1, Math.round(h * dpr));
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    this.gl.viewport(0, 0, pw, ph);
+    this.clear();
+  }
+  /** Empties a box of the canvas (CSS pixels: left, top, right, bottom). */
+  wipe([x0, y0, x1, y1]: [number, number, number, number], w: number, h: number, dpr: number) {
+    const gl = this.gl;
+    const ph = Math.max(1, Math.round(h * dpr));
+    const [l, t, r, b] = [Math.round(x0 * dpr), Math.round(y0 * dpr), Math.round(x1 * dpr), Math.round(y1 * dpr)];
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(l, ph - b, Math.max(0, r - l), Math.max(0, b - t));
+    this.clear();
+    gl.disable(gl.SCISSOR_TEST);
+  }
+  /** Draws it over what the canvas holds. */
+  over(m: Matrix, w: number, h: number, dpr: number, clip: [number, number, number, number] | null) {
+    if (!this.runs.length) return;
+    if (this.simple === null) this.simple = this.runs.every((r) => r.mode === PAINT.plain && !r.image && !r.fx);
+    if (!this.simple) return this.paintRange(m, w, h, dpr, clip, [0, this.vertices]);
+    // Only plain shapes (nearly every icon): the least there is to say to the card.
+    const gl = this.gl;
+    const sx = 2 / w;
+    const sy = -2 / h;
+    gl.useProgram(this.prog);
+    gl.uniformMatrix3fv(this.uView, false, [m.a * sx, m.b * sy, 0, m.c * sx, m.d * sy, 0, m.e * sx - 1, m.f * sy + 1, 1]);
+    gl.uniform4f(this.uTile, 1, 1, 0, 0);
+    gl.uniform1f(this.uRows, this.gradRows);
+    gl.bindVertexArray(this.vao);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.disable(gl.STENCIL_TEST);
+    if (this.gradRows > 1 || this.filled) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.focTex);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.gradTex);
+    }
+    if (clip) {
+      const ph = Math.max(1, Math.round(h * dpr));
+      const x0 = Math.round((m.a * clip[0] + m.e) * dpr);
+      const x1 = Math.round((m.a * (clip[0] + clip[2]) + m.e) * dpr);
+      const y0 = Math.round((m.d * clip[1] + m.f) * dpr);
+      const y1 = Math.round((m.d * (clip[1] + clip[3]) + m.f) * dpr);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(x0, ph - y1, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+    }
+    for (const r of this.runs) gl.drawArrays(gl.TRIANGLES, r.first, r.count);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindVertexArray(null);
+  }
+  private simple: boolean | null = null;
+  private filled = false;
+  /** How many calls drawing it takes (for tests). */
+  get calls() {
+    return this.runs.length;
   }
 
   private clear() {
@@ -878,6 +999,7 @@ export class ArtLayer {
 
   /** The effects passes (made the first time they're needed), or null when the card can't run them. */
   private fxReady(): FxPass | null {
+    if (this.host) return (this.fx = this.host.fxReady());
     if (!this.fx && !this.fxFailed) {
       this.fx = FxPass.create(this.gl);
       this.fxFailed = !this.fx;
@@ -1263,11 +1385,12 @@ export class ArtLayer {
     for (const pic of this.pictures.values()) if (pic.tex) gl.deleteTexture(pic.tex);
     this.pictures.clear();
     for (const k of Object.values(this.kept)) if (k && !k.big) gl.deleteTexture(k.tex);
+    gl.deleteVertexArray(this.vao);
+    if (this.host) return;
     if (this.keptProg) gl.deleteProgram(this.keptProg);
     if (this.keptVao) gl.deleteVertexArray(this.keptVao);
     if (this.keptBuf) gl.deleteBuffer(this.keptBuf);
     this.fx?.dispose();
-    gl.deleteVertexArray(this.vao);
     gl.deleteProgram(this.prog);
   }
 }
