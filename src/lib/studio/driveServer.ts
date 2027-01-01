@@ -1,17 +1,13 @@
 import { getIdToken } from '@/lib/firebase/auth';
 
 /**
- * Motvin's backend side of Studio's Google Drive ("connect once"): the server keeps Google's refresh token, so
- * Studio gets a fresh Drive key whenever it needs one, on any computer, without opening Google's window again.
- * Calls `/api/studio/drive` with the person's Firebase ID token. When the server has no Google client set up,
- * `status().configured` is false and Studio connects in the browser instead (asking again every hour).
+ * Motvin's backend side of Studio's Google Drive ("connect once"): the server keeps Google's refresh token. Connecting
+ * lives in Studio (its own app, motvin-studio); the site only ends the connection when someone deletes their account.
+ * Calls `/api/studio/drive` with the person's Firebase ID token.
  */
 
-export type DriveServerStatus = { configured: boolean; connected: boolean; email: string | null; connected_at: number | null };
-export type DriveServerKey = { access_token: string; expires_in: number; email: string };
-
-/** A refusal from the server; `status` 410/404 mean Drive isn't connected (any more), 503 that connect-once is off. */
-export class DriveServerError extends Error {
+/** A refusal from the server. */
+class DriveServerError extends Error {
   constructor(
     message: string,
     readonly status: number,
@@ -20,8 +16,7 @@ export class DriveServerError extends Error {
   }
 }
 
-/** The API's origin: where the Google window's answer comes from. */
-export function apiOrigin(): string {
+function apiOrigin(): string {
   const configured = process.env.NEXT_PUBLIC_API_BASE_URL;
   if (configured) return new URL(configured).origin;
   if (typeof window !== 'undefined') {
@@ -56,8 +51,4 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return payload.data as T;
 }
 
-export const driveServerStatus = () => call<DriveServerStatus>('');
-export const driveServerKey = () => call<DriveServerKey>('/token', { method: 'POST' });
 export const driveServerDisconnect = () => call<{ disconnected: boolean }>('', { method: 'DELETE' });
-export const driveServerStart = (hint?: string) =>
-  call<{ url: string }>('/start', { method: 'POST', body: JSON.stringify({ origin: window.location.origin, ...(hint ? { hint } : {}) }) });

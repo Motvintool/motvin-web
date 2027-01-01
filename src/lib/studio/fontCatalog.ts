@@ -1,12 +1,21 @@
 /**
- * The web font list for the Logo studio's font picker (server side): Fontsource's catalogue of Google Fonts and other
+ * The web font list for Motvin Studio's font picker (server side; Studio is its own app, motvin-studio): Fontsource's catalogue of Google Fonts and other
  * open-licence fonts (OFL, Apache, UFL, MIT…, all free for logos), fetched once a day and handed out a page at a time
- * through /api/fonts. The files themselves load from Fontsource's CDN (see fonts.ts).
+ * through /api/fonts. The files themselves load from Fontsource's CDN.
  */
 
-import type { FontFilter, WebFont } from './fonts';
+export type WebFont = {
+  id: string;
+  family: string;
+  weights: number[];
+  styles: string[];
+  subset: string;
+  variable: boolean;
+  category: string;
+  google: boolean;
+};
 
-export type { FontFilter, WebFont };
+export type FontFilter = 'all' | 'popular' | 'google' | 'variable';
 
 /** Fonts people reach for most, in order, for the Popular fonts list. */
 export const POPULAR_FONTS = [
