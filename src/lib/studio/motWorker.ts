@@ -3,6 +3,9 @@ import type { Change } from './driveChanges';
 import type { MotDone } from './mot.worker';
 
 let worker: Worker | null = null;
+/** Starts one; given by startWorker.ts. */
+let start: (() => Worker) | null = null;
+export const workerFrom = (f: () => Worker) => void (start = f);
 let jobs = 0;
 let rest: ReturnType<typeof setTimeout> | undefined;
 const waiting = new Map<number, (d: MotDone | null) => void>();
@@ -10,9 +13,9 @@ const waiting = new Map<number, (d: MotDone | null) => void>();
 export function away(
   job: { pack: { owner: string; file: string } } | { read: Blob; change?: Change } | { draw: { owner: string; file: string } },
 ): Promise<MotDone | null> {
-  if (typeof Worker === 'undefined') return Promise.resolve(null);
+  if (typeof Worker === 'undefined' || !start) return Promise.resolve(null);
   try {
-    worker ??= new Worker(new URL('./mot.worker.ts', import.meta.url), { type: 'module' });
+    worker ??= start();
   } catch {
     return Promise.resolve(null);
   }
