@@ -18,9 +18,20 @@
         "http.server",
         "5177",
         "--directory",
-        "Plugins/Motvin — Icons, Illustrations & Logos"
+        "Plugins/Motvin \u2014 Icons, Illustrations & Logos"
       ],
       "port": 5177
+    },
+    {
+      "name": "studio",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "/Users/surendar-15488/works/demo/Plugin/motvin-studio",
+        "run",
+        "dev"
+      ],
+      "port": 3002
     }
   ]
 }
