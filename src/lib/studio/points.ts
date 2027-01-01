@@ -263,8 +263,9 @@ function cornerOf(segs: Segment[], index: number) {
 }
 
 /** The most a point's corner can be rounded by: so the curve fits on both of its lines. 0 when it can't be rounded. */
-export function maxCornerRadius(d: string, index: number): number {
-  const c = cornerOf(parsePath(d), index);
+export const maxCornerRadius = (d: string, index: number): number => radiusRoom(parsePath(d), index);
+function radiusRoom(segs: Segment[], index: number): number {
+  const c = cornerOf(segs, index);
   if (!c) return 0;
   const { p, prev, next } = c;
   const l1 = Math.hypot(p[0] - prev[0], p[1] - prev[1]);
@@ -445,8 +446,14 @@ export function roundedCorners(d: string): { index: number; rounded: NonNullable
       const near = (x: number, y: number) => Math.abs(x - y) <= 3e-3 * Math.max(1, y);
       return near(ta, tb) && near(h1, h) && near(h2, h);
     };
+    // A round lies inside one loop, so each curve is tried on its own loop first, and only a real round reads the
+    // whole path for its result: a traced shape with hundreds of loops and curves read it hundreds of times on every
+    // frame of a point drag.
+    let loop: string | null = null;
     for (let k = m + 1; k <= lastDraw; k++) {
       if (segs[k].cmd !== 'C' || !(may(k) || may(next(k)))) continue;
+      loop ??= m === 0 && e === segs.length ? d : serializePath(segs.slice(m, e));
+      if (loop !== d && !roundedCorner(loop, k - m)) continue;
       const rounded = roundedCorner(d, k);
       if (rounded) out.push({ index: k, rounded });
     }
@@ -475,9 +482,20 @@ export function roundPoints(source: string, refs: EndRef[], r: number): string {
 
 /** Whether any picked point is a sharp corner that can be rounded. */
 export function canRound(doc: ReturnType<typeof parseSvg>, refs: EndRef[]): boolean {
+  const paths = new Map<number, Segment[] | null>();
   return refs.some((p) => {
     const n = doc.nodes[p.id];
-    return n?.tag === 'path' && p.key.endsWith(':end') && maxCornerRadius(attr(n, 'd') ?? '', Number(p.key.split(':')[0])) > 0;
+    if (n?.tag !== 'path' || !p.key.endsWith(':end')) return false;
+    let segs = paths.get(p.id);
+    if (segs === undefined) {
+      segs = parsePath(attr(n, 'd') ?? '');
+      paths.set(p.id, (segs = simple(segs) ? segs : null));
+    }
+    const i = Number(p.key.split(':')[0]);
+    // A curve comes in: no corner there. Else only its own loop matters, so a long drawing stays quick.
+    if (!segs?.[i] || segs[i].cmd === 'C') return false;
+    const [from, to] = subOf(segs, i);
+    return radiusRoom(segs.slice(from, to), i - from) > 0;
   });
 }
 

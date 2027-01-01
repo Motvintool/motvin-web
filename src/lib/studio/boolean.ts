@@ -2,6 +2,10 @@ import type { EditResult } from './edit';
 import { pathMarkup } from './edit';
 import { parsePath, serializePath } from './pathData';
 import { shapeToPathData } from './shapes';
+import { normalizePath } from './vector';
+import { SIDE_ATTR, sideOf } from './strokeSide';
+import { BRUSH_ATTR, styledStroke } from './strokeStyle';
+import { SIDE_WIDTHS_ATTR } from './sideWidths';
 import { applyEdits, attr, inherited, NAME_ATTR, parseSvg, removeNodeEdit, setAttrEdit, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from './svgDoc';
 
 /**
@@ -272,6 +276,33 @@ export function strokeOutlineData(paper: Paper, lineD: string, look: StrokeLook,
   return d ? { d, loops: clean.length } : null;
 }
 
+/** The area a shape's stroke covers, on the side it's drawn (inside, centred or outside), as filled path data. */
+export function strokeAreaData(paper: Paper, doc: SvgDoc, n: SvgNode, look: StrokeLook, vw: number): { d: string; loops: number } | null {
+  const line = shapeToPathData(n) ?? '';
+  const side = sideOf(doc, n);
+  if (!side) return strokeOutlineData(paper, line, look, vw);
+  const both = strokeOutlineData(paper, line, { ...look, width: look.width * 2 }, vw);
+  if (!both) return null;
+  const band = new paper.CompoundPath({ pathData: both.d, insert: false });
+  band.fillRule = 'evenodd';
+  const shape = new paper.CompoundPath({ pathData: line, insert: false });
+  shape.fillRule = inherited(doc, n, 'fill-rule') === 'evenodd' ? 'evenodd' : 'nonzero';
+  const cut = side === 'inside' ? band.intersect(shape, { insert: false }) : band.subtract(shape, { insert: false });
+  const d = tidyD(cut.pathData);
+  return d ? { d, loops: (d.match(/[Mm]/g) ?? []).length } : null;
+}
+
+/** For exportSvg: strokes inside or outside their shapes as filled outlines. Undefined until paper.js has loaded. */
+export function ringsOf(doc: SvgDoc): ((n: SvgNode) => string | null) | undefined {
+  const paper = paperNow();
+  if (!paper) return undefined;
+  const vw = viewBoxOf(doc)[2];
+  return (n) => {
+    const look = strokeLookOf(doc, n);
+    return look ? (strokeAreaData(paper, doc, n, look, vw)?.d ?? null) : null;
+  };
+}
+
 export async function outlineStroke(source: string, ids: number[], keepFill = false): Promise<EditResult> {
   const doc = parseSvg(source);
   const nodes = chosenShapes(doc, ids);
@@ -283,13 +314,18 @@ export async function outlineStroke(source: string, ids: number[], keepFill = fa
     const sl = strokeLookOf(doc, n);
     if (!sl) continue;
     const { stroke } = sl;
-    const out = strokeOutlineData(paper, shapeToPathData(n) ?? '', sl, vw);
+    // A styled stroke becomes the shape it's drawn as: a brush as it is, a dynamic line outlined where it runs.
+    const styled = styledStroke(n, sl.width);
+    const out = styled?.filled ? { d: styled.d, loops: 1 } : styled ? strokeOutlineData(paper, styled.d, sl, vw) : strokeAreaData(paper, doc, n, sl, vw);
     if (!out) continue;
     const { d } = out;
     const clean = { length: out.loops };
     // Filled with the stroke's colour, no stroke of its own; holes (a ring) stay open with even-odd.
     const look = pathMarkup(n, d)
-      .replace(/\s(?:fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|fill-rule)="[^"]*"/g, '')
+      .replace(
+        /\s(?:fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|fill-rule|data-mvs-side|data-mvs-side-widths|data-mvs-brush)="[^"]*"/g,
+        '',
+      )
       .replace('<path ', `<path fill="${stroke}" stroke="none"${clean.length > 1 ? ' fill-rule="evenodd"' : ''} `);
     // `keepFill` (the Outline stroke command): a shape with a fill (a colour, gradient or picture) keeps it, like
     // Figma's: a group of the fill shape and the outlined line, under the shape's name.
@@ -302,7 +338,10 @@ export async function outlineStroke(source: string, ids: number[], keepFill = fa
       const own = source
         .slice(n.start, n.end)
         .replace(nameRe, '')
-        .replace(/\s(?:stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset)="[^"]*"/g, '')
+        .replace(
+          /\s(?:stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|data-mvs-side|data-mvs-side-widths|data-mvs-brush)="[^"]*"/g,
+          '',
+        )
         .replace(/^<(\w+)/, '<$1 stroke="none"');
       const group = `<g${name ? ` ${NAME_ATTR}="${name.replace(/"/g, '&quot;')}"` : ''}>${own}${look.replace(nameRe, '')}</g>`;
       edits.push({ start: n.start, end: n.end, text: group });
@@ -344,6 +383,10 @@ export async function offsetPath(source: string, ids: number[], by: number, corn
       setAttrEdit(n, 'stroke-width', String(Math.abs(by) * 2)),
       setAttrEdit(n, 'stroke-linejoin', corners),
       setAttrEdit(n, 'stroke-miterlimit', '10'),
+      // (The band goes both ways, wherever the shape's own stroke sits.)
+      setAttrEdit(n, SIDE_ATTR, 'center'),
+      ...(attr(n, SIDE_WIDTHS_ATTR) !== undefined ? [setAttrEdit(n, SIDE_WIDTHS_ATTR, 'none')] : []),
+      ...(attr(n, BRUSH_ATTR) !== undefined ? [setAttrEdit(n, BRUSH_ATTR, 'none')] : []),
     ]);
     const band = await outlineStroke(widened, [n.id]);
     const bandNode = band.select?.length ? parseSvg(band.source).nodes[band.select[0]] : null;
@@ -405,4 +448,42 @@ export function densify(path: InstanceType<PaperLib['Path']>, step: number) {
   if (!path.closed && path.lastSegment) pts.push(path.lastSegment.point.clone());
   path.removeSegments();
   path.add(...pts);
+}
+
+/**
+ * A brush made from layers, like Figma's Create brush: their outline (fills and strokes) as one, fitted to 0…1 along
+ * and −0.5…0.5 across for one stretched along a line, or about its middle, one unit across, for one scattered on it.
+ */
+export async function brushArt(source: string, ids: number[], kind: 'stretch' | 'scatter'): Promise<string | null> {
+  const paper = await paperScope();
+  const doc = parseSvg(source);
+  const vw = viewBoxOf(doc)[2];
+  let all: paper.PathItem | null = null;
+  const add = (d: string, rule: 'evenodd' | 'nonzero') => {
+    const item = new paper.CompoundPath({ pathData: d, insert: false });
+    item.fillRule = rule;
+    // (Holes wound the other way, so they stay open however it's bent.)
+    const clean = item.unite(undefined as unknown as paper.PathItem, { insert: false }) as paper.PathItem;
+    all = all ? (all.unite(clean, { insert: false }) as paper.PathItem) : clean;
+  };
+  for (const n of chosenShapes(doc, ids)) {
+    const d = shapeToPathData(n);
+    if (!d) continue;
+    if (inherited(doc, n, 'fill') !== 'none' && n.tag !== 'line') add(d, inherited(doc, n, 'fill-rule') === 'evenodd' ? 'evenodd' : 'nonzero');
+    const look = strokeLookOf(doc, n);
+    if (!look) continue;
+    const styled = styledStroke(n, look.width);
+    const area = styled?.filled ? styled.d : styled ? strokeOutlineData(paper, styled.d, look, vw)?.d : strokeAreaData(paper, doc, n, look, vw)?.d;
+    if (area) add(area, styled?.filled ? 'nonzero' : 'evenodd');
+  }
+  const art = all as paper.PathItem | null;
+  if (!art || !art.bounds.width || !art.bounds.height) return null;
+  const { x, y, width: w, height: h } = art.bounds;
+  const [cx, cy] = [x + w / 2, y + h / 2];
+  const [sx, sy] = kind === 'stretch' ? [1 / w, 1 / h] : [1 / Math.max(w, h), 1 / Math.max(w, h)];
+  const at = ([px, py]: readonly number[]) => `${+((px - (kind === 'stretch' ? x : cx)) * sx).toFixed(4)} ${+((py - cy) * sy).toFixed(4)}`;
+  const d = normalizePath(art.pathData)
+    .map((s) => (s.cmd === 'Z' ? 'Z' : s.cmd === 'C' ? `C${at(s.c1!)} ${at(s.c2!)} ${at(s.end!)}` : `${s.cmd}${at(s.end!)}`))
+    .join('');
+  return d || null;
 }

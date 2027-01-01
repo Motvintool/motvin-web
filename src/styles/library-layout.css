@@ -1,13 +1,13 @@
 /* Library layout refresh (Dec 2026), after Flowbase's calm, roomy library.
    Loads after library.css and bulk-strip.css and wins over them on purpose.
 
-   Desktop (above 1300px):  rail | Filters column | main
+   Desktop (above 1180px):  rail | Filters column | main
    - The Filters column sits left of the grid, with folding sections of chips.
    - "Hide" folds the column away (body.mi-filters-hidden); a "Filters" button
      in the sort bar brings it back.
    - Cards are soft bordered tiles with room to breathe; a row holds as many as
      fit their minimum width rather than a fixed count.
-   At 1300px and below the column is a drawer that slides in from the left. */
+   At 1180px and below the column is a drawer that slides in from the left. */
 
 .mi-app-shell {
   --mi-page-x: 32px;
@@ -655,7 +655,7 @@ html body .mi-grid.density-compact {
 }
 
 /* ── Tablet / phone: the column is a drawer from the left ────────────── */
-@media (max-width: 1300px) {
+@media (max-width: 1180px) {
   .mi-app-shell {
     --mi-page-x: 20px;
   }
@@ -1182,7 +1182,7 @@ body.is-panel-floating .mi-rp-header .mi-rp-detach-btn {
   color: #1d1d1d;
   font-weight: 600;
 }
-@media (max-width: 1300px) {
+@media (max-width: 1180px) {
   .mi-sort-bar .mi-sort-count {
     order: 0;
     flex-basis: 100%;
@@ -1751,7 +1751,7 @@ html body .mi-sort-bar .mi-sort-bar-right {
   flex-shrink: 0;
   margin-left: auto;
 }
-@media (max-width: 1300px) {
+@media (max-width: 1180px) {
   html body .mi-style-tabs {
     order: 1;
     flex-basis: 100%;
@@ -3885,15 +3885,3 @@ html body .mi-modal .mi-new-btn-save-collection + .mi-new-btn {
   gap: 6px;
 }
 html body .mi-modal .mi-new-btn-save-collection svg { width: 16px; height: 16px; }
-/* Modal: "Edit in Studio" is a link styled like Find Similar. */
-html body .mi-modal a.mi-edit-in-studio {
-  display: inline-flex;
-  align-items: center;
-  height: 40px !important;
-  padding: 0 16px !important;
-  font-size: 14px !important;
-  font-weight: 500 !important;
-  text-decoration: none;
-  color: #0b0c0e;
-  white-space: nowrap;
-}

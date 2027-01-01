@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "next dev --turbopack -p 3001",
     "check:lists": "vitest run src/lib/inspirations/listRules.test.ts src/lib/inspirations/answerShapes.test.ts src/lib/inspirations/guideCopiesSync.test.ts src/lib/inspirations/siteWordsSync.test.ts",
-    "prebuild": "npm run check:lists",
+    "check:speed": "vitest run src/lib/studio/speed.test.ts",
+    "prebuild": "npm run check:lists && npm run check:speed",
     "build": "next build",
     "start": "next start -p 3001",
     "lint": "eslint",

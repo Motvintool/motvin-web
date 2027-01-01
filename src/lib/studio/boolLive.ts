@@ -1,6 +1,7 @@
-import { paperNow, strokeLookOf, strokeOutlineData, tidyD, type BooleanOp } from './boolean';
+import { paperNow, strokeAreaData, strokeLookOf, tidyD, type BooleanOp } from './boolean';
 import { groupNodes, pathMarkup, shapesWithin, type EditResult } from './edit';
 import { shapeToPathData } from './shapes';
+import { sideOf } from './strokeSide';
 import { applyEdits, attr, inherited, parseSvg, removeNodeEdit, setAttrEdit, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
 import { MADE_ATTR } from './warp';
 
@@ -39,7 +40,14 @@ export function boolGroupOf(doc: SvgDoc, ids: number[]): SvgNode | null {
  * takes fill and stroke from), and every other picked shape counts as itself, so groups and loose shapes picked
  * together all change. `groups` are the boolean groups picked whole; `loose` the shapes outside them.
  */
+let paintMemo: { doc: SvgDoc; ids: number[]; out: { ids: number[]; groups: number[]; loose: number[] } } | null = null;
+/** See paintTargetsFor: kept while the file and the picked ids stay the same (the panel asks on every redraw). */
 export function paintTargetsOf(doc: SvgDoc, ids: number[]): { ids: number[]; groups: number[]; loose: number[] } {
+  if (paintMemo?.doc !== doc || paintMemo.ids !== ids) paintMemo = { doc, ids, out: paintTargetsFor(doc, ids) };
+  return paintMemo.out;
+}
+
+function paintTargetsFor(doc: SvgDoc, ids: number[]): { ids: number[]; groups: number[]; loose: number[] } {
   const picked = new Set(ids);
   const out: number[] = [];
   const groups: number[] = [];
@@ -96,7 +104,25 @@ function shapesOf(doc: SvgDoc, n: SvgNode): SvgNode[] {
 /** The shape a boolean group's result takes its look from (the bottom one in use), like Figma's group paint. */
 export function boolLookOf(doc: SvgDoc, g: SvgNode): SvgNode | null {
   const on = g.children.map((c) => doc.nodes[c]).filter((k) => !isMade(k) && attr(k, BOOL_OFF_ATTR) !== 'true');
-  return on.length ? firstShape(doc, on[0]) : null;
+  return on.length ? firstShape(doc, lookSource(doc, on, boolOf(g))) : null;
+}
+
+/**
+ * The source whose look the result takes: the top one, or the bottom one for subtract (what's left of it), like Figma.
+ * A line on top has no fill to give: the result takes the topmost filled source's look instead (a line's own only when
+ * every source is a line).
+ */
+function lookSource(doc: SvgDoc, on: SvgNode[], op: BooleanOp | null): SvgNode {
+  if (op === 'subtract') return on[0];
+  const filled = [...on].reverse().find((s) => !shapesOf(doc, s).every((n) => isLineOnly(doc, n)));
+  return filled ?? on[on.length - 1];
+}
+
+/** A shape with an inside: anything but an open line (a path counts when its data closes). */
+function isClosedShape(n: SvgNode): boolean {
+  if (n.tag === 'line' || n.tag === 'polyline') return false;
+  if (n.tag === 'path') return /[zZ]\s*$/.test((attr(n, 'd') ?? '').trim());
+  return true;
 }
 
 function firstShape(doc: SvgDoc, n: SvgNode): SvgNode | null {
@@ -208,15 +234,25 @@ function refreshOne(source: string, doc: SvgDoc, g: SvgNode, paper: Paper): Text
   // Sources are never drawn themselves (the result is).
   for (const s of sources) if (attr(s, 'visibility') !== 'hidden') edits.push(setAttrEdit(s, 'visibility', 'hidden'));
   const on = sources.filter((s) => attr(s, BOOL_OFF_ATTR) !== 'true');
-  const look = on.length ? firstShape(doc, on[0]) : null;
+  const look = on.length ? firstShape(doc, lookSource(doc, on, op)) : null;
   const shapes = on.flatMap((s) => (boolOf(s) ? [] : shapesOf(doc, s)));
   const allLines = shapes.length > 0 && on.every((s) => !boolOf(s)) && shapes.every((n) => isLineOnly(doc, n));
+  // Outlined shapes with an inside (an icon's stroked rectangles): their geometry combines and the result keeps the
+  // stroke, like Figma's. Open lines have no inside: see below.
+  const outlined = allLines && shapes.every(isClosedShape);
   let d = '';
   let markup = '';
-  if (look && allLines && op === 'union') {
+  if (look && allLines && !outlined && op === 'union') {
     // Lines only (like a cross of two strokes): the union draws them all as one stroked path, still lines.
     d = tidyD(shapes.map((n) => shapeToPathData(n) ?? '').join(' '));
     markup = d ? resultMarkup(doc, look, d, false) : '';
+  } else if (look && outlined) {
+    d = combineData(
+      paper,
+      on.map((s) => sourceData(doc, s)),
+      op,
+    );
+    if (d) markup = resultMarkup(doc, look, d);
   } else if (look) {
     // Lines take part by the area their stroke covers; a result that takes a line's look is filled in its colour.
     const vw = viewBoxOf(doc)[2];
@@ -224,7 +260,10 @@ function refreshOne(source: string, doc: SvgDoc, g: SvgNode, paper: Paper): Text
       const sl = strokeLookOf(doc, n);
       if (!sl) return null;
       const line = shapeToPathData(n) ?? '';
-      return remember(`outline\n${vw} ${sl.width} ${sl.cap} ${sl.join} ${sl.limit}\n${line}`, () => strokeOutlineData(paper, line, sl, vw)?.d ?? null);
+      return remember(
+        `outline\n${vw} ${sl.width} ${sl.cap} ${sl.join} ${sl.limit} ${sideOf(doc, n)}\n${line}`,
+        () => strokeAreaData(paper, doc, n, sl, vw)?.d ?? null,
+      );
     };
     d = combineData(
       paper,
@@ -236,7 +275,10 @@ function refreshOne(source: string, doc: SvgDoc, g: SvgNode, paper: Paper): Text
       const sl = isLineOnly(doc, look) ? strokeLookOf(doc, look) : null;
       if (sl)
         markup = markup
-          .replace(/\s(?:fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset)="[^"]*"/g, '')
+          .replace(
+            /\s(?:fill|stroke|stroke-width|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|data-mvs-side|data-mvs-side-widths)="[^"]*"/g,
+            '',
+          )
           .replace('<path ', `<path fill="${sl.stroke}" stroke="none" `);
     }
   }
@@ -255,7 +297,8 @@ export function makeBoolGroup(source: string, ids: number[], op: BooleanOp): Edi
   const doc = parseSvg(source);
   // The whole of one boolean group picked: change its operation.
   const g = boolGroupOf(doc, ids);
-  if (g && shapesWithin(doc, g).every((id) => ids.includes(id))) {
+  // (With another layer picked too, it's a new boolean of the group and that layer, below.)
+  if (g && shapesWithin(doc, g).every((id) => ids.includes(id)) && ids.every((id) => shapesWithin(doc, g).includes(id))) {
     const named = attr(g, 'data-name');
     const edits = [setAttrEdit(g, BOOL_ATTR, op)];
     if (!named || Object.values(BOOL_NAMES).includes(named)) edits.push(setAttrEdit(g, 'data-name', BOOL_NAMES[op]));

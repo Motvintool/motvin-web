@@ -1,9 +1,12 @@
 import { iconSize, pickedLayers, type EditResult } from './edit';
 import { IMAGE_PREFIX, imageDefsFor, rekeyImageDefs } from './imageFill';
 import { tidyD } from './boolean';
+import { flattenTransforms } from './flatten';
+import { masksAsLayers } from './masks';
 import { GEOMETRY_ATTRS, mapShape, shapeToPathData, turnsAsBox } from './shapes';
 import { IDENTITY, lengthScale, multiply, parseTransform, transformPathData, type Matrix } from './transform';
-import { applyEdits, appendToRootEdit, attr, escapeAttr, gradientRef, inherited, parseSvg, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from './svgDoc';
+import { applyEdits, appendToRootEdit, attr, escapeAttr, inherited, parseSvg, SHAPE_TAGS, viewBoxOf, type SvgDoc, type SvgNode } from './svgDoc';
+import { refreshLive } from './warp';
 
 /**
  * Copy and paste of shapes, like Figma. Copied shapes become a small,
@@ -39,29 +42,71 @@ const hasAncestorIn = (doc: SvgDoc, node: SvgNode, ids: Set<number>) => {
   return false;
 };
 
-/** The gradients (and drawn angular/diamond gradients) the nodes paint with, as markup. */
-function paintDefsFor(source: string, doc: SvgDoc, nodes: SvgNode[]): string {
-  const ids = new Set<string>();
-  const walk = (n: SvgNode) => {
-    for (const k of ['fill', 'stroke']) {
-      const ref = gradientRef(inherited(doc, n, k));
-      if (ref && !ref.startsWith(IMAGE_PREFIX)) ids.add(ref);
+const REF = /url\(\s*['"]?#([^'")\s]+)['"]?\s*\)|\bhref="#([^"]+)"/g;
+const refsIn = (markup: string) => [...markup.matchAll(REF)].map((m) => m[1] ?? m[2]);
+const DEF_TAGS = new Set(['linearGradient', 'radialGradient', 'pattern', 'clipPath', 'mask', 'filter']);
+
+/**
+ * What `markup` is drawn with, from its file: gradients, patterns, clips, masks and effects, and what those use in
+ * turn. (Picture fills go their own way, see imageDefsFor; what the markup brings itself is left out.)
+ */
+function defsUsedBy(doc: SvgDoc, markup: string): SvgNode[] {
+  const byId = new Map<string, SvgNode>();
+  for (const n of doc.nodes) if (DEF_TAGS.has(n.tag) && !byId.has(attr(n, 'id') ?? '')) byId.set(attr(n, 'id') ?? '', n);
+  const out = new Map<string, SvgNode>();
+  const own = new Set([...markup.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+  const look = (text: string) => {
+    for (const id of refsIn(text)) {
+      const n = byId.get(id);
+      if (!n || out.has(id) || own.has(id) || id.startsWith(IMAGE_PREFIX)) continue;
+      out.set(id, n);
+      look(doc.source.slice(n.start, n.end));
     }
-    n.children.forEach((c) => walk(doc.nodes[c]));
   };
-  nodes.forEach(walk);
-  return [...ids]
-    .map((id) => doc.nodes.find((n) => ['linearGradient', 'radialGradient', 'pattern'].includes(n.tag) && attr(n, 'id') === id))
-    .filter((n): n is SvgNode => !!n)
-    .map((n) => source.slice(n.start, n.end))
-    .join('');
+  look(markup);
+  // One written inside another comes with it.
+  const all = [...out.values()];
+  return all.filter((n) => !all.some((o) => o !== n && o.start <= n.start && o.end >= n.end));
 }
 
 /**
- * The chosen elements as a standalone SVG the size of the icon, in document order. With `paints`, the gradients they
- * use come along too (for files that leave the app: exports, Copy as SVG, PNG copies).
+ * Definitions coming into another file: each keeps its id when that's free there, takes a new one when it isn't, and
+ * is left out when the file has the very same one (a copy pasted where it came from shares its gradient). Clips and
+ * masks are never shared: they move with their own layer.
  */
-export function shapesToSvg(source: string, ids: number[], opts: { paints?: boolean } = {}): string | null {
+function defsInto(target: SvgDoc, markup: string, defs: string[]): { markup: string; defs: string } {
+  const there = new Map<string, SvgNode>();
+  for (const n of target.nodes) if (attr(n, 'id') !== undefined) there.set(attr(n, 'id')!, n);
+  const taken = new Set(there.keys());
+  const names = new Map<string, string>();
+  const kept = defs.filter((d) => {
+    const ids = [...d.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+    const same = there.get(ids[0] ?? '');
+    if (same && !/^<(clipPath|mask)\b/.test(d) && target.source.slice(same.start, same.end) === d) return false;
+    for (const id of ids) {
+      let next = id;
+      for (let k = 2; taken.has(next); k++) next = `${id}-${k}`;
+      taken.add(next);
+      if (next !== id) names.set(id, next);
+    }
+    return true;
+  });
+  if (!names.size) return { markup, defs: kept.join('') };
+  const swap = (text: string) =>
+    text
+      .replace(REF, (all, a?: string, b?: string) => {
+        const to = names.get((a ?? b)!);
+        return to ? all.replace(`#${a ?? b}`, () => `#${to}`) : all;
+      })
+      .replace(/(\bid=")([^"]+)"/g, (all, pre: string, id: string) => (names.has(id) ? `${pre}${names.get(id)}"` : all));
+  return { markup: swap(markup), defs: kept.map(swap).join('') };
+}
+
+/**
+ * The chosen elements as a standalone SVG the size of the icon, in document order, with the gradients, clips, masks and
+ * effects they use.
+ */
+export function shapesToSvg(source: string, ids: number[]): string | null {
   const doc = parseSvg(source);
   if (!doc.root) return null;
   // A group picked whole (a boolean group too) is copied as the group, like Figma.
@@ -81,7 +126,8 @@ export function shapesToSvg(source: string, ids: number[], opts: { paints?: bool
   );
   const { w, h } = iconSize(source);
   // Picture layers take their image fills along, or they'd paste empty.
-  const defs = imageDefsFor(source, doc, nodes) + (opts.paints ? paintDefsFor(source, doc, nodes) : '');
+  const used = defsUsedBy(doc, parts.join(''));
+  const defs = imageDefsFor(source, doc, [...nodes, ...used]) + used.map((n) => source.slice(n.start, n.end)).join('');
   if (defs) parts.push(`<defs>${defs}</defs>`);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="${viewBoxOf(doc).join(' ')}">\n  ${parts.join('\n  ')}\n</svg>`;
 }
@@ -108,13 +154,31 @@ export function isPastableSvg(text: string): boolean {
  * place (a copy from another canvas layer lands where it was), like pasting on Figma's canvas, instead of being
  * fitted into the target's box.
  */
-export function pasteShapes(target: string, clip: string, { canvas = false }: { canvas?: boolean } = {}): EditResult | null {
-  const text = clip.trim();
-  const from = parseSvg(text);
-  const tops = topLevel(from);
+export function pasteShapes(
+  target: string,
+  clip: string,
+  {
+    canvas = false,
+    same = false,
+  }: { canvas?: boolean; /** A copy from this editor: it keeps its size, like Figma's (only its place is re-based). */ same?: boolean } = {},
+): EditResult | null {
+  let text = clip.trim();
+  let from = parseSvg(text);
   const doc = parseSvg(target);
-  if (!tops.length || !doc.root || !from.root) return null;
-  const fit = canvas ? canvasMatrix(from) : fitMatrix(viewBoxOf(from), viewBoxOf(doc));
+  if (!topLevel(from).length || !doc.root || !from.root) return null;
+  let fit = canvas ? canvasMatrix(from) : same ? sameSizeMatrix(viewBoxOf(from), viewBoxOf(doc)) : fitMatrix(viewBoxOf(from), viewBoxOf(doc));
+  // With gradients, clips or effects: each is worked in at the new place with its shape, and clips become mask groups.
+  if (refsIn(text).length) {
+    const flat = flattenTransforms(text, fit);
+    if (flat) {
+      fit = IDENTITY;
+      text = flat;
+    }
+    if (fit === IDENTITY || isIdentity(fit)) text = masksAsLayers(text);
+    from = parseSvg(text);
+  }
+  const tops = topLevel(from);
+  if (!tops.length || !from.root) return null;
   const markup = tops
     .map((n) => {
       // What the shape had from its old root, else SVG's default where the new root would change it.
@@ -127,15 +191,21 @@ export function pasteShapes(target: string, clip: string, { canvas = false }: { 
     })
     .join('\n  ');
   // Image fills the pasted shapes use come along under fresh ids.
-  const pics = imageDefsFor(text, from, tops);
-  const keyed = pics ? rekeyImageDefs(doc, markup, pics) : { markup, defs: '' };
-  const edit = appendToRootEdit(doc, keyed.defs ? `${keyed.markup}\n  <defs>${keyed.defs}</defs>` : keyed.markup);
+  // (The filters Studio makes for its own effects are made again for the pasted layer.)
+  const used = defsUsedBy(from, markup).filter((n) => n.parent === null || attr(from.nodes[n.parent], 'data-mvs-made') === undefined);
+  const pics = imageDefsFor(text, from, [...tops, ...used]);
+  const sep = '<!--defs-->';
+  const brought = used.map((n) => bakeDef(text, from, n, fit));
+  const imaged = pics ? rekeyImageDefs(doc, `${markup}${sep}${brought.join(sep)}`, pics) : { markup: `${markup}${sep}${brought.join(sep)}`, defs: '' };
+  const [shapes, ...own] = imaged.markup.split(sep);
+  const keyed = defsInto(doc, shapes, own.filter(Boolean));
+  const defs = imaged.defs + keyed.defs;
+  const edit = appendToRootEdit(doc, defs ? `${keyed.markup}\n  <defs>${defs}</defs>` : keyed.markup);
   if (!edit) return null;
-  const next = applyEdits(target, [edit]);
+  const next = refreshLive(applyEdits(target, [edit]));
   const after = parseSvg(next);
-  // The pasted shapes, before the image fills' <defs> when they brought one.
-  const extra = keyed.defs ? 1 : 0;
-  const firstNew = after.root ? after.root.children[after.root.children.length - tops.length - extra] : undefined;
+  // The pasted shapes come after everything that was there.
+  const firstNew = after.root?.children[doc.root.children.length];
   const select = firstNew === undefined ? [] : after.shapes.filter((s) => s.id >= firstNew).map((s) => s.id);
   return { source: next, select };
 }
@@ -150,6 +220,11 @@ function fitMatrix(from: [number, number, number, number], to: [number, number, 
   if (Math.abs(fw - tw) < 1e-6 && Math.abs(fh - th) < 1e-6) return [1, 0, 0, 1, tx - fx, ty - fy];
   const k = Math.min(tw / fw, th / fh);
   return [k, 0, 0, k, tx + (tw - fw * k) / 2 - fx * k, ty + (th - fh * k) / 2 - fy * k];
+}
+
+/** The same size in the new icon: the shapes move with the viewBox origin only. */
+function sameSizeMatrix(from: [number, number, number, number], to: [number, number, number, number]): Matrix {
+  return [1, 0, 0, 1, to[0] - from[0], to[1] - from[1]];
 }
 
 /** Canvas pixels from a pasted SVG's units: its width over its viewBox (1 for a copy from a canvas layer). */
@@ -209,6 +284,31 @@ function bake(text: string, from: SvgDoc, node: SvgNode, outer: Matrix, extra: [
     return `<g${[...own, ...added].map((a) => ` ${a}`).join('')}>\n    ${kids.filter(Boolean).join('\n    ')}\n  </g>`;
   }
   return withAttrs(text, node, extra);
+}
+
+/** A definition at the pasted size and place. (Most are in their shape's own box, and follow it by themselves.) */
+function bakeDef(text: string, from: SvgDoc, n: SvgNode, m: Matrix): string {
+  const raw = text.slice(n.start, n.end);
+  if (isIdentity(m)) return raw;
+  const head = text.slice(n.start, n.nameEnd);
+  const with_ = (name: string) => {
+    const t = attr(n, name);
+    const rest = raw.slice(n.nameEnd - n.start).replace(new RegExp(`\\s${name}="[^"]*"`), '');
+    return `${head} ${name}="matrix(${m.map(num).join(' ')})${t ? ` ${escapeAttr(t)}` : ''}"${rest}`;
+  };
+  if (n.tag === 'pattern') return attr(n, 'patternUnits') === 'userSpaceOnUse' ? with_('patternTransform') : raw;
+  if (n.tag.endsWith('Gradient')) return attr(n, 'gradientUnits') === 'userSpaceOnUse' ? with_('gradientTransform') : raw;
+  if (n.tag !== 'clipPath' && n.tag !== 'mask') return raw;
+  if (attr(n, n.tag === 'mask' ? 'maskContentUnits' : 'clipPathUnits') === 'objectBoundingBox') return raw;
+  const kids = n.children.map((id) => from.nodes[id]).map((k) => (SHAPE_TAGS.has(k.tag) || k.tag === 'g' ? bake(text, from, k, m, []) : ''));
+  let attrs = n.attrs;
+  let area = '';
+  if (n.tag === 'mask' && attr(n, 'maskUnits') === 'userSpaceOnUse') {
+    const [x, y, w, h] = ['x', 'y', 'width', 'height'].map((k) => parseFloat(attr(n, k) ?? '0'));
+    attrs = attrs.filter((a) => !['x', 'y', 'width', 'height'].includes(a.name));
+    area = ` x="${num(m[0] * x + m[4])}" y="${num(m[3] * y + m[5])}" width="${num(w * m[0])}" height="${num(h * m[3])}"`;
+  }
+  return `${head}${attrs.map((a) => ` ${text.slice(a.start, a.end)}`).join('')}${area}>${kids.join('')}</${n.tag}>`;
 }
 
 const scaledWidth = (value: string, scale: number) => {

@@ -1,4 +1,6 @@
 import { iconSize } from './edit';
+import { loadPaper, ringsOf } from './boolean';
+import { SIDE_ATTR } from './strokeSide';
 import { CODE_FORMATS, codeFor, componentName, exportSvg, slugName, type CodeFormat } from './share';
 import { toEpsWithPictures, toPdfWithPictures, type EpsPicture, type PdfPicture } from './print';
 import { parseSvg } from './svgDoc';
@@ -23,12 +25,51 @@ export const ASSET_FORMATS: { value: AssetFormat; label: string }[] = [
 export const isImage = (f: AssetFormat): f is ImageFormat => f === 'png' || f === 'jpg' || f === 'webp';
 export const isCode = (f: AssetFormat) => !isImage(f) && f !== 'svg' && f !== 'ico' && f !== 'pdf' && f !== 'eps';
 
-/** Sizes: a scale of the icon (1x–4x), or an exact width in pixels. */
-export const ASSET_SIZES = ['1x', '2x', '3x', '4x', '16', '24', '32', '48', '64', '128', '256', '512', '1024', '2048', '4096'] as const;
-export const sizeLabel = (size: string) => (size.endsWith('x') ? size : `${size} px`);
+/** Sizes: a scale of the icon (0.5x–4x), or an exact width in pixels (`512`) or height (`512h`). */
+export const ASSET_SIZES = [
+  '0.5x',
+  '0.75x',
+  '1x',
+  '1.5x',
+  '2x',
+  '3x',
+  '4x',
+  '16',
+  '24',
+  '32',
+  '48',
+  '64',
+  '128',
+  '256',
+  '512',
+  '1024',
+  '2048',
+  '4096',
+] as const;
+export const sizeLabel = (size: string) => (/[xh]$/.test(size) ? size : `${size} px`);
+/** The size + adds next: 1x, then 2x, 3x…, as Figma does. */
+export const nextSize = (used: Set<string>) => ['1x', '2x', '3x', '4x', '1.5x', '0.5x', '0.75x'].find((s) => !used.has(s)) ?? '1x';
+/** A size typed like Figma's: 2x, 1.5, 512w, 64h, 800px. A bare number up to 10 is a scale. Null when it's none of these. */
+export function typedSize(text: string): string | null {
+  const m = /^\s*(\d*\.?\d+)\s*(x|w|h|px)?\s*$/i.exec(text);
+  const n = m ? Number(m[1]) : 0;
+  if (!m || !(n > 0)) return null;
+  const unit = (m[2] ?? (n <= 10 ? 'x' : 'w')).toLowerCase();
+  if (unit === 'x') return `${Number(Math.min(n, 100).toFixed(3))}x`;
+  return `${Math.max(1, Math.min(8192, Math.round(n)))}${unit === 'h' ? 'h' : ''}`;
+}
 
 /** One export: format, size, and (Figma's suffix box) the name ending; left out, the size gives it (@2x). */
-export type ExportRow = { format: AssetFormat; size: string; suffix?: string };
+export type ExportRow = {
+  format: AssetFormat;
+  size: string;
+  suffix?: string;
+  /** SVG: the layers' names go in as ids, like Figma's option. */
+  ids?: boolean;
+  /** JPG and WebP: how well it's kept, like Figma's Quality (High when not set). */
+  quality?: 'medium' | 'low';
+};
+const QUALITY = { high: 0.92, medium: 0.75, low: 0.5 } as const;
 export type BackgroundShape = 'square' | 'rounded' | 'circle';
 export type ExportLook = {
   /** Replaces currentColor (null keeps it, so the icon takes the text colour where it's used). */
@@ -82,8 +123,9 @@ export type IconAsset = { name: string; source: string };
 export type AssetOut = { filename: string; blob: Blob };
 
 /** The icon's SVG with the look worked in: colour, padding (a bigger box around it), and a background tile. */
-export function lookSvg(source: string, look: ExportLook): string {
-  let svg = exportSvg(parseSvg(source));
+export function lookSvg(source: string, look: ExportLook, rings = false, ids = false): string {
+  const doc = parseSvg(source);
+  let svg = exportSvg(doc, { ...(rings ? { ring: ringsOf(doc) } : {}), ...(ids ? { names: 'id' as const } : {}) });
   if (look.color) svg = svg.replace(/currentColor/g, look.color);
   if (look.padding > 0) {
     const doc = parseSvg(svg);
@@ -127,7 +169,11 @@ export function pixelSize(svg: string, size: string): { w: number; h: number } {
   const { w, h } = iconSize(svg);
   if (size.endsWith('x')) {
     const k = Number(size.slice(0, -1)) || 1;
-    return { w: Math.round(w * k), h: Math.round(h * k) };
+    return { w: Math.max(1, Math.round(w * k)), h: Math.max(1, Math.round(h * k)) };
+  }
+  if (size.endsWith('h')) {
+    const height = Number(size.slice(0, -1)) || h;
+    return { w: Math.max(1, Math.round((height * w) / h)), h: height };
   }
   const width = Number(size) || w;
   return { w: width, h: Math.round((width * h) / w) };
@@ -144,11 +190,23 @@ export function exportRowsOf(value: string | undefined): ExportRow[] {
     .split(';')
     .map((part) => part.trim().split(' '))
     .filter(([f, size]) => ASSET_FORMATS.some((x) => x.value === f) && !!size)
-    .map(([f, size, suffix]) => ({ format: f as AssetFormat, size, ...(suffix ? { suffix: decodeURIComponent(suffix) } : {}) }));
+    .map(([f, size, suffix, ids]) => ({
+      format: f as AssetFormat,
+      size,
+      // A lone % holds the suffix's place when there is none.
+      ...(suffix && suffix !== '%' ? { suffix: decodeURIComponent(suffix) } : {}),
+      ...(ids === 'ids' ? { ids: true } : {}),
+      ...(ids === 'medium' || ids === 'low' ? { quality: ids as 'medium' | 'low' } : {}),
+    }));
 }
 export function exportRowsValue(rows: ExportRow[]): string | null {
   if (!rows.length) return null;
-  return rows.map((r) => `${r.format} ${r.size}${r.suffix ? ` ${encodeURIComponent(r.suffix)}` : ''}`).join(';');
+  return rows
+    .map(
+      (r) =>
+        `${r.format} ${r.size}${r.suffix || r.ids || r.quality ? ` ${r.suffix ? encodeURIComponent(r.suffix) : '%'}` : ''}${r.ids ? ' ids' : r.quality ? ` ${r.quality}` : ''}`,
+    )
+    .join(';');
 }
 
 /** The default name ending for a row (what Figma shows greyed in its suffix box). */
@@ -177,7 +235,7 @@ export function assetName(name: string, row: ExportRow): string {
 /** A PNG of the art at w × h (Copy as PNG). */
 export const pngOf = (svg: string, w: number, h: number) => raster(svg, w, h, 'image/png');
 
-async function raster(svg: string, w: number, h: number, type: 'image/png' | 'image/jpeg' | 'image/webp'): Promise<Blob> {
+async function raster(svg: string, w: number, h: number, type: 'image/png' | 'image/jpeg' | 'image/webp', quality: number = QUALITY.high): Promise<Blob> {
   // currentColor has no colour inside an image, so images use Motvin ink unless a colour was chosen.
   const ink = svg.replace(/currentColor/g, '#0b0c0e');
   const image = new Image();
@@ -197,7 +255,7 @@ async function raster(svg: string, w: number, h: number, type: 'image/png' | 'im
     ctx.fillRect(0, 0, w, h);
   }
   ctx.drawImage(image, 0, 0, w, h);
-  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not make the image'))), type, 0.92));
+  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not make the image'))), type, quality));
 }
 
 /** zlib-deflated bytes (what a PDF's FlateDecode reads). */
@@ -274,7 +332,10 @@ async function icoFile(svg: string): Promise<Blob> {
 
 /** One icon, one export row, as a file. */
 export async function assetFile(icon: IconAsset, row: ExportRow, look: ExportLook): Promise<AssetOut> {
-  const svg = lookSvg(icon.source, look);
+  // These can't cut a stroke that sits inside or outside its shape: it goes in as a filled outline.
+  const rings = ['pdf', 'eps', 'android', 'native'].includes(row.format) && icon.source.includes(SIDE_ATTR);
+  if (rings) await loadPaper();
+  const svg = lookSvg(icon.source, look, rings, row.format === 'svg' && row.ids);
   const filename = assetName(icon.name, row);
   if (row.format === 'svg') {
     if (row.size === '1x') return { filename, blob: new Blob([svg], { type: 'image/svg+xml' }) };
@@ -289,7 +350,7 @@ export async function assetFile(icon: IconAsset, row: ExportRow, look: ExportLoo
   if (isImage(row.format)) {
     const { w, h } = pixelSize(svg, row.size);
     const type = row.format === 'png' ? 'image/png' : row.format === 'jpg' ? 'image/jpeg' : 'image/webp';
-    return { filename, blob: await raster(svg, w, h, type) };
+    return { filename, blob: await raster(svg, w, h, type, QUALITY[row.quality ?? 'high']) };
   }
   return { filename, blob: new Blob([codeFor(svg, row.format as CodeFormat, icon.name)], { type: 'text/plain' }) };
 }

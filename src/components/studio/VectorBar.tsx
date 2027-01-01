@@ -102,6 +102,12 @@ export const VectorIcon = {
       <path d="M9 4.5l1 1.5M15 4.5l-1 1.5" opacity="0.55" />
     </G>
   ),
+  pen: () => (
+    <G>
+      <path d="M5 5l3.2 10.6 5.3 2.9 5-5-2.9-5.3L5 5zM5 5l6.6 6.6M15.5 21l5.5-5.5" />
+      <circle cx="12.6" cy="12.6" r="1.4" />
+    </G>
+  ),
   keylines: () => (
     <G>
       <rect x="4" y="4" width="16" height="16" rx="2.5" />
@@ -117,8 +123,8 @@ export const VectorIcon = {
 };
 
 type Props = {
-  tool: VectorTool;
-  onTool: (tool: VectorTool) => void;
+  tool: VectorTool | 'pen';
+  onTool: (tool: VectorTool | 'pen') => void;
   onPixelFit: () => void;
   onSimplify: () => void;
   keylines: boolean;
@@ -126,12 +132,13 @@ type Props = {
   onDone: () => void;
 };
 
-const MAIN: { id: VectorTool; label: string; key?: string }[][] = [
+const MAIN: { id: VectorTool | 'pen'; label: string; key?: string }[][] = [
   [
     { id: 'move', label: 'Move', key: 'V' },
     { id: 'lasso', label: 'Lasso', key: 'Q' },
   ],
   [
+    { id: 'pen', label: 'Pen', key: 'P' },
     { id: 'paint', label: 'Paint', key: 'B' },
     { id: 'bend', label: 'Bend', key: 'N' },
     { id: 'cut', label: 'Cut', key: 'K' },
@@ -159,7 +166,7 @@ export function VectorBar({ tool, onTool, onPixelFit, onSimplify, keylines, onKe
     return () => window.removeEventListener('pointerdown', close);
   }, [open]);
 
-  const pick = (id: VectorTool) => {
+  const pick = (id: VectorTool | 'pen') => {
     if (id === 'builder' || id === 'width') setLastBuild(id);
     onTool(id);
     setOpen(false);

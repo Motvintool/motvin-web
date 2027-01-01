@@ -1,20 +1,25 @@
 'use client';
 
+import { localOnly, localVariables } from '@/lib/studio/libraries';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { ColourSwatch } from './ColourPicker';
+import { besidePanel, useDismiss } from './popover';
 import { ContextMenu, type MenuItem } from './MenuBar';
+import { SLIDERS } from './TypeSettings';
+import { StyleCard, styleSwatch, type Editing, type StyleTools } from './StylesUI';
+import type { ColourStyle } from '@/lib/studio/styles';
 import {
   addCollection,
   addMode,
   addVariable,
+  BLANK,
   blankValue,
-  COLOUR_SCOPES,
   cssName,
   duplicateCollection,
   duplicateVariable,
   moveGroup,
   moveVariables,
-  NUMBER_SCOPES,
   variablesCss,
   variablesJson,
   groupOf,
@@ -26,9 +31,12 @@ import {
   removeMode,
   removeVariables,
   resolveNumber,
+  resolveValue,
   resolveVariable,
+  SCOPES_OF,
   splitColour,
   typeOf,
+  VAR_TYPES,
   wouldLoop,
   type ColourVariable,
   type Paint,
@@ -52,16 +60,48 @@ export function VarChip({ colour, size = 16 }: { colour: string | null; size?: n
   );
 }
 
-/** A number variable's mark, like Figma's "#" chip. */
-export function NumChip({ size = 16 }: { size?: number }) {
+/** Each type's mark, like Figma's: a palette, a boxed # and T, a switch. */
+export function TypeMark({ type, size = 16 }: { type: VarType; size?: number }) {
   return (
-    <i className="mvs-var-num" style={{ width: size, height: size }} aria-hidden="true">
-      <svg viewBox="0 0 16 16" width={size * 0.75} height={size * 0.75} fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
-        <path d="M6 3 5 13M11 3l-1 10M3 6h10M2.5 10h10" />
-      </svg>
-    </i>
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="mvs-var-mark"
+      aria-hidden="true"
+    >
+      {type === 'color' ? (
+        <path d={PALETTE} />
+      ) : type === 'boolean' ? (
+        <>
+          <rect x="3" y="6.5" width="18" height="11" rx="5.5" />
+          <circle cx="8.5" cy="12" r="2.6" />
+        </>
+      ) : (
+        <>
+          <rect x="4" y="4" width="16" height="16" rx="3.5" />
+          <path d={type === 'number' ? 'M10.5 8 9.5 16M14.5 8l-1 8M8 10.5h8.5M7.5 13.5H16' : 'M8.5 10V8.5h7V10M12 8.5v7M10.5 15.5h3'} />
+        </>
+      )}
+    </svg>
   );
 }
+
+/** A variable's value as a short text beside its name (a colour shows as its chip instead). */
+export function valueText(v: string | number | boolean | null): string {
+  return v === null ? '–' : typeof v === 'number' ? fmtNum(v) : typeof v === 'boolean' ? (v ? 'True' : 'False') : v || 'Empty';
+}
+/** A variable's chip: its colour, or its type's mark. */
+const VarMark = ({ model, v, modes, size = 16 }: { model: Variables; v: ColourVariable; modes?: Record<string, string>; size?: number }) =>
+  typeOf(v) === 'color' ? <VarChip colour={resolveVariable(model, v.id, modes)} size={size} /> : <TypeMark type={typeOf(v)} size={size} />;
+
+/** Figma's variable mark: a hexagon with a dot. */
+export const HEX = 'M12 3.5l7.4 4.25v8.5L12 20.5l-7.4-4.25v-8.5zM12 10.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z';
 
 export const fmtNum = (n: number | null) => (n === null ? '–' : String(Number(n.toFixed(2))));
 
@@ -87,7 +127,6 @@ const GRID =
   'M7.5 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM16.5 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM7.5 19a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM16.5 19a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z';
 const LIST = 'M8 7h12M8 12h12M8 17h12M4 7h.01M4 12h.01M4 17h.01';
 const CARET = 'm7 10 5 5 5-5';
-const HASH = 'M10 4 8 20M16 4l-2 16M5 9h15M4 15h15';
 const EXPORT = 'M12 15V4M8 8l4-4 4 4M5 14v4a2 2 0 002 2h10a2 2 0 002-2v-4';
 export const DETACH = 'M9 15l-1.5 1.5a3 3 0 01-4.2-4.2L6 9.6M15 9l1.5-1.5a3 3 0 014.2 4.2L18 14.4M9 4v2M4 9h2M15 20v-2M20 15h-2';
 export const VAR_ICON =
@@ -125,30 +164,9 @@ function Pick({ value, items, label, wide }: { value: string; items: MenuItem[];
   );
 }
 
-/** Closes on a click outside `ref` (menus it opens count as inside) or Esc. */
-function useDismiss(ref: React.RefObject<HTMLElement | null>, onClose: () => void, on = true) {
-  useEffect(() => {
-    if (!on) return;
-    const close = (e: Event) => {
-      if (e.type === 'keydown') {
-        if ((e as KeyboardEvent).key !== 'Escape') return;
-        e.stopPropagation();
-        return onClose();
-      }
-      const t = e.target as Element | null;
-      if (ref.current?.contains(t) || t?.closest?.('.mvs-menu-pop, .mvs-ctx, .mvs-var-pop')) return;
-      onClose();
-    };
-    window.addEventListener('pointerdown', close, true);
-    window.addEventListener('keydown', close, true);
-    return () => {
-      window.removeEventListener('pointerdown', close, true);
-      window.removeEventListener('keydown', close, true);
-    };
-  }, [ref, onClose, on]);
-}
-
 /* ------------------------------------------------------------- libraries */
+
+export type LibraryStyles = { list: ColourStyle[]; current: string | null; onPick: (id: string) => void; tools: StyleTools };
 
 /**
  * Figma's Libraries tab: search, a collection filter, list or grid, the variables grouped by their groups. Clicking
@@ -163,8 +181,11 @@ export function VarLibrary({
   exclude,
   onEdit,
   kind,
+  styles,
 }: {
   model: Variables;
+  /** The file's colour styles, listed first (a paint takes a style or a variable). */
+  styles?: LibraryStyles;
   /** Every variable of this type, scopes aside (an alias's target). */
   kind?: VarType;
   /** Where it goes: a paint, or a scope (radius, width, opacity, effect…); numbers list number variables. */
@@ -178,6 +199,8 @@ export function VarLibrary({
   const [q, setQ] = useState('');
   const [col, setCol] = useState<string>('all');
   const [grid, setGrid] = useState(false);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const list = (kind ? model.vars.filter((v) => !v.hidden && typeOf(v) === kind) : pickable(model, paint)).filter(
     (v) => (col === 'all' || v.collection === col) && !exclude?.(v.id) && v.name.toLowerCase().includes(q.trim().toLowerCase()),
   );
@@ -189,9 +212,17 @@ export function VarLibrary({
       return { c, groups: groups.map((g) => ({ g, vars: mine.filter((v) => groupOf(v.name) === g) })) };
     })
     .filter((s) => s.groups.length);
-  const colName = col === 'all' ? 'All libraries' : (model.collections.find((c) => c.id === col)?.name ?? 'All libraries');
+  const styled = col === 'all' || col === 'styles' ? (styles?.list.filter((s) => s.name.toLowerCase().includes(q.trim().toLowerCase())) ?? []) : [];
+  /** A style's folder; a library's sit under its name. */
+  const folderOf = (s: ColourStyle) => [s.lib?.name.replace(/\//g, ' '), groupOf(s.name)].filter(Boolean).join('/');
+  const colTitle = (c: { name: string; lib?: { name: string } }) => (c.lib ? `${c.lib.name} / ${c.name}` : c.name);
+  const folders = [...new Set(styled.map(folderOf))].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : 0));
+  const colours = !!styles;
+  const colName = col === 'styles' ? 'Colour styles' : col === 'all' ? 'All libraries' : (model.collections.find((c) => c.id === col)?.name ?? 'All libraries');
   return (
     <div className="mvs-var-lib">
+      <ContextMenu at={menu} items={menu?.items ?? []} onClose={() => setMenu(null)} />
+      {editing && styles && <StyleCard key={editing.style.id} editing={editing} tools={styles.tools} onClose={() => setEditing(null)} />}
       <label className="mvs-search mvs-var-search">
         <Glyph d={SEARCH} size={14} />
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search variables" spellCheck={false} />
@@ -202,17 +233,72 @@ export function VarLibrary({
           label="Collection"
           items={[
             { label: 'All libraries', checked: col === 'all', onSelect: () => setCol('all') },
+            ...(styles?.list.length ? [{ label: 'Colour styles', checked: col === 'styles', onSelect: () => setCol('styles') }] : []),
             ...(model.collections.length ? [{ kind: 'separator' as const }] : []),
-            ...model.collections.map((c) => ({ label: c.name, checked: col === c.id, onSelect: () => setCol(c.id) })),
+            ...model.collections.map((c) => ({ label: colTitle(c), checked: col === c.id, onSelect: () => setCol(c.id) })),
           ]}
         />
         <IconBtn label={grid ? 'Show as list' : 'Show as grid'} d={grid ? LIST : GRID} onClick={() => setGrid((g) => !g)} />
       </div>
       <div className="mvs-var-lib-list">
-        {!sections.length && <p className="mvs-side-hint">{model.vars.length ? 'No variables match.' : 'No variables yet.'}</p>}
+        {!sections.length && !styled.length && (
+          <p className="mvs-styles-none">{q ? 'Nothing matches.' : colours ? 'No colours available' : 'No variables available'}</p>
+        )}
+        {styled.length > 0 && <div className="mvs-var-lib-head">Colour styles</div>}
+        {folders.map((g) => (
+          <div key={`s:${g}`}>
+            {g && <div className="mvs-var-lib-group">{g.split('/').join(' / ')}</div>}
+            <div className={grid ? 'mvs-var-lib-grid' : ''}>
+              {styled
+                .filter((s) => folderOf(s) === g)
+                .map((s) => (
+                  <div key={s.id} className={`mvs-var-lib-style${editing?.style.id === s.id ? ' is-editing' : ''}`}>
+                    <button
+                      type="button"
+                      className={`mvs-var-lib-item${s.id === styles!.current ? ' is-on' : ''}`}
+                      title={grid ? leafOf(s.name) : s.description || undefined}
+                      aria-label={s.name}
+                      disabled={paint === 'stroke' && !!s.picture}
+                      onClick={() => styles!.onPick(s.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        const at = besidePanel(e.currentTarget, 420);
+                        setMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          items: [
+                            ...(s.lib ? [] : [{ label: 'Edit style', onSelect: () => setEditing({ kind: 'colour' as const, style: s, isNew: false, at }) }]),
+                            { label: 'Select layers with this style', onSelect: () => styles!.tools.onSelectUses('colour', s.id) },
+                            ...(s.lib
+                              ? []
+                              : [{ kind: 'separator' as const }, { label: 'Delete style', onSelect: () => styles!.tools.onRemove('colour', [s.id]) }]),
+                          ],
+                        });
+                      }}
+                    >
+                      <i className="mvs-var-lib-dot" style={{ background: styleSwatch(s), width: grid ? 24 : 16, height: grid ? 24 : 16 }} aria-hidden="true" />
+                      {!grid && <span>{leafOf(s.name)}</span>}
+                    </button>
+                    {!grid && !s.lib && (
+                      <span className="mvs-style-edit">
+                        <IconBtn
+                          label={`Edit ${leafOf(s.name)}`}
+                          d={SLIDERS}
+                          on={editing?.style.id === s.id}
+                          onClick={(e) =>
+                            setEditing(editing?.style.id === s.id ? null : { kind: 'colour', style: s, isNew: false, at: besidePanel(e.currentTarget, 420) })
+                          }
+                        />
+                      </span>
+                    )}
+                  </div>
+                ))}
+            </div>
+          </div>
+        ))}
         {sections.map(({ c, groups }) => (
           <div key={c.id}>
-            {model.collections.length > 1 && col === 'all' && <div className="mvs-var-lib-head">{c.name}</div>}
+            {(model.collections.length > 1 || styled.length > 0) && col === 'all' && <div className="mvs-var-lib-head">{colTitle(c)}</div>}
             {groups.map(({ g, vars }) => (
               <div key={g || '-'}>
                 {g && <div className="mvs-var-lib-group">{g.split('/').join(' / ')}</div>}
@@ -226,13 +312,9 @@ export function VarLibrary({
                       aria-label={v.name}
                       onClick={() => onPick(v.id)}
                     >
-                      {typeOf(v) === 'number' ? (
-                        <NumChip size={grid ? 24 : 16} />
-                      ) : (
-                        <VarChip colour={resolveVariable(model, v.id, modes)} size={grid ? 24 : 16} />
-                      )}
+                      <VarMark model={model} v={v} modes={modes} size={grid ? 24 : 16} />
                       {!grid && <span>{leafOf(v.name)}</span>}
-                      {!grid && typeOf(v) === 'number' && <em className="mvs-var-lib-num">{fmtNum(resolveNumber(model, v.id, modes))}</em>}
+                      {!grid && typeOf(v) !== 'color' && <em className="mvs-var-lib-num">{valueText(resolveValue(model, v.id, modes))}</em>}
                     </button>
                   ))}
                 </div>
@@ -258,18 +340,21 @@ export function CreateVarPop({
   colour,
   at,
   onVariable,
-  onStyle,
+  styleForm,
   onClose,
 }: {
   model: Variables;
   colour: string;
   at: { top: number; left?: number; right?: number };
   onVariable: (collection: string | undefined, name: string) => void;
-  onStyle?: (name: string) => void;
+  /** The Style tab's form (Figma's Create new colour style). */
+  styleForm?: ReactNode;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<'style' | 'variable'>('variable');
-  const [col, setCol] = useState<string | undefined>(model.collections[0]?.id);
+  const [tab, setTab] = useState<'style' | 'variable'>(styleForm ? 'style' : 'variable');
+  // (A library's collections take nothing new here.)
+  const own = localOnly(model.collections);
+  const [col, setCol] = useState<string | undefined>(own[0]?.id);
   const nextName = useMemo(() => {
     const names = new Set(model.vars.filter((v) => v.collection === col).map((v) => v.name));
     if (!names.has('Color')) return 'Color';
@@ -286,15 +371,14 @@ export function CreateVarPop({
     input.current?.select();
   }, [tab]);
   const create = () => {
-    if (tab === 'style') onStyle?.(name.trim() || 'Colour');
-    else onVariable(col, name.trim() || nextName);
+    onVariable(col, name.trim() || nextName);
     onClose();
   };
   return (
     <div ref={ref} className="mvs-fx-pop mvs-var-pop mvs-var-create" role="dialog" aria-label="Create" style={at}>
       <div className="mvs-fx-pop-head">
         <div className="mvs-seg" role="tablist" aria-label="Create">
-          {onStyle && (
+          {!!styleForm && (
             <button type="button" role="tab" aria-selected={tab === 'style'} className={tab === 'style' ? 'is-on' : ''} onClick={() => setTab('style')}>
               Style
             </button>
@@ -305,7 +389,10 @@ export function CreateVarPop({
         </div>
         <IconBtn label="Close" d={CLOSE} onClick={onClose} />
       </div>
-      <div className="mvs-fx-pop-body">
+      <div className="mvs-fx-pop-body" hidden={tab !== 'style'}>
+        {tab === 'style' && styleForm}
+      </div>
+      <div className="mvs-fx-pop-body" hidden={tab === 'style'}>
         {tab === 'variable' && (
           <div className="mvs-row">
             <span className="mvs-row-label">Collection</span>
@@ -314,8 +401,8 @@ export function CreateVarPop({
               label="Collection"
               value={model.collections.find((c) => c.id === col)?.name ?? 'Variable collection'}
               items={
-                model.collections.length
-                  ? model.collections.map((c) => ({ label: c.name, checked: c.id === col, onSelect: () => setCol(c.id) }))
+                own.length
+                  ? own.map((c) => ({ label: c.name, checked: c.id === col, onSelect: () => setCol(c.id) }))
                   : [{ label: 'Variable collection', checked: true, onSelect: () => {} }]
               }
             />
@@ -343,7 +430,7 @@ export function CreateVarPop({
         </div>
         <div className="mvs-var-create-go">
           <button type="button" className="mvs-side-btn is-primary" onClick={create}>
-            {tab === 'style' ? 'Create style' : 'Create variable'}
+            Create variable
           </button>
         </div>
       </div>
@@ -358,28 +445,29 @@ function ValuePop({
   model,
   value,
   self,
+  alias,
   at,
   type,
-  onNumber,
-  onColour,
+  onValue,
   onAlias,
   onClose,
 }: {
   model: Variables;
   value: VarValue;
   self: string;
+  /** Opens on Libraries, to point it at another variable. */
+  alias?: boolean;
   at: { top: number; left: number };
   type: VarType;
-  onNumber: (n: number) => void;
-  onColour: (c: string) => void;
+  onValue: (v: string | number | boolean) => void;
   onAlias: (id: string) => void;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<'custom' | 'libraries'>('alias' in value ? 'libraries' : 'custom');
+  const [tab, setTab] = useState<'custom' | 'libraries'>('alias' in value || alias ? 'libraries' : 'custom');
   const ref = useRef<HTMLDivElement | null>(null);
   useDismiss(ref, onClose);
   const colour = 'alias' in value ? (resolveVariable(model, value.alias) ?? '#000000') : 'color' in value ? value.color : '#000000';
-  const number = 'alias' in value ? (resolveNumber(model, value.alias) ?? 0) : 'number' in value ? value.number : 0;
+  const plain = 'alias' in value ? resolveValue(model, value.alias) : 'number' in value ? value.number : 'string' in value ? value.string : 'boolean' in value ? value.boolean : 0; // prettier-ignore
   const { hex, alpha } = splitColour(colour);
   return (
     <div ref={ref} className="mvs-fx-pop mvs-var-pop" role="dialog" aria-label="Value" style={{ top: at.top, left: at.left }}>
@@ -404,10 +492,18 @@ function ValuePop({
         {tab === 'custom' ? (
           type === 'number' ? (
             <div className="mvs-var-hexalpha is-big is-num">
-              <NumInput value={number} onChange={onNumber} />
+              <NumInput value={typeof plain === 'number' ? plain : 0} onChange={onValue} />
+            </div>
+          ) : type === 'string' ? (
+            <div className="mvs-var-hexalpha is-big is-num">
+              <TextInput value={typeof plain === 'string' ? plain : ''} onChange={onValue} />
+            </div>
+          ) : type === 'boolean' ? (
+            <div className="mvs-var-hexalpha is-big is-num">
+              <BoolInput value={plain === true} onChange={onValue} />
             </div>
           ) : (
-            <HexAlpha hex={hex} alpha={alpha} onChange={(h, a) => onColour(joinColour(h, a))} big />
+            <HexAlpha hex={hex} alpha={alpha} onChange={(h, a) => onValue(joinColour(h, a))} big />
           )
         ) : (
           <VarLibrary
@@ -451,13 +547,49 @@ export function NumInput({ value, onChange }: { value: number; onChange: (n: num
   );
 }
 
+/** A string value, typed (Enter keeps it, Shift-Enter starts a new line, Esc goes back). */
+export function TextInput({ value, onChange }: { value: string; onChange: (s: string) => void }) {
+  return (
+    <textarea
+      key={value}
+      rows={Math.min(4, value.split('\n').length)}
+      className="mvs-field mvs-var-text"
+      defaultValue={value}
+      placeholder="Empty"
+      aria-label="Text"
+      spellCheck={false}
+      onFocus={(e) => e.currentTarget.select()}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          e.currentTarget.value = value;
+          e.currentTarget.blur();
+        }
+      }}
+      onBlur={(e) => e.target.value !== value && onChange(e.target.value)}
+    />
+  );
+}
+
+/** A boolean value: a switch that says True or False. */
+export function BoolInput({ value, onChange }: { value: boolean; onChange: (b: boolean) => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={value} className={`mvs-var-bool${value ? ' is-on' : ''}`} onClick={() => onChange(!value)}>
+      <i aria-hidden="true" />
+      <span>{value ? 'True' : 'False'}</span>
+    </button>
+  );
+}
+
 /** Hex and opacity fields with a colour picker, like Figma's value row. */
 export function HexAlpha({ hex, alpha, onChange, big }: { hex: string; alpha: number; onChange: (hex: string, alpha: number) => void; big?: boolean }) {
   return (
     <div className={`mvs-var-hexalpha${big ? ' is-big' : ''}`}>
-      <label className="mvs-swatch mvs-swatch--small" style={{ background: hex }}>
-        <input type="color" value={hex} onChange={(e) => onChange(e.target.value, alpha)} aria-label="Pick colour" />
-      </label>
+      <ColourSwatch value={hex} alpha={alpha} label="Pick colour" onChange={(n) => onChange(n.hex ?? hex, n.alpha ?? alpha)} />
       <input
         key={hex}
         className="mvs-field mvs-var-hex"
@@ -547,14 +679,20 @@ export function VariablesManager({
   onSelectUses?: (id: string) => void;
   onCopy?: (text: string, message: string) => void;
 }) {
-  const [colId, setColId] = useState<string | null>(model.collections[0]?.id ?? null);
-  const col = model.collections.find((c) => c.id === colId) ?? model.collections[0] ?? null;
+  // (A library's collections can be pointed at, but they change in the library.)
+  const own = useMemo(() => localOnly(model.collections), [model]);
+  const [colId, setColId] = useState<string | null>(own[0]?.id ?? null);
+  const col = own.find((c) => c.id === colId) ?? own[0] ?? null;
   const [group, setGroup] = useState<string | null>(null);
   const [q, setQ] = useState('');
+  // The types shown (none picked shows all), like Figma's filter beside the search.
+  const [only, setOnly] = useState<VarType[]>([]);
+  // It fills the Studio, like Figma's; it can shrink to a window over the canvas.
+  const [full, setFull] = useState(true);
   const [picked, setPicked] = useState<string[]>([]);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
-  const [valuePop, setValuePop] = useState<{ v: string; mode: string; top: number; left: number } | null>(null);
+  const [valuePop, setValuePop] = useState<{ v: string; mode: string; top: number; left: number; alias?: boolean } | null>(null);
   const [editing, setEditing] = useState<{ v: string; top: number; left: number } | null>(null);
   // Drag to reorder (rows, or groups in the side list), like Figma's table.
   const [drag, setDrag] = useState<{ ids: string[] } | { group: string } | null>(null);
@@ -603,7 +741,10 @@ export function VariablesManager({
     return out;
   }, [vars]);
   const shown = vars.filter(
-    (v) => (group === null || groupOf(v.name) === group || groupOf(v.name).startsWith(`${group}/`)) && v.name.toLowerCase().includes(q.trim().toLowerCase()),
+    (v) =>
+      (group === null || groupOf(v.name) === group || groupOf(v.name).startsWith(`${group}/`)) &&
+      v.name.toLowerCase().includes(q.trim().toLowerCase()) &&
+      (!only.length || only.includes(typeOf(v))),
   );
   // Ungrouped variables first, then each group in order, like Figma's table.
   const byGroup = [...new Set(shown.map((v) => groupOf(v.name)))]
@@ -615,17 +756,17 @@ export function VariablesManager({
   const setValue = (v: ColourVariable, mode: string, value: ColourVariable['values'][string], key?: string) =>
     setVar(v.id, { values: { ...v.values, [mode]: value } }, key);
   const newVariable = (type: VarType) => {
-    const blank = type === 'number' ? 0 : '#000000';
-    const base = type === 'number' ? 'Number' : 'Color';
+    const blank = BLANK[type];
+    const base = VAR_TYPES.find((x) => x.type === type)!.label;
     if (!col) {
       const made = addCollection(model);
-      const added = addVariable(made.model, blank, { collection: made.id, name: group ? `${group}/${base}` : undefined });
+      const added = addVariable(made.model, blank, { type, collection: made.id, name: group ? `${group}/${base}` : undefined });
       onChange(added.model);
       setColId(made.id);
       setRenaming(added.id);
       return;
     }
-    const added = addVariable(model, blank, { collection: col.id, name: group ? `${group}/${base}` : undefined });
+    const added = addVariable(model, blank, { type, collection: col.id, name: group ? `${group}/${base}` : undefined });
     onChange(added.model);
     setPicked([added.id]);
     setRenaming(added.id);
@@ -708,6 +849,20 @@ export function VariablesManager({
             });
           },
         },
+        ...(col.modes[0].id === mode
+          ? []
+          : [
+              {
+                label: 'Set as default mode',
+                onSelect: () =>
+                  onChange({
+                    ...model,
+                    collections: model.collections.map((c) =>
+                      c.id === col.id ? { ...c, modes: [...c.modes.filter((md) => md.id === mode), ...c.modes.filter((md) => md.id !== mode)] } : c,
+                    ),
+                  }),
+              },
+            ]),
         { kind: 'separator' },
         { label: 'Delete mode', disabled: col.modes.length < 2, onSelect: () => onChange(removeMode(model, col.id, mode)) },
       ],
@@ -733,7 +888,7 @@ export function VariablesManager({
           label: 'Delete collection',
           onSelect: () => {
             onChange(removeCollection(model, id));
-            if (colId === id) setColId(model.collections.find((c) => c.id !== id)?.id ?? null);
+            if (colId === id) setColId(own.find((c) => c.id !== id)?.id ?? null);
           },
         },
       ],
@@ -817,7 +972,7 @@ export function VariablesManager({
 
   const editVar = editing ? model.vars.find((v) => v.id === editing.v) : null;
   return (
-    <div className="mvs-vars-scrim" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className={`mvs-vars-scrim${full ? ' is-full' : ''}`} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div ref={ref} className="mvs-vars" role="dialog" aria-label="Variables">
         <aside className="mvs-vars-side">
           <div className="mvs-vars-side-head">
@@ -834,7 +989,7 @@ export function VariablesManager({
               }}
             />
           </div>
-          {model.collections.map((c) => (
+          {own.map((c) => (
             <button
               key={c.id}
               type="button"
@@ -936,12 +1091,39 @@ export function VariablesManager({
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search variables" spellCheck={false} />
             </label>
             <IconBtn
+              label="Filter by type"
+              d="M4 7h16M7 12h10M10 17h4"
+              on={only.length > 0}
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setMenu({
+                  x: r.left,
+                  y: r.bottom + 4,
+                  items: [
+                    { label: 'All types', checked: !only.length, onSelect: () => setOnly([]) },
+                    { kind: 'separator' },
+                    ...VAR_TYPES.map(({ type, label }) => ({
+                      label,
+                      icon: <TypeMark type={type} />,
+                      checked: only.includes(type),
+                      onSelect: () => setOnly(only.includes(type) ? only.filter((x) => x !== type) : [...only, type]),
+                    })),
+                  ],
+                });
+              }}
+            />
+            <IconBtn
               label="Export variables"
               d={EXPORT}
               onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect();
                 exportMenu(r.left, r.bottom + 4);
               }}
+            />
+            <IconBtn
+              label={full ? 'Shrink to a window' : 'Fill the screen'}
+              d={full ? 'M14 10l6-6M14 5v5h5M10 14l-6 6M10 19v-5H5' : 'M14 4h6v6M20 4l-6 6M10 20H4v-6M4 20l6-6'}
+              onClick={() => setFull((f) => !f)}
             />
             <IconBtn label="Close" d={CLOSE} onClick={onClose} />
           </header>
@@ -1032,7 +1214,7 @@ export function VariablesManager({
                       }}
                     >
                       <span className="mvs-vars-name">
-                        {typeOf(v) === 'number' ? <Glyph d={HASH} size={14} /> : <Glyph d={PALETTE} size={14} />}
+                        <TypeMark type={typeOf(v)} />
                         <NameCell
                           value={leafOf(v.name)}
                           editing={renaming === v.id}
@@ -1050,59 +1232,68 @@ export function VariablesManager({
                       {col.modes.map((md) => {
                         const val = v.values[md.id] ?? blankValue(v);
                         const target = 'alias' in val ? model.vars.find((x) => x.id === val.alias) : null;
+                        const openValue = (e: React.MouseEvent<HTMLElement>, alias = false) => {
+                          const r = e.currentTarget.getBoundingClientRect();
+                          setValuePop({ v: v.id, mode: md.id, top: r.bottom + 6, left: r.left, alias });
+                        };
                         return (
                           <span key={md.id} className="mvs-vars-cell" onClick={(e) => e.stopPropagation()}>
                             {'alias' in val ? (
-                              <button
-                                type="button"
-                                className="mvs-var-value-pill is-alias"
-                                onClick={(e) => {
-                                  const r = e.currentTarget.getBoundingClientRect();
-                                  setValuePop({ v: v.id, mode: md.id, top: r.bottom + 6, left: r.left });
-                                }}
-                              >
-                                {typeOf(v) === 'number' ? <NumChip /> : <VarChip colour={resolveVariable(model, v.id, { [col.id]: md.id })} />}
-                                <span>{target ? leafOf(target.name) : 'Missing'}</span>
-                              </button>
-                            ) : 'number' in val ? (
                               <>
-                                <button
-                                  type="button"
-                                  className="mvs-var-chip-btn"
-                                  aria-label="Edit value"
-                                  onClick={(e) => {
-                                    const r = e.currentTarget.getBoundingClientRect();
-                                    setValuePop({ v: v.id, mode: md.id, top: r.bottom + 6, left: r.left });
-                                  }}
-                                >
-                                  <NumChip />
+                                <button type="button" className="mvs-var-value-pill is-alias" onClick={(e) => openValue(e)}>
+                                  {target ? <VarMark model={model} v={target} modes={{ [col.id]: md.id }} /> : <TypeMark type={typeOf(v)} />}
+                                  <span>{target ? leafOf(target.name) : 'Missing'}</span>
                                 </button>
-                                <NumInput value={val.number} onChange={(n) => setValue(v, md.id, { number: n })} />
+                                <span className="mvs-vars-link">
+                                  <IconBtn
+                                    label="Detach variable"
+                                    d={DETACH}
+                                    onClick={() => {
+                                      const was = resolveValue(model, val.alias, { [col.id]: md.id });
+                                      setValue(v, md.id, asValue(typeOf(v), was ?? BLANK[typeOf(v)]));
+                                    }}
+                                  />
+                                </span>
                               </>
                             ) : (
                               <>
-                                <button
-                                  type="button"
-                                  className="mvs-var-chip-btn"
-                                  aria-label="Edit value"
-                                  onClick={(e) => {
-                                    const r = e.currentTarget.getBoundingClientRect();
-                                    setValuePop({ v: v.id, mode: md.id, top: r.bottom + 6, left: r.left });
-                                  }}
-                                >
-                                  <VarChip colour={val.color} />
-                                </button>
-                                <HexAlpha
-                                  hex={splitColour(val.color).hex}
-                                  alpha={splitColour(val.color).alpha}
-                                  onChange={(h, a) => setValue(v, md.id, { color: joinColour(h, a) }, `var:${v.id}:${md.id}`)}
-                                />
+                                {'number' in val ? (
+                                  <NumInput value={val.number} onChange={(n) => setValue(v, md.id, { number: n })} />
+                                ) : 'string' in val ? (
+                                  <TextInput value={val.string} onChange={(t) => setValue(v, md.id, { string: t })} />
+                                ) : 'boolean' in val ? (
+                                  <BoolInput value={val.boolean} onChange={(b) => setValue(v, md.id, { boolean: b })} />
+                                ) : (
+                                  <>
+                                    <button type="button" className="mvs-var-chip-btn" aria-label="Edit value" onClick={(e) => openValue(e)}>
+                                      <VarChip colour={val.color} />
+                                    </button>
+                                    <HexAlpha
+                                      hex={splitColour(val.color).hex}
+                                      alpha={splitColour(val.color).alpha}
+                                      onChange={(h, a) => setValue(v, md.id, { color: joinColour(h, a) }, `var:${v.id}:${md.id}`)}
+                                    />
+                                  </>
+                                )}
+                                <span className="mvs-vars-link">
+                                  <IconBtn label="Use another variable" d={HEX} onClick={(e) => openValue(e, true)} />
+                                </span>
                               </>
                             )}
                           </span>
                         );
                       })}
-                      <span />
+                      <span className="mvs-vars-link" onClick={(e) => e.stopPropagation()}>
+                        <IconBtn
+                          label="Edit variable"
+                          d={SLIDERS}
+                          on={editing?.v === v.id}
+                          onClick={(e) => {
+                            const r = e.currentTarget.getBoundingClientRect();
+                            setEditing({ v: v.id, top: r.bottom + 6, left: r.right - 280 });
+                          }}
+                        />
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -1111,7 +1302,7 @@ export function VariablesManager({
             </div>
           ) : (
             <div className="mvs-vars-empty">
-              <p className="mvs-side-hint">Variables keep your brand colours in one place, with a value per mode (like Light and Dark).</p>
+              <p className="mvs-side-hint">Variables keep your colours, sizes and words in one place, with a value per mode (like Light and Dark).</p>
             </div>
           )}
           <footer className="mvs-vars-foot">
@@ -1123,11 +1314,8 @@ export function VariablesManager({
                 const r = e.currentTarget.getBoundingClientRect();
                 setMenu({
                   x: r.left,
-                  y: r.top - 8 - 2 * 32,
-                  items: [
-                    { label: 'Color', icon: <VarChip colour="#9b8cff" size={14} />, onSelect: () => newVariable('color') },
-                    { label: 'Number', icon: <NumChip size={14} />, onSelect: () => newVariable('number') },
-                  ],
+                  y: r.top - 8,
+                  items: VAR_TYPES.map(({ type, label }) => ({ label, icon: <TypeMark type={type} />, onSelect: () => newVariable(type) })),
                 });
               }}
             >
@@ -1148,9 +1336,9 @@ export function VariablesManager({
               value={v.values[valuePop.mode] ?? blankValue(v)}
               self={v.id}
               type={typeOf(v)}
-              onNumber={(n) => setValue(v, valuePop.mode, { number: n })}
+              alias={valuePop.alias}
+              onValue={(x) => setValue(v, valuePop.mode, asValue(typeOf(v), x), typeOf(v) === 'color' ? `var:${v.id}:${valuePop.mode}` : undefined)}
               at={{ top: Math.min(valuePop.top, window.innerHeight - 420), left: Math.min(valuePop.left, window.innerWidth - 300) }}
-              onColour={(c) => setValue(v, valuePop.mode, { color: c }, `var:${v.id}:${valuePop.mode}`)}
               onAlias={(id) => {
                 setValue(v, valuePop.mode, { alias: id });
                 setValuePop(null);
@@ -1164,6 +1352,16 @@ export function VariablesManager({
   );
 }
 
+/** A typed value kept as its type. */
+const asValue = (type: VarType, x: string | number | boolean): VarValue =>
+  type === 'number'
+    ? { number: Number(x) || 0 }
+    : type === 'string'
+      ? { string: String(x) }
+      : type === 'boolean'
+        ? { boolean: x === true }
+        : { color: String(x) };
+
 const SCOPE_LABELS: Record<VarScope, string> = {
   fill: 'Shape fill',
   text: 'Text fill',
@@ -1172,6 +1370,17 @@ const SCOPE_LABELS: Record<VarScope, string> = {
   radius: 'Corner radius',
   width: 'Stroke width',
   opacity: 'Layer opacity',
+  size: 'Width and height',
+  content: 'Text content',
+  family: 'Font family',
+  style: 'Font style',
+  weight: 'Font weight',
+  'font-size': 'Font size',
+  'line-height': 'Line height',
+  'letter-spacing': 'Letter spacing',
+  paragraph: 'Paragraph spacing',
+  indent: 'Paragraph indent',
+  visible: 'Layer visibility',
 };
 
 /** Edit variable, like Figma's: name, description, where it can be used, and hiding it from the picker. */
@@ -1188,7 +1397,7 @@ function EditVarPop({
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   useDismiss(ref, onClose);
-  const SCOPES = (typeOf(v) === 'number' ? NUMBER_SCOPES : COLOUR_SCOPES).map((id) => ({ id, label: SCOPE_LABELS[id] }));
+  const SCOPES = SCOPES_OF[typeOf(v)].map((id) => ({ id, label: SCOPE_LABELS[id] }));
   const scopes = v.scopes?.length ? v.scopes : SCOPES.map((s) => s.id);
   const all = scopes.length === SCOPES.length;
   return (
@@ -1222,7 +1431,7 @@ function EditVarPop({
           aria-label="Description"
           onBlur={(e) => e.target.value !== (v.description ?? '') && onChange({ description: e.target.value || undefined })}
         />
-        <div className="mvs-var-scopes">
+        <div className="mvs-var-scopes" hidden={!SCOPES.length}>
           <span className="mvs-row-label">Scoping</span>
           <label className="mvs-check">
             <input type="checkbox" checked={all} onChange={() => onChange({ scopes: all ? [SCOPES[0].id] : undefined })} />
@@ -1282,8 +1491,10 @@ export type VarTools = {
   /** The picked effects' colour links (effect index → variable) and binding one. */
   effectVars: Record<number, string>;
   onBindEffect: (index: number, id: string | null) => void;
-  onCreate: (paint: Paint, collection: string | undefined, name: string, colour: string, ids?: number[]) => void;
-  onCreateStyle?: (paint: Paint, name: string, colour: string) => void;
+  /** A new colour variable, used by the picked shapes (or `ids`: none of them); gives its id. */
+  onCreate: (paint: Paint, collection: string | undefined, name: string, colour: string, ids?: number[]) => string;
+  /** A new variable of any type from a field's own value; gives its id. */
+  onCreateValue: (value: string | number | boolean, type: VarType, name: string) => string;
   onOpen: () => void;
   /** A picked group or instance: its own modes (Figma lets frames, groups and instances pick a mode). */
   nodeModes: { id: number; modes: Record<string, string> } | null;
@@ -1324,11 +1535,12 @@ function ModeRows({ tools, modes, nodeId, Row }: { tools: VarTools; modes: Recor
 /** With nothing picked: the file's variables (open the table) and this artboard's modes, like Figma's right panel. */
 export function VariablesSection({ tools, Section, Row }: { tools: VarTools; Section: SectionLike; Row: RowLike }) {
   const multi = tools.model.collections.some((c) => c.modes.length > 1);
+  const count = localVariables(tools.model).vars.length;
   return (
     <>
       <Section title="Local variables" action={<IconBtn label="Open variables" d={VAR_ICON} onClick={tools.onOpen} />}>
         <button type="button" className="mvs-side-btn mvs-side-btn--wide" onClick={tools.onOpen}>
-          {tools.model.vars.length ? `Open variables (${tools.model.vars.length})` : 'Open variables'}
+          {count ? `Open variables (${count})` : 'Open variables'}
         </button>
       </Section>
       {multi && (
@@ -1357,7 +1569,17 @@ export function VarPickButton({
   current,
   onPick,
   label,
+  value,
+  styles,
+  icon = HEX,
+  openerRef,
 }: {
+  /** The field's value now: + makes a variable of it. */
+  value?: string | number | boolean;
+  styles?: LibraryStyles;
+  icon?: string;
+  /** Set by the field to open it (typing = there, like Figma). */
+  openerRef?: React.RefObject<(() => void) | null>;
   tools: VarTools;
   scope: Paint | VarScope;
   current: string | null;
@@ -1366,27 +1588,37 @@ export function VarPickButton({
 }) {
   const [at, setAt] = useState<{ top: number; left?: number; right?: number } | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
+  const btn = useRef<HTMLSpanElement | null>(null);
   useDismiss(ref, () => setAt(null), !!at);
+  useEffect(() => {
+    if (!openerRef) return;
+    openerRef.current = () => btn.current && setAt(besidePanel(btn.current));
+    return () => {
+      openerRef.current = null;
+    };
+  }, [openerRef]);
+  const type: VarType = scope === 'visible' ? 'boolean' : typeof value === 'string' ? 'string' : 'number';
   return (
     <>
-      <IconBtn
-        label={label}
-        d={VAR_ICON}
-        on={!!at}
-        onClick={(e) => {
-          if (at) return setAt(null);
-          const r = e.currentTarget.getBoundingClientRect();
-          const box = (e.currentTarget.closest('aside, .mvs-fx-pop') ?? e.currentTarget).getBoundingClientRect();
-          const top = Math.max(8, Math.min(r.top - 8, window.innerHeight - 380));
-          setAt(box.left > window.innerWidth / 2 ? { top, right: window.innerWidth - box.left + 8 } : { top, left: box.right + 8 });
-        }}
-      />
+      <span ref={btn} className={`mvs-var-pick${at ? ' is-open' : ''}`}>
+        <IconBtn label={label} d={icon} on={!!at} onClick={(e) => setAt(at ? null : besidePanel(e.currentTarget))} />
+      </span>
       {at &&
         createPortal(
           <div ref={ref} className="mvs-app-portal">
             <div className="mvs-fx-pop mvs-var-pop" role="dialog" aria-label="Variables" style={at}>
               <div className="mvs-fx-pop-head">
-                <span className="mvs-paint-pop-title">Libraries</span>
+                <span className="mvs-paint-pop-title">{styles ? 'Styles and variables' : 'Variables'}</span>
+                {value !== undefined && value !== '' && (
+                  <IconBtn
+                    label="Create variable from this value"
+                    d={PLUS}
+                    onClick={() => {
+                      onPick(tools.onCreateValue(value, type, SCOPE_LABELS[scope as VarScope] ?? 'Variable'));
+                      setAt(null);
+                    }}
+                  />
+                )}
                 <IconBtn label="Close" d={CLOSE} onClick={() => setAt(null)} />
               </div>
               <div className="mvs-fx-pop-body">
@@ -1395,6 +1627,15 @@ export function VarPickButton({
                   paint={scope === 'fill' && tools.text ? 'text' : scope}
                   modes={tools.modes}
                   current={current}
+                  styles={
+                    styles && {
+                      ...styles,
+                      onPick: (id) => {
+                        styles.onPick(id);
+                        setAt(null);
+                      },
+                    }
+                  }
                   onPick={(id) => {
                     onPick(id);
                     setAt(null);
@@ -1413,16 +1654,42 @@ export function VarPickButton({
   );
 }
 
-/** Figma's "Apply variable" button beside a Fill or Stroke. */
-export function ApplyVarButton({ tools, paint }: { tools: VarTools; paint: Paint; modes?: Record<string, string> }) {
+/**
+ * The four dots beside a Fill or Stroke, like Figma's: its card opens on Libraries (styles and variables). With no
+ * paint yet, the list opens on its own, and picking from it gives one.
+ */
+export function ApplyVarButton({ tools, paint, styles }: { tools: VarTools; paint: Paint; styles?: StyleTools }) {
+  const [bare, setBare] = useState(false);
+  const wrap = useRef<HTMLSpanElement | null>(null);
+  const field = () => wrap.current?.closest('.mvs-side-section')?.querySelector('[data-libraries]');
   return (
-    <VarPickButton
-      tools={tools}
-      scope={paint}
-      label={`Apply variable to ${paint}`}
-      current={paint === 'fill' ? tools.fillVar : tools.strokeVar}
-      onPick={(id) => tools.onBind(id, paint)}
-    />
+    <span
+      ref={wrap}
+      onClickCapture={(e) => {
+        const el = field();
+        if (!el || bare) return;
+        e.stopPropagation();
+        el.dispatchEvent(new CustomEvent('mvs-libraries'));
+      }}
+      onPointerDownCapture={() => setBare(!field())}
+    >
+      <VarPickButton
+        tools={tools}
+        scope={paint}
+        icon={VAR_ICON}
+        label={`Styles and variables for ${paint}`}
+        current={paint === 'fill' ? tools.fillVar : tools.strokeVar}
+        styles={
+          styles && {
+            list: styles.colours,
+            current: paint === 'fill' ? styles.fillStyle : styles.strokeStyle,
+            onPick: (id) => styles.onApply('colour', id, paint),
+            tools: styles,
+          }
+        }
+        onPick={(id) => tools.onBind(id, paint)}
+      />
+    </span>
   );
 }
 
@@ -1438,7 +1705,9 @@ export function VarSlot({
   onDetach,
   label,
   children,
+  value,
 }: {
+  value?: string | number | boolean;
   tools: VarTools;
   scope: Paint | VarScope;
   bound: string | null;
@@ -1448,11 +1717,12 @@ export function VarSlot({
   children: ReactNode;
 }) {
   const v = bound ? tools.model.vars.find((x) => x.id === bound) : undefined;
+  const openerRef = useRef<(() => void) | null>(null);
   if (v)
     return (
       <span className="mvs-var-slot is-bound">
         <span className="mvs-var-value-pill is-bound">
-          {typeOf(v) === 'number' ? <NumChip /> : <VarChip colour={resolveVariable(tools.model, v.id, tools.modes)} />}
+          <VarMark model={tools.model} v={v} modes={tools.modes} />
           <span className="mvs-var-slot-name">{leafOf(v.name)}</span>
           {typeOf(v) === 'number' && <em>{fmtNum(resolveNumber(tools.model, v.id, tools.modes))}</em>}
         </span>
@@ -1460,9 +1730,18 @@ export function VarSlot({
       </span>
     );
   return (
-    <span className="mvs-var-slot">
+    <span
+      className="mvs-var-slot"
+      onKeyDownCapture={(e) => {
+        // Typing = in a field opens its variables, like Figma's.
+        if (e.key !== '=' || !(e.target instanceof HTMLInputElement)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openerRef.current?.();
+      }}
+    >
       {children}
-      <VarPickButton tools={tools} scope={scope} current={null} onPick={onBind} label={label} />
+      <VarPickButton tools={tools} scope={scope} current={null} onPick={onBind} label={label} value={value} openerRef={openerRef} />
     </span>
   );
 }

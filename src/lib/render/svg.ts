@@ -129,12 +129,10 @@ export function renderSvg(paths: string, opts: RenderOptions = {}): string {
   // Test for a real stroke attribute, not the substring "stroke": a stray
   // stroke-width on fill-only artwork (Iconoir's *-solid icons carry one) has
   // no stroke to act on, and matching it would wrongly make those adjustable.
-  // The illustrations engine used a naive substring test, which any
-  // stroke="none" in the artwork defeats — giving the opposite answer to the
-  // icons engine's attribute regex.
-  let isFillBased = legacy
-    ? !paths.includes('stroke')
-    : !/stroke\s*=\s*"(?!\s*none)/i.test(paths);
+  // The illustrations engine used a naive substring test, which the
+  // stroke="none" in every Open Doodles drawing defeats: their filled shapes
+  // were redrawn as thick outlines. Both engines now test the attribute.
+  let isFillBased = !/stroke\s*=\s*"(?!\s*none)/i.test(paths);
 
   const fillBasedSources = legacy ? ILLUSTRATION_FILL_BASED_SOURCES : FILL_BASED_SOURCES;
   const skipsRecolor = legacy ? opts.iconStyle === 'color' : keepNativeColors;

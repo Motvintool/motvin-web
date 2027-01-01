@@ -1,12 +1,14 @@
 'use client';
 
+import { syncNow } from '@/lib/studio/driveSync';
 import { THEME_OPTIONS, useStudioTheme } from '@/lib/studio/theme';
+import { useOnline } from '@/lib/studio/online';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useAuth } from '@/components/shared/AuthProvider';
 import { countFiles, createProject, deleteProject, listProjects, onFilesChange, renameProject, type StudioProject, type StudioTool } from '@/lib/studio/files';
-import { ConfirmDialog, I, Popover, type ConfirmRequest } from './common';
+import { ConfirmDialog, I, Popover, timeAgo, useDriveState, useNow, useSignOut, type ConfirmRequest } from './common';
 
 /**
  * The Studio's frame: the left sidebar (account, places, projects, storage)
@@ -29,7 +31,7 @@ export const NEW_PROJECT_EVENT = 'motvin-studio:new-project';
 
 export function StudioShell({ owner, active, search, tool, children }: Props) {
   const { theme, setTheme } = useStudioTheme();
-  const { user, signOut } = useAuth();
+  const { user } = useAuth();
   const router = useRouter();
   const [projects, setProjects] = useState<StudioProject[]>([]);
   const [counts, setCounts] = useState<{ all: number; trash: number; favourites: number; byProject: Record<string, number> }>({
@@ -43,8 +45,45 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  const signOut = useSignOut(owner, setConfirm);
   // Phones: the sidebar slides in from the left, like Framer's.
   const [drawer, setDrawer] = useState(false);
+  const drive = useDriveState(owner);
+  const now = useNow();
+  const online = useOnline();
+  // ⌘S, for the habit: files are saved already, so it only sends what waits to Drive (not the browser's own Save page).
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 's') return;
+      e.preventDefault();
+      if (!e.repeat) syncNow(owner);
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [owner]);
+  const backup = !online
+    ? {
+        title: 'You’re offline',
+        note:
+          !drive.account || drive.phase === 'paused'
+            ? 'Saved in this browser.'
+            : drive.auto
+              ? 'Saved here. Syncs when you’re back online.'
+              : 'Saved in this browser. Auto sync is off.',
+      }
+    : !drive.account
+      ? { title: 'Saved in this browser', note: 'Back up to Google Drive.' }
+      : drive.phase === 'saving'
+        ? { title: 'Syncing with Drive…', note: drive.account }
+        : drive.phase === 'paused'
+          ? { title: 'Drive sync paused', note: 'Sign in again to keep syncing.' }
+          : drive.phase === 'error'
+            ? { title: 'Drive sync failed', note: 'Open to try again.' }
+            : !drive.auto
+              ? { title: 'Saved in this browser', note: drive.last ? `Drive backup ${timeAgo(drive.last, now)}` : 'Drive sync is off.' }
+              : drive.pending
+                ? { title: 'Synced to Google Drive', note: 'New changes sync in a moment.' }
+                : { title: 'Synced to Google Drive', note: drive.last ? timeAgo(drive.last, now) : drive.account };
 
   const load = useCallback(async () => {
     const [p, c] = await Promise.all([listProjects(owner), countFiles(owner, tool)]);
@@ -76,7 +115,7 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
   const initial = name.charAt(0).toUpperCase();
 
   const nav = [
-    { id: 'files', label: 'My files', href: '/studio', icon: I.files, count: counts.all },
+    { id: 'files', label: 'My files', href: '/studio', icon: I.files, count: counts.all || undefined },
     { id: 'favourites', label: 'Favourites', href: '/studio?view=favourites', icon: I.star, count: counts.favourites || undefined },
     { id: 'templates', label: 'Templates', href: '/studio?view=templates', icon: I.template },
     { id: 'trash', label: 'Trash', href: '/studio?view=trash', icon: I.trash, count: counts.trash || undefined },
@@ -119,7 +158,7 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
                 items: THEME_OPTIONS.map((o) => ({ label: o.label, checked: theme === o.value, onSelect: () => setTheme(o.value) })),
               },
               null,
-              { label: 'Sign out', onSelect: () => void signOut() },
+              { label: 'Sign out', onSelect: signOut },
             ]}
           />
         </div>
@@ -216,10 +255,10 @@ export function StudioShell({ owner, active, search, tool, children }: Props) {
 
         <div className="sth-side-foot">
           <Link href="/studio/settings#storage" className={`sth-storage${active === 'settings' ? ' is-on' : ''}`}>
-            <I.cloud />
-            <span>
-              <strong>Saved in this browser</strong>
-              <small>Back up to Google Drive.</small>
+            {online && drive.account ? <I.cloud /> : <I.cloudOff />}
+            <span role="status">
+              <strong>{backup.title}</strong>
+              <small>{backup.note}</small>
             </span>
           </Link>
           <Link href="/studio/settings" className={`sth-nav-item${active === 'settings' ? ' is-on' : ''}`}>

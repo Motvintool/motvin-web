@@ -42,6 +42,7 @@ export function BatchRename({ names, onApply, onClose }: { names: string[]; onAp
           {[
             ['$&', 'Current name'],
             ['$n', 'Number up'],
+            ['$nn', '01, 02…'],
             ['$N', 'Number down'],
           ].map(([code, label]) => (
             <button key={code} type="button" className="mvs-rename-chip" onClick={() => setR({ ...r, to: r.to + code })}>
@@ -61,6 +62,10 @@ export function BatchRename({ names, onApply, onClose }: { names: string[]; onAp
         </div>
         {field('Match', 'match')}
         {field('Replace with', 'replace')}
+        <label className="mvs-check">
+          <input type="checkbox" checked={!!r.regex} onChange={(e) => setR({ ...r, regex: e.target.checked })} />
+          <span>Match is a pattern (regex)</span>
+        </label>
         <ul className="mvs-rename-preview" aria-label="Preview">
           {next.slice(0, 4).map((n, i) => (
             <li key={i}>

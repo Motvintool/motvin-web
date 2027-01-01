@@ -21,20 +21,29 @@ import {
   type EditorState,
 } from '@/lib/render/editor';
 import { isColorStyle } from '@/lib/render/svg';
-import { studioHref } from '@/lib/studio/share';
+import { studioHref, studioOpenHref } from '@/lib/studio/share';
 import { ModalPortal } from './ModalPortal';
 import { useRequireLogin } from './useRequireLogin';
 import { DETAIL_SHORTCUTS } from './shortcuts';
+import { ColorControl, EditorSlider, QuickControl } from './DetailControls';
 
 /**
- * Item detail view with the full editor — port of openDetail() in
- * motvin-ui/JS/motvin-icons.js and the markup in COMPONENT/Edit Modal.js.
+ * Item detail view: pick, set, copy. Quick controls (size, stroke,
+ * colour) and the exports; every deeper edit happens in Studio.
  *
  * Opens with the grid's current global size, stroke and colour so the preview
  * matches the card that was clicked. Every export path (copy, download, code
- * preview) goes through the flattening step so design tools get one `<svg>`
+ * view) goes through the flattening step so design tools get one `<svg>`
  * rather than the renderer's nested wrapper chain.
  */
+
+const SIZE_PRESETS = [16, 20, 24, 32];
+const STROKE_PRESETS = [1, 1.25, 1.5, 2];
+/** The one menu that can be open at a time. */
+type Menu = 'size' | 'stroke' | 'color' | 'format' | 'png' | null;
+
+/** What a visitor set by hand, kept for the next item they open. */
+type Picks = Partial<Pick<EditorState, 'size' | 'stroke' | 'color'>>;
 
 type Props = {
   item: LibraryItem | null;
@@ -42,23 +51,19 @@ type Props = {
   globals: { size: number; stroke: number; color: string };
   saved: boolean;
   /**
-   * The item pool the Similar rail and Matching grid score against. The parent
+   * The item pool the Similar rail scores against. The parent
    * passes its current results; nothing further is fetched, matching legacy.
    */
   items: readonly LibraryItem[];
-  savedIds: ReadonlySet<string>;
-  query: string;
   onClose: () => void;
   onToggleSave: (item: LibraryItem) => void;
   onNavigate: (offset: number) => void;
   onToast: (message: string) => void;
   /**
-   * Open a different item in this same modal — used by the Similar rail and
-   * the Matching grid. The parent decides how to move detail state.
+   * Open a different item in this same modal — used by the Similar
+   * rail. The parent decides how to move detail state.
    */
   onOpen?: (item: LibraryItem) => void;
-  /** Copy the SVG of a card in the Matching grid. */
-  onCopyCard?: (item: LibraryItem) => void;
   /**
    * Both accept a category or a tag string. Clicking a breadcrumb category
    * closes the modal and applies the filter; clicking a tag chip closes the
@@ -68,41 +73,6 @@ type Props = {
   onCategoryClick?: (category: string) => void;
   onTagClick?: (tag: string) => void;
 };
-
-/**
- * localStorage key holding the epoch ms until which the promo banner in the
- * modal stays dismissed. Legacy uses the same key so the choice survives.
- */
-const PROMO_HIDDEN_KEY = 'motvin_promo_hidden_until';
-const PROMO_HIDE_MS = 2 * 24 * 60 * 60 * 1000;
-
-const COLOR_SWATCHES = [
-  '#0F1116',
-  '#5C4AE4',
-  '#2563EB',
-  '#059669',
-  '#DC2626',
-  '#F59E0B',
-  '#4F91EF',
-];
-
-/**
- * Background swatches — legacy also carries a "transparent" chip rendered as a
- * checkerboard. `null` here is the transparent option; everything else is a
- * concrete hex the canvas paints behind the artwork.
- */
-const BG_SWATCHES: Array<{ value: string; label: string; isChecker?: boolean }> = [
-  { value: 'transparent', label: 'Transparent background', isChecker: true },
-  { value: '#FFFFFF', label: 'White background' },
-  { value: '#F5F5F7', label: 'Light gray background' },
-  { value: '#0F1116', label: 'Black background' },
-  { value: '#5C4AE4', label: 'Purple background' },
-  { value: '#2563EB', label: 'Blue background' },
-  { value: '#059669', label: 'Green background' },
-];
-
-const SIZE_PRESETS = [16, 20, 24, 32];
-const STROKE_PRESETS = [1, 1.5, 1.75, 2];
 
 /**
  * Single-pass syntax highlighter — port of highlightXml/highlightXmlKw/
@@ -196,39 +166,6 @@ function highlightCode(raw: string, format: CopyFormat): string {
   }
 }
 
-/**
- * YIQ luminance test — port of the check in motvin-icons.js:2265-2268. Any
- * unrecognised value (currentColor, gradient, empty) is treated as light so
- * the default dark grid stays visible.
- */
-function isDarkColor(hex: string): boolean {
-  const raw = (hex || '').replace('#', '');
-  const full =
-    raw.length === 3
-      ? raw
-          .split('')
-          .map((c) => c + c)
-          .join('')
-      : raw;
-  if (!/^[0-9a-f]{6}$/i.test(full)) return false;
-  const r = parseInt(full.slice(0, 2), 16);
-  const g = parseInt(full.slice(2, 4), 16);
-  const b = parseInt(full.slice(4, 6), 16);
-  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.5;
-}
-
-/**
- * Grid line colour paired to the canvas background — mirrors legacy so the
- * grid stays legible against every swatch:
- *   dark bg  → white lines at 15% alpha
- *   light bg → ink lines at 8% alpha
- * `null` = hide the grid entirely (used for the transparent checkerboard).
- */
-function gridColorFor(bg: string): string | null {
-  if (bg === 'transparent') return null;
-  return isDarkColor(bg) ? 'rgba(255, 255, 255, 0.15)' : 'rgba(15, 17, 22, 0.08)';
-}
-
 /** Licence terms the attribution block spells out, as the original did. */
 function licenceTerms(license: string) {
   const l = license.toLowerCase();
@@ -252,146 +189,17 @@ function licenceTerms(license: string) {
   return { attribution, commercial };
 }
 
-type SliderProps = {
-  id: string;
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step?: number;
-  presets?: readonly number[];
-  presetAttr?: string;
-  onChange: (value: number) => void;
-};
-
-function EditorSlider({
-  id,
-  label,
-  value,
-  min,
-  max,
-  step = 1,
-  presets,
-  presetAttr,
-  onChange,
-}: SliderProps) {
-  const percent = ((value - min) / (max - min)) * 100;
-  return (
-    <div className="mi-new-ctrl" id={`grp-${id}`}>
-      <div className="mi-new-ctrl-top">
-        <span>{label}</span>
-        <span id={`${id}-val`}>{value}</span>
-      </div>
-      <div className="mi-rp-slider-wrapper">
-        <input
-          type="range"
-          id={`ctrl-${id}`}
-          className="mi-rp-slider-invisible"
-          min={min}
-          max={max}
-          step={step}
-          value={value}
-          aria-label={label}
-          onChange={(e) => onChange(Number(e.target.value))}
-        />
-        <div className="mi-rp-slider-container">
-          <div className="mi-rp-slider-track">
-            <div
-              className="mi-rp-slider-fill"
-              id={`ctrl-${id}-fill`}
-              style={{ width: `${percent}%` }}
-            />
-          </div>
-          <div
-            className="mi-rp-slider-thumb"
-            id={`ctrl-${id}-thumb`}
-            style={{ left: `${percent}%` }}
-          />
-        </div>
-      </div>
-      {presets && (
-        <div className="mi-new-quick">
-          {presets.map((preset) => (
-            <button
-              key={preset}
-              className={value === preset ? 'is-active' : undefined}
-              {...(presetAttr ? { [presetAttr]: preset } : {})}
-              onClick={() => onChange(preset)}
-            >
-              {preset}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ColorControl({
-  id,
-  label,
-  value,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <div className="mi-new-ctrl" id={`grp-${id}`}>
-      <div className="mi-new-ctrl-top">
-        <span>{label}</span>
-      </div>
-      <div className="mi-new-color-input">
-        <input
-          type="color"
-          id={`ctrl-${id}`}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-        />
-        <input
-          type="text"
-          id={`ctrl-${id}-hex`}
-          className="mi-new-hex"
-          value={value}
-          onChange={(e) => {
-            const next = e.target.value;
-            // Commit only a complete hex so the canvas doesn't flicker through
-            // partial values as they're typed.
-            if (/^#[0-9a-f]{6}$/i.test(next)) onChange(next);
-          }}
-        />
-      </div>
-      <div className="mi-new-swatches">
-        {COLOR_SWATCHES.map((swatch) => (
-          <button
-            key={swatch}
-            style={{ background: swatch }}
-            data-color={swatch}
-            aria-label={swatch}
-            onClick={() => onChange(swatch)}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
-
 export function DetailModal({
   item,
   config,
   globals,
   saved,
   items,
-  savedIds,
-  query,
   onClose,
   onToggleSave,
   onNavigate,
   onToast,
   onOpen,
-  onCopyCard,
   onCategoryClick,
   onTagClick,
 }: Props) {
@@ -401,20 +209,42 @@ export function DetailModal({
   const [showGrid, setShowGrid] = useState(false);
   const [copyFormat, setCopyFormat] = useState<CopyFormat>('svg');
   const [pngSize, setPngSize] = useState<number>(512);
-  const [formatMenuOpen, setFormatMenuOpen] = useState(false);
-  const [pngMenuOpen, setPngMenuOpen] = useState(false);
+  const [menu, setMenu] = useState<Menu>(null);
+  const toggleMenu = (name: Menu) => setMenu((open) => (open === name ? null : name));
+  // Stays as the visitor left it from one item to the next.
+  const [codeOpen, setCodeOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [promoHidden, setPromoHidden] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
 
-  // Icons always open at 16px in the modal, whatever the page's Size is; the
-  // modal's own size buttons still change it from there.
-  const startEditor = useCallback(
+  // Size, stroke and colour set by hand carry over to the next item. Changing
+  // the page's own Size, Stroke or Recolor starts over from those.
+  const [picks, setPicks] = useState<Picks>({});
+  const globalsKey = `${globals.size}|${globals.stroke}|${globals.color}`;
+  const [lastGlobalsKey, setLastGlobalsKey] = useState(globalsKey);
+  if (globalsKey !== lastGlobalsKey) {
+    setLastGlobalsKey(globalsKey);
+    setPicks({});
+  }
+
+  // The stroke is in real pixels, so it follows the size to keep the weight the
+  // icon has on the page (2 at 32px is 1 at 16px), until the visitor sets one.
+  const strokeFor = useCallback(
+    (size: number): number => {
+      const base = { size: globals.size || DEFAULT_EDITOR.size, stroke: globals.stroke || DEFAULT_EDITOR.stroke };
+      if (size === base.size) return base.stroke;
+      return Math.max(0.25, Math.round(((base.stroke * size) / base.size) * 4) / 4);
+    },
+    [globals],
+  );
+
+  // Icons open at 16px in the modal, whatever the page's Size is, until the
+  // visitor picks another.
+  const freshEditor = useCallback(
     (it: LibraryItem): EditorState => {
       const base = editorFromGlobals(it, globals);
-      return config.slug === 'icons' ? { ...base, size: 16 } : base;
+      return config.slug === 'icons' ? { ...base, size: 16, stroke: strokeFor(16) } : base;
     },
-    [globals, config.slug],
+    [globals, config.slug, strokeFor],
   );
 
   // Reset the editor whenever a different item opens.
@@ -422,13 +252,35 @@ export function DetailModal({
   const [lastItemId, setLastItemId] = useState<string | null>(null);
   if (itemId !== lastItemId) {
     setLastItemId(itemId);
-    setEditor(item ? startEditor(item) : DEFAULT_EDITOR);
+    setEditor(item ? { ...freshEditor(item), ...(picks.size ? { stroke: strokeFor(picks.size) } : {}), ...picks } : DEFAULT_EDITOR);
+    setMenu(null);
   }
 
-  const patch = useCallback(
-    (changes: Partial<EditorState>) => setEditor((prev) => ({ ...prev, ...changes })),
-    [],
-  );
+  const pick = useCallback((changes: Picks) => {
+    setEditor((prev) => ({ ...prev, ...changes }));
+    setPicks((prev) => ({ ...prev, ...changes }));
+  }, []);
+  const reset = useCallback(() => {
+    if (!item) return;
+    setPicks({});
+    setEditor(freshEditor(item));
+    setMenu(null);
+    onToast('Reset');
+  }, [item, freshEditor, onToast]);
+
+  const showSimilar = useCallback(() => {
+    document.getElementById('similar-row')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, []);
+
+  // A press anywhere else closes the open menu.
+  useEffect(() => {
+    if (!menu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!(e.target as Element | null)?.closest('[data-quick-menu]')) setMenu(null);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [menu]);
 
   useEffect(() => {
     if (!item) return;
@@ -436,9 +288,39 @@ export function DetailModal({
       // Modifier keys carry other meanings (undo, save-page, etc.) — pass.
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'Escape') {
-        onClose();
+        // A dialog over this one (Save to collection, folder, compare) takes the Esc itself.
+        if (document.querySelector('#collection-modal, #local-folder-modal, #compare-modal')) return;
+        if (menu) setMenu(null);
+        else if (helpOpen) setHelpOpen(false);
+        else if (codeOpen) setCodeOpen(false);
+        else onClose();
         return;
       }
+      // Tab stays inside the dialog, like a native one.
+      if (e.key === 'Tab') {
+        const box = document.getElementById('detail-modal');
+        const items = box
+          ? [
+              ...box.querySelectorAll<HTMLElement>(
+                'a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
+              ),
+            ].filter((el) => el.offsetParent !== null)
+          : [];
+        if (!items.length) return;
+        const at = items.indexOf(document.activeElement as HTMLElement);
+        const next = e.shiftKey
+          ? at <= 0
+            ? items[items.length - 1]
+            : items[at - 1]
+          : at < 0 || at === items.length - 1
+            ? items[0]
+            : items[at + 1];
+        e.preventDefault();
+        next.focus();
+        return;
+      }
+      // In a slider or a text field the arrows belong to that field.
+      if (e.key.startsWith('Arrow') && (e.target as HTMLElement | null)?.tagName === 'INPUT') return;
       if (e.key === 'ArrowLeft') {
         onNavigate(-1);
         return;
@@ -468,11 +350,7 @@ export function DetailModal({
           onToggleSave(item);
           break;
         case 'f':
-          document.getElementById('similar-row')?.scrollIntoView({
-            behavior: 'smooth',
-            block: 'center',
-          });
-          onToast('Similar shown');
+          showSimilar();
           break;
         case 'e':
           setExpanded((on) => !on);
@@ -481,8 +359,7 @@ export function DetailModal({
           setShowGrid((on) => !on);
           break;
         case 'r':
-          setEditor(startEditor(item));
-          onToast('Reset');
+          reset();
           break;
         default:
           if (e.key === '?') setHelpOpen((on) => !on);
@@ -490,7 +367,18 @@ export function DetailModal({
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [item, onClose, onNavigate, onToggleSave, onToast, globals]);
+  }, [item, menu, helpOpen, codeOpen, onClose, onNavigate, onToggleSave, reset, showSimilar]);
+
+  // The dialog takes focus when it opens (so Esc and Tab are its own) and gives it back where it was on close.
+  useEffect(() => {
+    if (!item) return;
+    const before = document.activeElement as HTMLElement | null;
+    const t = window.setTimeout(() => document.getElementById('detail-modal')?.focus(), 0);
+    return () => {
+      window.clearTimeout(t);
+      before?.focus?.();
+    };
+  }, [item]);
 
   // Lock page scroll behind the modal.
   useEffect(() => {
@@ -500,18 +388,6 @@ export function DetailModal({
     return () => {
       document.body.style.overflow = previous;
     };
-  }, [item]);
-
-  // Check the promo dismissal window every time the modal opens, not once at
-  // module load, so the choice keeps effect for future opens without a reload.
-  useEffect(() => {
-    if (!item) return;
-    try {
-      const until = Number(localStorage.getItem(PROMO_HIDDEN_KEY) || '0');
-      setPromoHidden(Number.isFinite(until) && Date.now() < until);
-    } catch {
-      setPromoHidden(false);
-    }
   }, [item]);
 
   // Expand toggles body.mi-full and writes ?icon=<id> into the URL so the
@@ -572,6 +448,16 @@ export function DetailModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- inlineReady bumps after fetch
     [item, editor, config.slug, inlineReady],
   );
+  // In Studio, the library's default ink becomes the editor's own (currentColor), so the
+  // icon reads on a dark board too.
+  const studioSvg = useMemo(
+    () =>
+      editor.color.toLowerCase() === DEFAULT_EDITOR.color.toLowerCase()
+        ? svgSource.replace(new RegExp(DEFAULT_EDITOR.color, 'gi'), 'currentColor')
+        : svgSource,
+    [svgSource, editor.color],
+  );
+
 
   /**
    * Similar rail — port of renderSimilar() in motvin-icons.js. Scored against
@@ -593,45 +479,14 @@ export function DetailModal({
         return { candidate, score };
       })
       .sort((a, b) => b.score - a.score)
-      .slice(0, 8)
+      .slice(0, 18)
       .map(({ candidate, score }) => ({
         candidate,
         percent: Math.min(99, 70 + Math.round(score / 3)),
       }));
   }, [item, items]);
 
-  /**
-   * Matching grid — port of renderMatchingIcons(). Ranks against the current
-   * page's items, term-tokenised query (or the item's name when the toolbar
-   * has none), top 18.
-   */
-  const matchingQuery = (query.trim() || item?.name || '').toLowerCase();
-  const matching = useMemo(() => {
-    if (!item) return [];
-    const terms = matchingQuery.split(/[\s_-]+/).filter(Boolean);
-    return items
-      .filter((candidate) => candidate.id !== item.id)
-      .map((candidate) => {
-        const name = candidate.name.toLowerCase();
-        const tags = (candidate.tags || []).map((tag) => tag.toLowerCase());
-        let score = candidate.name === item.name ? 1000 : 0;
-        for (const term of terms) {
-          if (name === term) score += 500;
-          else if (name.startsWith(term)) score += 200;
-          else if (name.includes(term)) score += 100;
-          if (tags.some((tag) => tag.includes(term))) score += 60;
-        }
-        if (candidate.category === item.category) score += 40;
-        if (candidate.style === item.style) score += 20;
-        return { candidate, score };
-      })
-      .filter(({ score }) => score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 18)
-      .map(({ candidate }) => candidate);
-  }, [item, items, matchingQuery]);
-
-  /** Small-preview SVG for a card in the Similar rail or Matching grid. */
+  /** Small-preview SVG for a card in the Similar rail. */
   const previewSvg = useCallback(
     (candidate: LibraryItem, size: number): string =>
       renderForCategory(
@@ -722,16 +577,6 @@ export function DetailModal({
     }
   }, [item, onToast]);
 
-  /** Two-day snooze; the check on open reads the same key. */
-  const dismissPromo = useCallback(() => {
-    try {
-      localStorage.setItem(PROMO_HIDDEN_KEY, String(Date.now() + PROMO_HIDE_MS));
-    } catch {
-      // Private mode or storage quota — the banner just stays visible.
-    }
-    setPromoHidden(true);
-  }, []);
-
   const download = useCallback(
     (href: string, filename: string) => {
       // Mirrors motvin-icons.js:2612/2653 — download requires sign-in.
@@ -763,10 +608,21 @@ export function DetailModal({
   //     `multi-color`) which keep their native palette.
   const strokeEditable = item.style === 'outline';
   const recolourable = !isColorStyle(item.style);
+  // Reset shows only when there is something to reset.
+  const fresh = freshEditor(item);
+  const changed = (Object.keys(fresh) as Array<keyof EditorState>).some((key) => fresh[key] !== editor[key]);
+  const studioTool = config.slug === 'icons' ? undefined : ('logo' as const);
 
   return (
     <ModalPortal>
-    <div className="mi-modal is-open" id="detail-modal" role="dialog" aria-modal="true">
+    <div
+      className="mi-modal is-open"
+      id="detail-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={item.name}
+      tabIndex={-1}
+    >
       <div
         className="mi-modal-backdrop"
         onClick={onClose}
@@ -802,27 +658,6 @@ export function DetailModal({
         onClick={() => onNavigate(1)}
       >
         <img src="/ASSET/Icons/next-arrow.svg" alt="" />
-      </button>
-
-      {/* Floating close outside the card — legacy adds `.float-close` and uses
-          a slightly thinner stroke with round caps. */}
-      <button
-        className="mi-new-topbtn mi-new-close-btn float-close"
-        data-close=""
-        aria-label="Close"
-        onClick={onClose}
-      >
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          {/* Centred on 12,12 — the old 6→20 run sat 1.25px low and right. */}
-          <path d="M5 5L19 19M19 5L5 19" />
-        </svg>
       </button>
 
       {helpOpen && (
@@ -877,7 +712,27 @@ export function DetailModal({
         </div>
       )}
 
-      <div className="mi-modal-card mi-new-modal">
+      <div className="mi-modal-card mi-new-modal mi-d-card">
+        {/* Floating close beside the card, inside it so it follows the card's height — legacy adds `.float-close` and uses
+            a slightly thinner stroke with round caps. */}
+        <button
+          className="mi-new-topbtn mi-new-close-btn float-close"
+          data-close=""
+          aria-label="Close"
+          onClick={onClose}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            {/* Centred on 12,12 — the old 6→20 run sat 1.25px low and right. */}
+            <path d="M5 5L19 19M19 5L5 19" />
+          </svg>
+        </button>
         <div className="mi-new-topbar">
           <nav className="mi-new-crumbs" id="crumbs" aria-label="Breadcrumb">
             {/* Root crumb — closes modal and lands the user on the plain
@@ -909,7 +764,7 @@ export function DetailModal({
                 the source name as a plain crumb instead. */}
             {item.category && onCategoryClick ? (
               <a
-                href="#"
+                href={`${categoryHref(config.slug)}?categories=${encodeURIComponent(item.category)}`}
                 className="mi-new-crumb"
                 id="crumb-category"
                 onClick={(e) => {
@@ -1012,481 +867,26 @@ export function DetailModal({
         </div>
 
         <div className="mi-new-scroll-area">
-          <div className="mi-new-body">
-            {/* Left: editor controls */}
-            <div className="mi-new-left">
-              <div className="mi-new-left-content">
-                <details className="mi-new-section" open>
-                  <summary className="mi-new-section-header mi-new-summary">
-                    <svg
-                      width="8"
-                      height="8"
-                      viewBox="0 0 8 8"
-                      fill="none"
-                      className="mi-new-section-icon"
-                    >
-                      <path
-                        d="M2.5 1.5L5.5 4L2.5 6.5"
-                        stroke="#6B7280"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <span>Customize</span>
-                  </summary>
-                  <div className="mi-new-ctrl-group">
-                    <EditorSlider
-                      id="size"
-                      label="Size"
-                      value={editor.size}
-                      min={12}
-                      max={128}
-                      presets={SIZE_PRESETS}
-                      presetAttr="data-size"
-                      onChange={(size) => patch({ size })}
-                    />
-
-                    {strokeEditable && (
-                      <EditorSlider
-                        id="stroke"
-                        label="Stroke"
-                        value={editor.stroke}
-                        min={0}
-                        max={4}
-                        step={0.25}
-                        presets={STROKE_PRESETS}
-                        presetAttr="data-stroke"
-                        onChange={(stroke) => patch({ stroke })}
-                      />
-                    )}
-
-                    {recolourable && (
-                      <ColorControl
-                        id="color"
-                        label="Color"
-                        value={editor.color}
-                        onChange={(color) => patch({ color })}
-                      />
-                    )}
-
-                    {strokeEditable && (
-                      <div className="mi-new-ctrl" id="grp-fill-mode">
-                        <div className="mi-new-ctrl-top">
-                          <span>Fill</span>
-                        </div>
-                        <div className="mi-new-seg">
-                          {(['none', 'solid'] as const).map((mode) => (
-                            <button
-                              key={mode}
-                              className={`mi-new-seg-btn${editor.fillMode === mode ? ' is-active' : ''}`}
-                              data-fill={mode}
-                              onClick={() => patch({ fillMode: mode })}
-                            >
-                              {mode === 'none' ? 'None' : 'Solid'}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {strokeEditable && editor.fillMode === 'solid' && (
-                      <ColorControl
-                        id="fill-color"
-                        label="Fill color"
-                        value={editor.fillColor}
-                        onChange={(fillColor) => patch({ fillColor })}
-                      />
-                    )}
-
-                    {/* Background paints the canvas behind the artwork; not
-                        part of the export, only the preview surface. */}
-                    <div className="mi-new-ctrl" id="grp-bg">
-                      <div className="mi-new-ctrl-top">
-                        <span>Background</span>
-                      </div>
-                      <div className="mi-new-color-input">
-                        <input
-                          type="color"
-                          id="ctrl-bg"
-                          value={editor.bg === 'transparent' ? '#ffffff' : editor.bg}
-                          onChange={(e) => patch({ bg: e.target.value })}
-                        />
-                        <input
-                          type="text"
-                          id="ctrl-bg-hex"
-                          className="mi-new-hex"
-                          value={editor.bg}
-                          onChange={(e) => {
-                            const next = e.target.value;
-                            if (next === 'transparent' || /^#[0-9a-f]{6}$/i.test(next))
-                              patch({ bg: next });
-                          }}
-                        />
-                      </div>
-                      <div className="mi-new-swatches">
-                        {BG_SWATCHES.map((swatch) => (
-                          <button
-                            key={swatch.value}
-                            style={
-                              swatch.isChecker
-                                ? {
-                                    background:
-                                      'repeating-conic-gradient(#eee 0% 25%, white 0% 50%) 50% / 12px 12px',
-                                    borderColor: '#EAEAEE',
-                                  }
-                                : { background: swatch.value, borderColor: '#EAEAEE' }
-                            }
-                            data-bg={swatch.value}
-                            aria-label={swatch.label}
-                            onClick={() => patch({ bg: swatch.value })}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </details>
-
-                {strokeEditable && (
-                  <>
-                    <div className="mi-new-divider" id="grp-stroke-divider" />
-
-                    <details className="mi-new-section" id="grp-stroke-section" open>
-                      <summary className="mi-new-section-header mi-new-summary">
-                        <svg
-                          width="8"
-                          height="8"
-                          viewBox="0 0 8 8"
-                          fill="none"
-                          className="mi-new-section-icon"
-                        >
-                          <path
-                            d="M2.5 1.5L5.5 4L2.5 6.5"
-                            stroke="#6B7280"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                        <span>Stroke</span>
-                      </summary>
-                      <div className="mi-new-ctrl-group">
-                        <div className="mi-new-ctrl">
-                          <div className="mi-new-ctrl-top">
-                            <span>Cap</span>
-                          </div>
-                          <div className="mi-new-seg">
-                            {(['round', 'butt', 'square'] as const).map((cap) => (
-                              <button
-                                key={cap}
-                                className={`mi-new-seg-btn${editor.cap === cap ? ' is-active' : ''}`}
-                                data-cap={cap}
-                                onClick={() => patch({ cap })}
-                              >
-                                {cap[0].toUpperCase() + cap.slice(1)}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                        <div className="mi-new-ctrl">
-                          <div className="mi-new-ctrl-top">
-                            <span>Join</span>
-                          </div>
-                          <div className="mi-new-seg">
-                            {(['round', 'bevel', 'miter'] as const).map((join) => (
-                              <button
-                                key={join}
-                                className={`mi-new-seg-btn${editor.join === join ? ' is-active' : ''}`}
-                                data-join={join}
-                                onClick={() => patch({ join })}
-                              >
-                                {join[0].toUpperCase() + join.slice(1)}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                        <div className="mi-new-ctrl">
-                          <div className="mi-new-ctrl-top">
-                            <span>Pattern</span>
-                          </div>
-                          <div className="mi-new-seg">
-                            {(['solid', 'dashed', 'dotted'] as const).map((pattern) => (
-                              <button
-                                key={pattern}
-                                className={`mi-new-seg-btn${editor.pattern === pattern ? ' is-active' : ''}`}
-                                data-pattern={pattern}
-                                onClick={() => patch({ pattern })}
-                              >
-                                {pattern[0].toUpperCase() + pattern.slice(1)}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    </details>
-                  </>
-                )}
-
-                <div className="mi-new-divider" />
-
-                <details className="mi-new-section">
-                  <summary className="mi-new-section-header mi-new-summary">
-                    <svg
-                      width="8"
-                      height="8"
-                      viewBox="0 0 8 8"
-                      fill="none"
-                      className="mi-new-section-icon"
-                    >
-                      <path
-                        d="M2.5 1.5L5.5 4L2.5 6.5"
-                        stroke="#6B7280"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <span>Transform</span>
-                  </summary>
-                  <div className="mi-new-ctrl-group">
-                    <EditorSlider
-                      id="rot"
-                      label="Rotation"
-                      value={editor.rotation}
-                      min={-180}
-                      max={180}
-                      onChange={(rotation) => patch({ rotation })}
-                    />
-                    <EditorSlider
-                      id="pad"
-                      label="Padding"
-                      value={editor.padding}
-                      min={0}
-                      max={24}
-                      onChange={(padding) => patch({ padding })}
-                    />
-                    <div className="mi-new-ctrl">
-                      <div className="mi-new-ctrl-top">
-                        <span>Flip</span>
-                      </div>
-                      <div className="mi-new-seg">
-                        {(
-                          [
-                            ['none', 'None'],
-                            ['h', 'Horizontal'],
-                            ['v', 'Vertical'],
-                          ] as const
-                        ).map(([value, label]) => (
-                          <button
-                            key={value}
-                            className={`mi-new-seg-btn${editor.flip === value ? ' is-active' : ''}`}
-                            onClick={() => patch({ flip: value })}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </details>
-
-                <div className="mi-new-divider" />
-
-                <details className="mi-new-section">
-                  <summary className="mi-new-section-header mi-new-summary">
-                    <svg
-                      width="8"
-                      height="8"
-                      viewBox="0 0 8 8"
-                      fill="none"
-                      className="mi-new-section-icon"
-                    >
-                      <path
-                        d="M2.5 1.5L5.5 4L2.5 6.5"
-                        stroke="#6B7280"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <span>Effects</span>
-                  </summary>
-                  <div className="mi-new-ctrl-group">
-                    <EditorSlider
-                      id="opa"
-                      label="Opacity"
-                      value={editor.opacity}
-                      min={0}
-                      max={100}
-                      onChange={(opacity) => patch({ opacity })}
-                    />
-                    <EditorSlider
-                      id="shd"
-                      label="Shadow"
-                      value={editor.shadow}
-                      min={0}
-                      max={20}
-                      onChange={(shadow) => patch({ shadow })}
-                    />
-                  </div>
-                </details>
-
-                <div className="mi-new-divider" />
-
-                <details className="mi-new-section">
-                  <summary className="mi-new-section-header mi-new-summary">
-                    <svg
-                      width="8"
-                      height="8"
-                      viewBox="0 0 8 8"
-                      fill="none"
-                      className="mi-new-section-icon"
-                    >
-                      <path
-                        d="M2.5 1.5L5.5 4L2.5 6.5"
-                        stroke="#6B7280"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                    <span>Background shape</span>
-                  </summary>
-                  <div className="mi-new-ctrl-group">
-                    <div className="mi-new-ctrl">
-                      <div className="mi-new-seg">
-                        {(
-                          [
-                            ['none', 'None'],
-                            ['circle', 'Circle'],
-                            ['rect', 'Square'],
-                            ['rounded', 'Rounded'],
-                          ] as const
-                        ).map(([value, label]) => (
-                          <button
-                            key={value}
-                            className={`mi-new-seg-btn${editor.shape === value ? ' is-active' : ''}`}
-                            onClick={() => patch({ shape: value })}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {editor.shape !== 'none' && (
-                      <>
-                        <ColorControl
-                          id="shape-color"
-                          label="Shape color"
-                          value={editor.shapeColor}
-                          onChange={(shapeColor) => patch({ shapeColor })}
-                        />
-                        <EditorSlider
-                          id="icon-inset"
-                          label="Inset"
-                          value={editor.iconInset}
-                          min={0}
-                          max={8}
-                          onChange={(iconInset) => patch({ iconInset })}
-                        />
-                        {editor.shape === 'rounded' && (
-                          <EditorSlider
-                            id="shape-radius"
-                            label="Corner radius"
-                            value={editor.shapeRadius}
-                            min={0}
-                            max={12}
-                            onChange={(shapeRadius) => patch({ shapeRadius })}
-                          />
-                        )}
-                      </>
-                    )}
-                  </div>
-                </details>
-
-              </div>
-
-              <button
-                className="mi-new-reset-btn"
-                id="btn-reset"
-                onClick={() => setEditor(startEditor(item))}
-              >
-                Reset
-              </button>
-            </div>
-
-            {/* Centre: canvas */}
-            <div className="mi-new-center">
+          <div className="mi-new-body mi-d-body">
+            <div className="mi-d-top">
               <div
-                className={
-                  /^(#fff|#ffffff|white)$/i.test(editor.bg.trim())
-                    ? 'mi-new-canvas-box is-white'
-                    : 'mi-new-canvas-box'
-                }
+                className={`mi-new-canvas-box mi-d-canvas${showGrid ? ' is-grid' : ''}`}
                 id="canvas"
-                style={{
-                  // Transparent shows the checkerboard; anything else paints
-                  // the ink under the artwork. Padding pushes the SVG inwards
-                  // in the preview box; exports get the same padding baked in
-                  // through the render pipeline.
-                  background:
-                    editor.bg === 'transparent'
-                      ? 'repeating-conic-gradient(#f2f2f3 0% 25%, #fff 0% 50%) 50% / 24px 24px'
-                      : editor.bg,
-                  padding: `${editor.padding}px`,
-                }}
               >
-                {/* Reference always renders the grid overlay; the G shortcut
-                    toggles its visibility. Line colour follows the background
-                    (dark bg → white lines, light bg → ink lines, transparent
-                    → hidden) so the grid stays legible on every swatch. See
-                    motvin-icons.js:2242-2272 for the source of these rules. */}
                 {(() => {
-                  const gridColor = gridColorFor(editor.bg);
-                  const gridVisible = showGrid && gridColor !== null;
-                  return (
-                    <div
-                      className="mi-new-canvas-grid"
-                      id="canvas-grid"
-                      style={
-                        {
-                          opacity: gridVisible ? 1 : 0,
-                          // Consumed by `.mi-new-canvas-grid` background-image
-                          // gradients at library.css:5133-5140.
-                          ['--canvas-grid-color' as string]: gridColor ?? 'transparent',
-                        } as React.CSSProperties
-                      }
-                    />
-                  );
-                })()}
-                {(() => {
-                  // Preview scale mirrors motvin-icons.js:2228 — editor.size
-                  // drives the visual preview through an 8× multiplier
-                  // clamped between 96 and 280, so small size values are
-                  // still visible on the canvas. Exports use editor.size
-                  // unchanged (see the copy/download handlers).
-                  const visualSize = Math.max(96, Math.min(editor.size * 8, 280));
-                  // Bioicons and other imageUrl-only illustrations ship a full
-                  // standalone SVG document with its own <svg>, <defs>,
-                  // gradients, and style-attribute fills. Feeding it through
-                  // renderSvg double-nests the document and breaks the viewBox
-                  // mapping — the reference shows it as an <img> in the
-                  // canvas instead (motvin-ui/JS/illustrations.js:1897).
-                  // Copy/download still go through the fetch-and-inline path
-                  // in the export handlers.
+                  // Small sizes are shown 10× (160 to 240px) so they can be judged. The icon is
+                  // drawn at its real size and enlarged as a whole, so its lines are as thick
+                  // here as in the file that gets copied.
+                  const visualSize = Math.max(160, Math.min(editor.size * 10, 240));
+                  // Remote illustrations (Bioicons) are whole SVG documents with their own
+                  // styles and gradients, so they show as an <img>, not inlined.
                   if (item.imageUrl) {
                     return (
-                      <div
-                        className="mi-new-canvas-inner"
-                        id="canvas-inner"
-                        style={{ padding: `${editor.padding}px` }}
-                      >
+                      <div className="mi-new-canvas-inner" id="canvas-inner">
                         <img
                           src={item.imageUrl}
                           alt={item.name}
-                          style={{
-                            display: 'block',
-                            width: `${visualSize}px`,
-                            height: `${visualSize}px`,
-                            maxWidth: '100%',
-                            objectFit: 'contain',
-                          }}
+                          style={{ width: visualSize, height: visualSize }}
                         />
                       </div>
                     );
@@ -1495,76 +895,56 @@ export function DetailModal({
                     <div
                       className="mi-new-canvas-inner"
                       id="canvas-inner"
-                      style={{ padding: `${editor.padding}px` }}
+                      style={{ ['--mi-d-visual' as string]: `${visualSize}px` }}
                       dangerouslySetInnerHTML={{
-                        __html: renderEditorSvg(item, editor, visualSize, config.slug),
+                        __html: renderEditorSvg(item, editor, undefined, config.slug),
                       }}
                     />
                   );
                 })()}
-                {/* Reference ships this button hidden — the grid is toggled
-                    only via the keyboard G shortcut (wired in the effect
-                    above). Kept in DOM so anything selecting `#btn-toggle-grid`
-                    still finds it, but not visible. */}
-                <button
-                  id="btn-toggle-grid"
-                  style={{ display: 'none' }}
-                  onClick={() => setShowGrid((on) => !on)}
-                  aria-hidden="true"
-                  tabIndex={-1}
-                />
               </div>
 
-              <div className="mi-new-center-info">
-                <div className="mi-new-title-group">
-                  <h2 id="detail-name">{item.name}</h2>
-                  <div className="mi-new-badges">
-                    <span id="detail-source" className="mi-new-badge-primary">
-                      {item.sourceName}
-                    </span>
-                    <span id="detail-license" className="mi-new-badge-secondary">
-                      {item.license}
-                    </span>
-                  </div>
-                </div>
-                <div className="mi-new-action-group">
-                  <button
-                    className="mi-new-btn-save-collection"
-                    id="btn-save-collection"
-                    onClick={() => onToggleSave(item)}
-                  >
-                    <img
-                      src={
-                        saved
-                          ? '/ASSET/Icons/edit-modal-saved.svg'
-                          : '/ASSET/Icons/edit-modal-unsave.svg'
-                      }
-                      alt=""
-                      id="save-collection-icon"
-                      data-saved={saved ? 'true' : 'false'}
-                    />
-                    <span id="save-collection-text">{saved ? 'Saved' : 'Save'}</span>
-                  </button>
-                  <button className="mi-new-btn" id="btn-find-similar">
-                    Find Similar
-                  </button>
-                  {config.slug === 'icons' && (
-                    // Opens this icon in Icons Studio at 24px, as the modal currently styles it.
+              <div className="mi-d-side">
+                <div className="mi-d-head">
+                  <h2 id="detail-name" title={item.name}>
+                    {item.name}
+                  </h2>
+                  {svgSource && (
+                    // Opens this in Studio as the modal styles it: its size becomes the artboard, its stroke and colours
+                    // stay. A logo or illustration opens on a free canvas (Logo mode).
                     <a
                       className="mi-new-btn mi-edit-in-studio"
-                      href={studioHref(currentSvgString(item, { ...editor, size: 24 }, 'icons'), item.name)}
+                      href={studioHref(studioSvg, item.name, studioTool)}
+                      // A big drawing goes through storage on click, so the address stays short.
+                      onClick={(e) => {
+                        e.currentTarget.href = studioOpenHref(studioSvg, item.name, studioTool);
+                      }}
                       target="_blank"
                       rel="noopener"
-                      title="Edit in Studio"
-                      aria-label="Edit in Studio"
+                      title="Edit shapes, effects and more in Studio"
                     >
-                      Studio
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+                        <path d="M10.5 2.5L13.5 5.5L5.5 13.5H2.5V10.5L10.5 2.5ZM8.5 4.5L11.5 7.5" stroke="currentColor" />
+                      </svg>
+                      {/* The drifting sparkles of the Ask Buddy button (LibraryPromo). */}
+                      <span className="mi-promo-cta-sparkles" aria-hidden>
+                        {Array.from({ length: 9 }, (_, i) => (
+                          <i key={i} />
+                        ))}
+                      </span>
+                      Edit in Studio
                     </a>
                   )}
                 </div>
-              </div>
-
-              {item.tags.length > 0 && (
+                <div className="mi-new-badges">
+                  <span id="detail-source" className="mi-new-badge-primary">
+                    {item.sourceName}
+                  </span>
+                  <span id="detail-license" className="mi-new-badge-secondary">
+                    {item.license}
+                  </span>
+                </div>
+                {item.tags.length > 0 && (
                 <div className="mi-new-tags" id="tags-row">
                   {item.tags.slice(0, 12).map((tag) =>
                     onTagClick ? (
@@ -1585,72 +965,72 @@ export function DetailModal({
                 </div>
               )}
 
-              {/* Similar rail — scored against the current page's items,
-                  matching legacy. Clicking a chip opens that item in the same
-                  modal (parent handles the state change). */}
-              <div className="mi-new-similar-block">
-                <h3>Similar {config.nounPlural}</h3>
-                <div className="mi-new-similar" id="similar-row">
-                  {similar.map(({ candidate, percent }) => (
-                    <button
-                      key={candidate.id}
-                      className="mi-similar-item"
-                      type="button"
-                      data-id={candidate.id}
-                      title={`${candidate.name} — ${candidate.sourceName}`}
-                      onClick={() => onOpen?.(candidate)}
-                      dangerouslySetInnerHTML={{
-                        __html: `${previewSvg(candidate, 24)}<span class="mi-similar-match">${percent}%</span>`,
+                <div className="mi-d-controls">
+                  <QuickControl
+                    label="Size"
+                    text={`${editor.size}px`}
+                    open={menu === 'size'}
+                    onToggle={() => toggleMenu('size')}
+                  >
+                    <EditorSlider
+                      id="size"
+                      label="Size"
+                      value={editor.size}
+                      min={12}
+                      max={128}
+                      presets={SIZE_PRESETS}
+                      onChange={(size) => {
+                        pick({ size });
+                        if (picks.stroke === undefined) setEditor((prev) => ({ ...prev, stroke: strokeFor(size) }));
                       }}
                     />
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Right: promo banner + export + code + attribution */}
-            <div className="mi-new-right">
-              <div className="mi-new-right-inner">
-                {!promoHidden && (
-                <section className="mi-new-banner" aria-label="Motvin Icons promotion">
-                  <div className="mi-new-banner-img-inner">
-                    <img src="/ASSET/svg/motvin-edit-pannel-logo.svg" alt="Motvin Icons" />
-                  </div>
-                  <div className="mi-new-banner-text">
-                    <div className="mi-new-banner-copy">
-                      <h4>
-                        <span className="mi-new-banner-title-icon">
-                          <img src="/ASSET/Icons/global.svg" alt="" />
-                        </span>
-                        World Largest Free Library
-                      </h4>
-                      <p>Explore millions of icons to bring every creative idea to life.</p>
-                    </div>
-                    <button className="mi-new-btn-white" type="button">
-                      <img src="/ASSET/Icons/bell.svg" alt="" />
-                      <span>Follow for updates</span>
+                  </QuickControl>
+                  {strokeEditable && (
+                    <QuickControl
+                      label="Stroke"
+                      text={String(editor.stroke)}
+                      open={menu === 'stroke'}
+                      onToggle={() => toggleMenu('stroke')}
+                    >
+                      <EditorSlider
+                        id="stroke"
+                        label="Stroke"
+                        value={editor.stroke}
+                        min={0}
+                        max={Math.max(4, Math.ceil(strokeFor(editor.size) * 1.5))}
+                        step={0.25}
+                        presets={STROKE_PRESETS}
+                        onChange={(stroke) => pick({ stroke })}
+                      />
+                    </QuickControl>
+                  )}
+                  {recolourable && (
+                    <QuickControl
+                      label="Color"
+                      text={editor.color.toUpperCase()}
+                      swatch={editor.color}
+                      open={menu === 'color'}
+                      onToggle={() => toggleMenu('color')}
+                    >
+                      <ColorControl
+                        id="color"
+                        label="Color"
+                        value={editor.color}
+                        onChange={(color) => pick({ color })}
+                      />
+                    </QuickControl>
+                  )}
+                  {changed && (
+                    <button type="button" className="mi-d-reset" id="btn-reset" aria-label="Reset" title="Reset" onClick={reset}>
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+                        <path d="M13 8A5 5 0 1 1 11.2 4.2M11.5 1.5V4.5H8.5" stroke="currentColor" />
+                      </svg>
                     </button>
-                  </div>
-                  <button
-                    className="mi-new-banner-close"
-                    type="button"
-                    aria-label="Dismiss promotion"
-                    onClick={dismissPromo}
-                  >
-                    <img src="/ASSET/Icons/motvin-edit-pannel-promo-close.svg" alt="" />
-                  </button>
-                </section>
-                )}
+                  )}
+                </div>
 
-                <div className="mi-new-export">
-                  <h3>Export settings</h3>
-                  <div className="mi-new-export-grid">
-                    {/* SVG row: green pill "Copy [Format]" + format chevron,
-                        gray Download SVG. The green pill label follows the
-                        selected format so it always advertises what will
-                        actually land on the clipboard. */}
-                    <div className="mi-new-export-row">
-                      <div className="mi-new-split-btn mi-svg-group">
+                <div className="mi-d-export">
+                  <div className="mi-new-split-btn mi-svg-group" data-quick-menu>
                         <button
                           className="mi-new-btn-green"
                           id="btn-copy-svg"
@@ -1662,8 +1042,8 @@ export function DetailModal({
                         <button
                           id="btn-svg-format"
                           className="mi-new-btn-green-icon"
-                          aria-expanded={formatMenuOpen}
-                          onClick={() => setFormatMenuOpen((open) => !open)}
+                          aria-expanded={menu === 'format'}
+                          onClick={() => toggleMenu('format')}
                         >
                           <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
                             <path
@@ -1676,7 +1056,7 @@ export function DetailModal({
                           </svg>
                         </button>
                         <div
-                          className={`mi-category-menu${formatMenuOpen ? ' is-open' : ''}`}
+                          className={`mi-category-menu${menu === 'format' ? ' is-open' : ''}`}
                           id="svg-dropdown"
                         >
                           <div className="mi-category-menu-inner">
@@ -1687,7 +1067,7 @@ export function DetailModal({
                                 data-fmt={format}
                                 onClick={() => {
                                   setCopyFormat(format);
-                                  setFormatMenuOpen(false);
+                                  setMenu(null);
                                 }}
                               >
                                 {COPY_FORMAT_LABELS[format]}
@@ -1696,21 +1076,20 @@ export function DetailModal({
                           </div>
                         </div>
                       </div>
-                      <button
+                  <button
                         className="mi-new-btn-gray"
                         id="btn-download-svg"
                         onClick={() => download(toDataUrl(svgSource), `${item.name}.svg`)}
                       >
-                        Download SVG
+                        <span>
+                          <span className="mi-d-wide">Download </span>SVG
+                        </span>
                         <kbd className="mi-new-key" aria-hidden>D</kbd>
                       </button>
-                    </div>
-
-                    {/* PNG row: PNG download button + size chooser, plus the
-                        "Copy PNG" button which writes an actual image/png to
-                        the clipboard (not text). Size choice applies to both. */}
-                    <div className="mi-new-export-row">
-                      <div className="mi-new-split-btn">
+                  <button type="button" className="mi-d-plain" id="btn-copy-fmt" onClick={copyPng}>
+                    Copy PNG
+                  </button>
+                  <div className="mi-new-split-btn mi-d-png" data-quick-menu>
                         <button
                           className="mi-new-btn-white-border"
                           id="btn-download-png"
@@ -1723,14 +1102,16 @@ export function DetailModal({
                             }
                           }}
                         >
-                          PNG
+                          <span>
+                            <span className="mi-d-wide">Download </span>PNG
+                          </span>
                         </button>
                         <div className="mi-new-btn-white-icon mi-new-select-box mi-png-group">
                           <button
                             id="btn-png-size"
                             className="mi-new-btn-white-border-right"
-                            aria-expanded={pngMenuOpen}
-                            onClick={() => setPngMenuOpen((open) => !open)}
+                            aria-expanded={menu === 'png'}
+                            onClick={() => toggleMenu('png')}
                           >
                             <span id="png-size-label">{pngSize}px</span>{' '}
                             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -1744,7 +1125,7 @@ export function DetailModal({
                             </svg>
                           </button>
                           <div
-                            className={`mi-category-menu${pngMenuOpen ? ' is-open' : ''}`}
+                            className={`mi-category-menu${menu === 'png' ? ' is-open' : ''}`}
                             id="png-dropdown"
                           >
                             <div className="mi-category-menu-inner">
@@ -1755,7 +1136,7 @@ export function DetailModal({
                                   data-png={size}
                                   onClick={() => {
                                     setPngSize(size);
-                                    setPngMenuOpen(false);
+                                    setMenu(null);
                                   }}
                                 >
                                   {size}px
@@ -1765,22 +1146,40 @@ export function DetailModal({
                           </div>
                         </div>
                       </div>
-
-                      <div className="mi-new-select-box mi-copy-group" style={{ flex: 1 }}>
-                        <button
-                          className="mi-new-btn-white-border"
-                          style={{ width: '100%', borderRadius: '10px' }}
-                          id="btn-copy-fmt"
-                          onClick={copyPng}
-                        >
-                          <span id="copy-fmt-label">Copy PNG</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
                 </div>
 
-                <div className="mi-new-code">
+                <div className="mi-d-more">
+                  <button
+                    type="button"
+                    className="mi-d-quiet mi-d-save"
+                    id="btn-save-collection"
+                    onClick={() => onToggleSave(item)}
+                  >
+                    <img
+                      src={saved ? '/ASSET/Icons/edit-modal-saved.svg' : '/ASSET/Icons/edit-modal-unsave.svg'}
+                      alt=""
+                    />
+                    {saved ? 'Saved' : 'Save'}
+                  </button>
+                  <button
+                    type="button"
+                    className="mi-d-quiet"
+                    id="btn-view-code"
+                    aria-expanded={codeOpen}
+                    aria-controls="code-panel"
+                    onClick={() => setCodeOpen((open) => !open)}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+                      <path d="M5 4.5L1.5 8L5 11.5M11 4.5L14.5 8L11 11.5" stroke="currentColor" />
+                    </svg>
+                    {codeOpen ? 'Hide code' : 'View code'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {codeOpen && (
+              <div className="mi-new-code" id="code-panel">
                   <div className="mi-new-code-header">
                     <span id="code-preview-title">
                       {copyFormat === 'svg' ? 'SVG code' : `${COPY_FORMAT_LABELS[copyFormat]} code`}
@@ -1802,19 +1201,11 @@ export function DetailModal({
                       Copy
                     </button>
                   </div>
-                  {/* mask-image is the anchor point for the legacy scroll-fade
-                      behaviour; ship it inline as `none` so a follow-up hook
-                      that toggles it (top / bottom / both) can flip the value
-                      without needing to add the property itself.
-
-                      Inner is set via dangerouslySetInnerHTML so the highlighter's
-                      <span style="color:…"> markup renders as real DOM. Input
-                      is escaped inside each highlight* helper before any spans
-                      go in, so this is safe against arbitrary SVG content. */}
+                  {/* Input is escaped inside each highlight* helper before any spans go in,
+                      so this is safe against arbitrary SVG content. */}
                   <pre
                     id="code-preview"
                     className="mi-new-code-pre"
-                    style={{ maskImage: 'none', WebkitMaskImage: 'none' }}
                   >
                     <code
                       dangerouslySetInnerHTML={{
@@ -1823,10 +1214,28 @@ export function DetailModal({
                     />
                   </pre>
                 </div>
+            )}
 
-                <div className="mi-new-divider" />
-
-                <div className="mi-new-attrib">
+            <div className="mi-d-foot">
+              <div className="mi-new-similar-block">
+                <h3>Similar {config.nounPlural}</h3>
+                <div className="mi-new-similar" id="similar-row">
+                  {similar.map(({ candidate, percent }) => (
+                    <button
+                      key={candidate.id}
+                      className="mi-similar-item"
+                      type="button"
+                      data-id={candidate.id}
+                      title={`${candidate.name} — ${candidate.sourceName}`}
+                      onClick={() => onOpen?.(candidate)}
+                      dangerouslySetInnerHTML={{
+                        __html: `${previewSvg(candidate, 24)}<span class="mi-similar-match">${percent}%</span>`,
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="mi-new-attrib">
                   <h3>License &amp; Attribution</h3>
                   <div className="mi-new-attrib-content">
                     <div className="mi-new-attr-row">
@@ -1870,85 +1279,9 @@ export function DetailModal({
                     </p>
                   </div>
                 </div>
-              </div>
             </div>
           </div>
 
-          {/* Matching grid — top 18 items scored against the current query
-              (or the item's name if none). Each card has Copy-SVG and Save
-              actions that mirror the main grid's ItemCard behaviour, and the
-              card itself opens the item in this modal. */}
-          <div className="mi-new-bottom">
-            <div className="mi-new-bottom-header">
-              <h2 id="matching-icons-title">
-                More {config.nounPlural} matching &quot;{matchingQuery}&quot;
-              </h2>
-            </div>
-            <div className="mi-new-bottom-grid" id="matching-icons-grid">
-              {matching.map((candidate) => {
-                const isSaved = savedIds.has(candidate.id);
-                return (
-                  <button
-                    key={candidate.id}
-                    className="mi-card"
-                    type="button"
-                    data-id={candidate.id}
-                    title={`${candidate.name} - ${candidate.sourceName}`}
-                    onClick={() => onOpen?.(candidate)}
-                  >
-                    <span className="mi-card-actions">
-                      <span
-                        className="mi-card-act"
-                        data-act="copy"
-                        title="Copy SVG"
-                        role="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCopyCard?.(candidate);
-                        }}
-                      >
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                          <rect x="9" y="9" width="13" height="13" rx="2" />
-                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                        </svg>
-                      </span>
-                      <span
-                        className={`mi-card-act${isSaved ? ' is-active' : ''}`}
-                        data-act="save"
-                        title="Save"
-                        role="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleSave(candidate);
-                        }}
-                      >
-                        <svg
-                          viewBox="0 0 24 24"
-                          fill={isSaved ? 'currentColor' : 'none'}
-                          stroke="currentColor"
-                          strokeWidth="1.75"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
-                        </svg>
-                      </span>
-                    </span>
-                    <div
-                      className="mi-card-preview"
-                      dangerouslySetInnerHTML={{
-                        __html: previewSvg(candidate, globals.size),
-                      }}
-                    />
-                    <div className="mi-card-name">{candidate.name}</div>
-                    <div className="mi-card-source">
-                      <span>{candidate.sourceName}</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
         </div>
       </div>
     </div>

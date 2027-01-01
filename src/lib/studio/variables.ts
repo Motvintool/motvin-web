@@ -1,23 +1,66 @@
-import { setAttrsOn } from './edit';
+import { localBox, selectionBounds, setAttrsOn, setLocalSize, setSelectionBox } from './edit';
+import { fontNamed, loadedFont } from './fontNames';
+import { relinkLetters } from './letterColours';
 import { fmt } from './pathData';
 import { applyEdits, attr, parseSvg, removeAttrEdit, setAttrEdit, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
+import { lettersStyle, retext, setText, styleLetters, textFrame, textOf, type LogoText } from './text';
 import { LIVE_ATTR, liveValue, parseLive } from './warp';
 
 /**
- * Colour variables, like Figma's: kept with the file in collections, each collection with its modes (Light, Dark…).
- * A variable holds one value per mode, either a colour or another variable (an alias). A fill or stroke bound to a
+ * Variables, like Figma's: kept with the file in collections, each collection with its modes (Light, Dark…). A
+ * variable (a colour, a number, a string or a boolean) holds one value per mode, or another variable (an alias). A fill or stroke bound to a
  * variable is linked to it by an editor note and drawn in its value for the artboard's mode, so changing the value,
  * or the artboard's mode, recolours every linked shape in every artboard. Names with "/" make groups ("Brand/Primary").
  */
 export type VarMode = { id: string; name: string };
-export type VarCollection = { id: string; name: string; modes: VarMode[] };
-export type VarValue = { color: string } | { number: number } | { alias: string };
-/** Colour or number, like Figma's two most used variable types. */
-export type VarType = 'color' | 'number';
+/** `lib`: the library it came from, when it isn't the file's own. */
+export type VarCollection = { id: string; name: string; modes: VarMode[]; lib?: { id: string; name: string } };
+export type VarValue = { color: string } | { number: number } | { string: string } | { boolean: boolean } | { alias: string };
+/** Figma's variable types. */
+export type VarType = 'color' | 'number' | 'string' | 'boolean';
+export const VAR_TYPES: { type: VarType; label: string }[] = [
+  { type: 'color', label: 'Color' },
+  { type: 'number', label: 'Number' },
+  { type: 'string', label: 'String' },
+  { type: 'boolean', label: 'Boolean' },
+];
 /** Where a variable may be used, like Figma's scoping: none listed means everywhere (of its type). */
-export type VarScope = 'fill' | 'stroke' | 'text' | 'effect' | 'radius' | 'width' | 'opacity';
+export type VarScope =
+  | 'fill'
+  | 'stroke'
+  | 'text'
+  | 'effect'
+  | 'radius'
+  | 'size'
+  | 'width'
+  | 'opacity'
+  | 'content'
+  | 'family'
+  | 'style'
+  | 'weight'
+  | 'font-size'
+  | 'line-height'
+  | 'letter-spacing'
+  | 'paragraph'
+  | 'indent'
+  | 'visible';
 export const COLOUR_SCOPES: VarScope[] = ['fill', 'text', 'stroke', 'effect'];
-export const NUMBER_SCOPES: VarScope[] = ['radius', 'width', 'opacity'];
+export const NUMBER_SCOPES: VarScope[] = [
+  'radius',
+  'size',
+  'content',
+  'width',
+  'opacity',
+  'weight',
+  'font-size',
+  'line-height',
+  'letter-spacing',
+  'paragraph',
+  'indent',
+];
+export const STRING_SCOPES: VarScope[] = ['content', 'family', 'style'];
+/** The places a type of variable can be limited to (a boolean only ever shows or hides). */
+export const SCOPES_OF: Record<VarType, VarScope[]> = { color: COLOUR_SCOPES, number: NUMBER_SCOPES, string: STRING_SCOPES, boolean: [] };
 export type ColourVariable = {
   id: string;
   name: string;
@@ -36,6 +79,24 @@ export type Variables = { collections: VarCollection[]; vars: ColourVariable[] }
 export type Variable = ColourVariable;
 export type Paint = 'fill' | 'stroke';
 export const typeOf = (v: ColourVariable): VarType => v.type ?? 'color';
+
+/**
+ * Text settings a variable can drive, like Figma's: the words, the font (family, style, weight), and the sizes, in
+ * canvas units. A note on the text, `data-mvs-<prop>-var`.
+ */
+export const TEXT_PROPS = {
+  'text-content': 'content',
+  'font-family': 'family',
+  'font-style': 'style',
+  'font-weight': 'weight',
+  'font-size': 'font-size',
+  'line-height': 'line-height',
+  'letter-spacing': 'letter-spacing',
+  'paragraph-spacing': 'paragraph',
+  'paragraph-indent': 'indent',
+} as const satisfies Record<string, VarScope>;
+export type TextProp = keyof typeof TEXT_PROPS;
+const isTextProp = (prop: string): prop is TextProp => prop in TEXT_PROPS;
 
 /** The link from a property to a variable: `data-mvs-<prop>-var`. */
 export const varAttr = (prop: string) => `data-mvs-${prop}-var`;
@@ -73,11 +134,15 @@ export function freeName(model: Variables, collection: string, base = 'Color'): 
   for (let k = 2; ; k++) if (!taken.has(`${stem} ${k}`)) return `${stem} ${k}`;
 }
 
-/** A new variable (a colour, or a number), its value in every mode. Makes a collection first when there is none. */
-export function addVariable(model: Variables, value: string | number, opts: { collection?: string; name?: string } = {}): { model: Variables; id: string } {
-  const type: VarType = typeof value === 'number' ? 'number' : 'color';
+/** A new variable, its value in every mode (a text is a colour unless `type` says string). Makes a collection first when there is none. */
+export function addVariable(
+  model: Variables,
+  value: string | number | boolean,
+  opts: { collection?: string; name?: string; type?: VarType } = {},
+): { model: Variables; id: string } {
+  const type: VarType = opts.type ?? (typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'color');
   let m = model;
-  let collection = opts.collection && m.collections.some((c) => c.id === opts.collection) ? opts.collection : m.collections[0]?.id;
+  let collection = opts.collection && m.collections.some((c) => c.id === opts.collection) ? opts.collection : m.collections.find((c) => !c.lib)?.id;
   if (!collection) {
     const made = addCollection(m);
     m = made.model;
@@ -89,10 +154,10 @@ export function addVariable(model: Variables, value: string | number, opts: { co
     ? m.vars.some((v) => v.collection === collection && v.name === opts.name!.trim())
       ? freeName(m, collection, opts.name.trim())
       : opts.name.trim()
-    : freeName(m, collection, type === 'number' ? 'Number' : 'Color');
-  const val: VarValue = typeof value === 'number' ? { number: value } : { color: normColour(value) };
+    : freeName(m, collection, VAR_TYPES.find((x) => x.type === type)!.label);
+  const val = valueAs(type, value);
   const values = Object.fromEntries(col.modes.map((md) => [md.id, val]));
-  return { model: { ...m, vars: [...m.vars, { id, name, collection, values, ...(type === 'number' ? { type } : {}) }] }, id };
+  return { model: { ...m, vars: [...m.vars, { id, name, collection, values, ...(type === 'color' ? {} : { type }) }] }, id };
 }
 
 /** A mode added to a collection: every variable starts with its first mode's value, like Figma. */
@@ -113,8 +178,17 @@ export function addMode(model: Variables, collection: string): { model: Variable
   };
 }
 
-/** A variable's empty value: black, or 0. */
-export const blankValue = (v: ColourVariable): VarValue => (typeOf(v) === 'number' ? { number: 0 } : { color: '#000000' });
+/** A plain value kept as this type's (what doesn't fit it becomes the type's empty value). */
+function valueAs(type: VarType, raw: string | number | boolean | null): VarValue {
+  if (type === 'number') return { number: typeof raw === 'number' ? raw : 0 };
+  if (type === 'string') return { string: raw === null ? '' : String(raw) };
+  if (type === 'boolean') return { boolean: raw === true };
+  return { color: typeof raw === 'string' ? normColour(raw) : '#000000' };
+}
+
+/** A variable's empty value, like a new one's in Figma: black, 0, "String value", true. */
+export const BLANK: Record<VarType, string | number | boolean> = { color: '#000000', number: 0, string: 'String value', boolean: true };
+export const blankValue = (v: ColourVariable): VarValue => valueAs(typeOf(v), BLANK[typeOf(v)]);
 
 /** Removes a mode (a collection keeps at least one). */
 export function removeMode(model: Variables, collection: string, mode: string): Variables {
@@ -153,7 +227,7 @@ function unalias(v: ColourVariable, gone: Set<string>, model: Variables): Colour
     if ('alias' in val && gone.has(val.alias)) {
       changed = true;
       const was = resolveValue(model, val.alias, modesFor(model, v.collection, mode));
-      values[mode] = typeOf(v) === 'number' ? { number: typeof was === 'number' ? was : 0 } : { color: typeof was === 'string' ? was : '#000000' };
+      values[mode] = valueAs(typeOf(v), was);
     } else values[mode] = val;
   }
   return changed ? { ...v, values } : v;
@@ -190,7 +264,7 @@ function modesFor(model: Variables, collection: string, mode: string): Record<st
 /** A variable's colour for an artboard's modes, following aliases (each in its own collection's mode). */
 export function resolveVariable(model: Variables, id: string, modes: Record<string, string> = {}): string | null {
   const v = resolveValue(model, id, modes);
-  return typeof v === 'string' ? v : null;
+  return typeof v === 'string' && typeOf(model.vars.find((x) => x.id === id)!) === 'color' ? v : null;
 }
 
 /** A number variable's value for these modes. */
@@ -199,8 +273,8 @@ export function resolveNumber(model: Variables, id: string, modes: Record<string
   return typeof v === 'number' ? v : null;
 }
 
-/** A variable's value (colour or number) for these modes, following aliases. */
-export function resolveValue(model: Variables, id: string, modes: Record<string, string> = {}, seen = new Set<string>()): string | number | null {
+/** A variable's value for these modes, following aliases. */
+export function resolveValue(model: Variables, id: string, modes: Record<string, string> = {}, seen = new Set<string>()): string | number | boolean | null {
   if (seen.has(id)) return null;
   seen.add(id);
   const v = model.vars.find((x) => x.id === id);
@@ -210,8 +284,12 @@ export function resolveValue(model: Variables, id: string, modes: Record<string,
   const mode = modes[col.id] && col.modes.some((md) => md.id === modes[col.id]) ? modes[col.id] : col.modes[0].id;
   const val = v.values[mode] ?? v.values[col.modes[0].id];
   if (!val) return null;
-  return 'alias' in val ? resolveValue(model, val.alias, modes, seen) : 'number' in val ? val.number : val.color;
+  return 'alias' in val ? resolveValue(model, val.alias, modes, seen) : plainValue(val);
 }
+
+/** A value that isn't an alias, by itself. */
+const plainValue = (val: Exclude<VarValue, { alias: string }>): string | number | boolean =>
+  'number' in val ? val.number : 'string' in val ? val.string : 'boolean' in val ? val.boolean : val.color;
 
 /** "#rrggbb" or "#rrggbbaa", lower case; anything else as it is. */
 export function normColour(c: string): string {
@@ -367,11 +445,24 @@ export function shiftFxLinks(source: string, ownerId: number, removed: number): 
   return edit ? applyEdits(source, [edit]) : source;
 }
 
+/** After an effect moved in its list (from one index to another): its colour link moves with it. */
+export function moveFxLinks(source: string, ownerId: number, from: number, to: number): string {
+  const doc = parseSvg(source);
+  const n = doc.nodes[ownerId];
+  if (!n || from === to || attr(n, FX_VAR_ATTR) === undefined) return source;
+  const place = (i: number) => (i === from ? to : from < to ? (i > from && i <= to ? i - 1 : i) : i >= to && i < from ? i + 1 : i);
+  const links: Record<number, string> = {};
+  for (const [i, id] of Object.entries(fxLinks(n))) links[place(Number(i))] = id;
+  const value = fxValue(links);
+  const edit = value ? setAttrEdit(n, FX_VAR_ATTR, value) : removeAttrEdit(source, n, FX_VAR_ATTR);
+  return edit ? applyEdits(source, [edit]) : source;
+}
+
 /** The value a number property shows for `v` (opacity: a % variable as 0–1). */
 const numberAttr = (prop: string, v: number) => (prop === 'opacity' ? fmt(Math.max(0, Math.min(100, v)) / 100, 3) : fmt(Math.max(0, v), 3));
 
 /** True when this property was changed by hand between two versions of one node. */
-function changedByHand(prop: string, m: SvgNode, n: SvgNode): boolean {
+function changedByHand(prop: string, m: SvgNode, n: SvgNode, a: SvgDoc, b: SvgDoc): boolean {
   const op = COLOUR_PROPS[prop];
   if (op) {
     const op0 = attr(m, op) ?? null;
@@ -379,8 +470,53 @@ function changedByHand(prop: string, m: SvgNode, n: SvgNode): boolean {
     const hid = op0 === '0' || op1 === '0';
     return attr(m, prop) !== attr(n, prop) || (!hid && op0 !== op1);
   }
+  if (prop === 'visible') return attr(m, 'visibility') !== attr(n, 'visibility');
+  if (prop === 'width' || prop === 'height') {
+    const [p, q] = [sizeOf(a, m), sizeOf(b, n)];
+    return !!p && !!q && Math.abs(p[prop] - q[prop]) > SAME;
+  }
+  if (isTextProp(prop)) {
+    const [p, q] = [textOf(m), textOf(n)];
+    // The font comes from up to three variables: one of them picked, changed or taken off isn't a change by hand.
+    if (TEXT_KEYS[prop][0] === 'font' && FONT_LINKS.some((k) => attr(m, k) !== attr(n, k))) return false;
+    // Line height and letter spacing are a share of the size: a new size alone changes one of the two readings.
+    if (p && q && (prop === 'line-height' || prop === 'letter-spacing')) {
+      const k = prop === 'line-height' ? 'leading' : 'spacing';
+      if (near((p.size * p[k]) / 100, (q.size * q[k]) / 100) && !q.autoLead === !p.autoLead) return false;
+    }
+    return !!p && !!q && TEXT_KEYS[prop].some((k) => ownValue(p, k) !== ownValue(q, k));
+  }
   return (NUMBER_PROPS as readonly string[]).includes(prop) && attr(m, prop) !== attr(n, prop);
 }
+
+const FONT_LINKS = ['font-family', 'font-style', 'font-weight'].map(varAttr);
+const SAME = 0.006;
+/** A shape's own width and height (a text's is its box). */
+function sizeOf(doc: SvgDoc, n: SvgNode): { width: number; height: number } | null {
+  const t = textOf(n);
+  if (t && !t.onPath && t.wrap) return { width: t.wrap, height: t.boxH || 0 };
+  const turned = localBox(doc, n.id);
+  if (turned) return { width: turned.w, height: turned.h };
+  const b = selectionBounds(doc, [n.id]);
+  return b ? { width: b[2] - b[0], height: b[3] - b[1] } : null;
+}
+
+/** The text settings behind each linked property. */
+const TEXT_KEYS: Record<TextProp, (keyof LogoText)[]> = {
+  'text-content': ['text'],
+  'font-family': ['font'],
+  'font-style': ['font'],
+  'font-weight': ['font'],
+  'font-size': ['size'],
+  'line-height': ['leading', 'autoLead'],
+  'letter-spacing': ['spacing'],
+  'paragraph-spacing': ['paragraph'],
+  'paragraph-indent': ['indent'],
+};
+/** One setting as written on the text (its letters' own ones count too). */
+const ownValue = (t: LogoText, k: keyof LogoText) =>
+  [t[k] || '', ...(t.runs ?? []).map((r) => (k in r ? `${r.from}-${r.to}:${r[k as 'font']}` : ''))].join('|');
+const near = (a: number, b: number) => Math.abs(a - b) < SAME;
 
 /** An effect's colour and its opacity, to see if they were changed by hand. */
 const fxColour = (list: ReturnType<typeof parseLive>, i: number) => {
@@ -406,7 +542,7 @@ export function unlinkChanged(before: string, after: string): string {
     for (const at of n.attrs) {
       const prop = LINK.exec(at.name)?.[1];
       if (!prop || prop === 'fx' || attr(m, at.name) !== at.value) continue;
-      if (changedByHand(prop, m, n)) drop.set(at.name, [...(drop.get(at.name) ?? []), n.id]);
+      if (changedByHand(prop, m, n, a, b)) drop.set(at.name, [...(drop.get(at.name) ?? []), n.id]);
     }
     const links = fxLinks(n);
     if (Object.keys(links).length && attr(m, LIVE_ATTR) !== attr(n, LIVE_ATTR)) {
@@ -441,9 +577,16 @@ export function refreshVariables(source: string, model: Variables | null): strin
       for (const [c, md] of Object.entries(ownModes(n)))
         if (!model.collections.some((x) => x.id === c && x.modes.some((m) => m.id === md))) source = setNodeMode(source, n.id, c, null);
   }
+  // Letters that follow one on their own.
+  if (model)
+    source = relinkLetters(source, 'v', (n, id) => {
+      const colour = resolveVariable(model, id, modesAt(parseSvg(source), n));
+      return colour ? joinColour(splitColour(colour).hex, splitColour(colour).alpha) : null;
+    });
   if (!source.includes('-var="')) return source;
   const doc = parseSvg(source);
   const edits: TextEdit[] = [];
+  const redraw: number[] = [];
   const drop = (n: SvgNode, name: string) => {
     if (!model) return;
     const e = removeAttrEdit(source, n, name);
@@ -500,6 +643,21 @@ export function refreshVariables(source: string, model: Variables | null): strin
         } else if (attr(n, op) !== want) edits.push(setAttrEdit(n, op, want));
         continue;
       }
+      if (isTextProp(prop) || prop === 'width' || prop === 'height') {
+        // (Drawn after the plain attributes, below: they redraw the shape.)
+        if (model && resolveValue(model, at.value, modes) === null) drop(n, at.name);
+        else redraw.push(n.id);
+        continue;
+      }
+      if (prop === 'visible') {
+        const on = model ? resolveValue(model, at.value, modes) : null;
+        if (typeof on !== 'boolean') drop(n, at.name);
+        else if (on !== (attr(n, 'visibility') !== 'hidden')) {
+          const e = on ? removeAttrEdit(source, n, 'visibility') : setAttrEdit(n, 'visibility', 'hidden');
+          if (e) edits.push(e);
+        }
+        continue;
+      }
       if ((NUMBER_PROPS as readonly string[]).includes(prop)) {
         const value = model ? resolveNumber(model, at.value, modes) : null;
         if (value === null) {
@@ -519,7 +677,89 @@ export function refreshVariables(source: string, model: Variables | null): strin
       }
     }
   }
-  return edits.length ? applyEdits(source, dedupe(edits)) : source;
+  const out = edits.length ? applyEdits(source, dedupe(edits)) : source;
+  return model && redraw.length ? redrawLinked(out, [...new Set(redraw)], model) : out;
+}
+
+/** The texts and shapes whose words, type or size follow variables, redrawn in their values (one at a time). */
+function redrawLinked(source: string, ids: number[], model: Variables): string {
+  let out = source;
+  for (const id of ids) {
+    let doc = parseSvg(out);
+    let n = doc.nodes[id];
+    if (!n) continue;
+    const modes = modesAt(doc, n);
+    const value = (prop: string) => {
+      const link = attr(n, varAttr(prop));
+      return link ? resolveValue(model, link, modes) : null;
+    };
+    const t = textOf(n);
+    if (t) {
+      const next = textWith(t, value, textFrame(n).width);
+      // A font not here yet: the text keeps its own until it is (then everything linked is drawn again).
+      const font = next === t ? null : loadedFont(next);
+      if (font) {
+        out = setText(out, id, font, next);
+        doc = parseSvg(out);
+        n = doc.nodes[id];
+      }
+      continue;
+    }
+    const [w, h] = [value('width'), value('height')];
+    const now = sizeOf(doc, n);
+    if (!now) continue;
+    const want = { w: typeof w === 'number' ? Math.max(0.01, w) : now.width, h: typeof h === 'number' ? Math.max(0.01, h) : now.height };
+    if (near(want.w, now.width) && near(want.h, now.height)) continue;
+    if (localBox(doc, id)) out = setLocalSize(out, id, want.w, want.h);
+    else {
+      const b = selectionBounds(doc, [id])!;
+      out = setSelectionBox(out, [id], { x: b[0], y: b[1], w: want.w, h: want.h });
+    }
+  }
+  return out;
+}
+
+/** A text's settings with its linked ones in their variables' values; the same object when nothing changes. */
+function textWith(t: LogoText, value: (prop: string) => string | number | boolean | null, wide: number): LogoText {
+  let out = t;
+  const whole = (patch: Partial<LogoText>) => {
+    if (Object.entries(patch).some(([k, v]) => (typeof v === 'number' ? !near(v, Number(out[k as 'size'] ?? 0)) : (v || '') !== (out[k as 'font'] || ''))))
+      out = { ...out, ...patch };
+  };
+  const letters = (patch: { font?: string; size?: number; spacing?: number }) => {
+    const { style, mixed } = lettersStyle(out, 0, out.text.length);
+    const [[k, v]] = Object.entries(patch) as [keyof typeof patch, string | number][];
+    const same = typeof v === 'number' ? near(v, Number(style[k] ?? out[k])) : v === (style[k] ?? out[k]);
+    if (!same || mixed.has(k)) out = styleLetters(out, 0, out.text.length, patch);
+  };
+  const words = value('text-content');
+  if (words !== null && typeof words !== 'boolean' && String(words).trim() && String(words) !== out.text) out = retext(out, String(words));
+  const [family, style, weight] = [value('font-family'), value('font-style'), value('font-weight')];
+  if (typeof family === 'string' || typeof style === 'string' || typeof weight === 'number') {
+    const font = fontNamed(out.font, {
+      family: typeof family === 'string' ? family : undefined,
+      style: typeof style === 'string' ? style : undefined,
+      weight: typeof weight === 'number' ? weight : undefined,
+    });
+    if (font) letters({ font });
+  }
+  const num = (prop: TextProp) => {
+    const v = value(prop);
+    return typeof v === 'number' ? v : null;
+  };
+  const size = num('font-size');
+  if (size !== null) letters({ size: Math.max(1, size) });
+  // Line height and letter spacing are kept as a share of the size; a variable gives them in canvas units, like Figma.
+  const [lead, gap, para, indent] = [num('line-height'), num('letter-spacing'), num('paragraph-spacing'), num('paragraph-indent')];
+  const share = (v: number) => Math.round((v / out.size) * 1e4) / 100;
+  if (lead !== null) whole({ leading: Math.max(1, share(lead)), autoLead: undefined });
+  if (gap !== null) letters({ spacing: share(gap) });
+  if (para !== null) whole({ paragraph: Math.max(0, para) });
+  if (indent !== null) whole({ indent: Math.max(0, indent) });
+  const [w, h] = [value('width'), value('height')];
+  if (!out.onPath && typeof w === 'number') whole({ wrap: Math.max(1, w) });
+  if (!out.onPath && typeof h === 'number') whole({ wrap: out.wrap || Math.max(1, wide), boxH: Math.max(1, h) });
+  return out;
 }
 
 /** Two edits of one attribute (an effects list changed twice): the last wins. */
@@ -563,8 +803,8 @@ export function layersUsing(source: string, id: string): number[] {
 /** Variables offered for a property, like Figma's picker: right type, in scope, not hidden. */
 export function pickable(model: Variables, scope: VarScope | Paint, text = false): ColourVariable[] {
   const want: VarScope = scope === 'fill' && text ? 'text' : scope;
-  const type: VarType = NUMBER_SCOPES.includes(want) ? 'number' : 'color';
-  return model.vars.filter((v) => !v.hidden && typeOf(v) === type && (!v.scopes?.length || v.scopes.includes(want)));
+  const types = want === 'visible' ? ['boolean'] : (['color', 'number', 'string'] as const).filter((x) => SCOPES_OF[x].includes(want));
+  return model.vars.filter((v) => !v.hidden && types.includes(typeOf(v)) && (!v.scopes?.length || v.scopes.includes(want)));
 }
 
 /* ------------------------------------------------------------ table edits */
@@ -639,12 +879,17 @@ export function cssName(v: ColourVariable): string {
 
 const cssValue = (model: Variables, v: ColourVariable, mode: string): string => {
   const val = v.values[mode];
-  if (!val) return typeOf(v) === 'number' ? '0' : '#000000';
+  if (!val) return typeOf(v) === 'number' ? '0' : typeOf(v) === 'string' ? '""' : typeOf(v) === 'boolean' ? 'false' : '#000000';
   if ('alias' in val) {
     const to = model.vars.find((x) => x.id === val.alias);
     return to ? `var(${cssName(to)})` : '#000000';
   }
-  if ('number' in val) return v.scopes?.length === 1 && v.scopes[0] === 'opacity' ? fmt(val.number / 100, 3) : `${fmt(val.number, 3)}px`;
+  if ('number' in val)
+    return v.scopes?.length === 1 && v.scopes[0] === 'opacity'
+      ? fmt(val.number / 100, 3)
+      : `${fmt(val.number, 3)}${v.scopes?.length === 1 && v.scopes[0] === 'weight' ? '' : 'px'}`;
+  if ('string' in val) return JSON.stringify(val.string);
+  if ('boolean' in val) return String(val.boolean);
   return val.color;
 };
 
@@ -673,8 +918,8 @@ export function variablesJson(model: Variables): string {
         const val = v.values[md.id] ?? blankValue(v);
         const to = 'alias' in val ? model.vars.find((x) => x.id === val.alias) : null;
         const token = {
-          $type: typeOf(v) === 'number' ? 'number' : 'color',
-          $value: to ? `{${to.name.split('/').join('.')}}` : 'number' in val ? val.number : 'color' in val ? val.color : null,
+          $type: typeOf(v),
+          $value: to ? `{${to.name.split('/').join('.')}}` : 'alias' in val ? null : plainValue(val),
           ...(v.description ? { $description: v.description } : {}),
         };
         const path = v.name.split('/').map((p) => p.trim());

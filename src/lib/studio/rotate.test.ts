@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BOX_ATTR, localBox, rotateNodes, rotOf, ROT_ATTR } from './edit';
+import { BOX_ATTR, localBox, rotateNodes, rotOf, ROT_ATTR, selectionBounds } from './edit';
 import { attr, parseSvg } from './svgDoc';
 
 const base =
@@ -33,5 +33,40 @@ describe('turning a rectangle, like Figma', () => {
     expect(parseFloat(attr(n, 'width')!)).toBeCloseTo(8, 3);
     expect(parseFloat(attr(n, 'x')!)).toBeCloseTo(4, 3);
     expect(attr(n, 'fill')).toBe('#f00');
+  });
+});
+
+describe('turning on from a right angle', () => {
+  const turn = (svg: string, ...steps: number[]) => steps.reduce((s, d) => rotateNodes(s, [parseSvg(s).shapes[0].id], d), svg);
+  const wrap = (shape: string) => `<svg viewBox="0 0 512 512">${shape}</svg>`;
+  it.each([
+    ['a rectangle', '<rect x="10" y="10" width="99" height="44" rx="4"/>'],
+    ['its own corners', '<rect x="10" y="10" width="99" height="44" rx="4" data-mvs-corners="0 4 8 12"/>'],
+    ['an ellipse', '<ellipse cx="60" cy="40" rx="50" ry="22"/>'],
+    ['a small circle', '<ellipse cx="8" cy="8" rx="3" ry="3"/>'],
+  ])('keeps the angle and size of %s, and comes back whole', (_, shape) => {
+    for (const first of [90, -90, 180]) {
+      const out = turn(wrap(shape), first, 15);
+      const doc = parseSvg(out);
+      const box = localBox(doc, doc.shapes[0].id)!;
+      const straight = selectionBounds(parseSvg(wrap(shape)), [parseSvg(wrap(shape)).shapes[0].id])!;
+      expect(rotOf(doc.shapes[0])).toBeCloseTo(first === 180 ? -165 : first + 15, 3);
+      expect(box.w).toBeCloseTo(straight[2] - straight[0], 1);
+      expect(box.h).toBeCloseTo(straight[3] - straight[1], 1);
+      const back = parseSvg(turn(out, -15, -first)).shapes[0];
+      const start = parseSvg(wrap(shape)).shapes[0];
+      expect(back.tag).toBe(start.tag);
+      for (const k of ['width', 'height', 'rx', 'ry', 'data-mvs-corners'])
+        if (attr(start, k)) expect((attr(back, k) ?? '').split(/[ ,]+/).map(Number)).toEqual(attr(start, k)!.split(' ').map(Number));
+    }
+  });
+
+  it('leaves an oval reshaped while turned as a path', () => {
+    const out = turn(wrap('<ellipse cx="60" cy="40" rx="50" ry="22"/>'), 90);
+    const kept = out.replace(
+      /<ellipse[^>]*>/,
+      '<path d="M38 40C38 80 47.85 90 60 90 72.15 90 82 67.614 82 40 82 12.386 72.15-10 60-10 47.85-10 38 12.386 38 40Z" data-mvs-rot="90" data-mvs-box="ellipse 100 44"/>',
+    );
+    expect(parseSvg(turn(kept, -90)).shapes[0].tag).toBe('path');
   });
 });

@@ -42,6 +42,8 @@ export type SvgNode = {
 };
 
 export type SvgDoc = {
+  /** What's round this drawing on the canvas, for a background blur to see (set only while drawing). */
+  behind?: { tag: string; attrs: [string, string][]; kids: never[] }[];
   source: string;
   nodes: SvgNode[];
   root: SvgNode | null;
@@ -175,6 +177,16 @@ export function attr(node: SvgNode, name: string): string | undefined {
   return node.attrs.find((a) => a.name === name)?.value;
 }
 
+/** A layer's name as people read it: `attr` gives the file's own text, where a quote is `&quot;`. */
+export function nameOf(node: SvgNode, name: string = 'data-name'): string | undefined {
+  return attr(node, name)
+    ?.replace(/&quot;/g, '"')
+    .replace(/&(?:apos|#39);/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
 export function num(node: SvgNode, name: string, fallback = 0): number {
   const value = parseFloat(attr(node, name) ?? '');
   return Number.isFinite(value) ? value : fallback;
@@ -211,12 +223,22 @@ const AUTO_NAME = /^(Path|Line|Polyline|Polygon|Star|Circle|Ellipse|Rect|Rectang
 const TAG_KIND: Record<string, string> = { rect: 'Rectangle', circle: 'Ellipse', ellipse: 'Ellipse' };
 export const kindLabel = (tag: string) => TAG_KIND[tag] ?? tag.charAt(0).toUpperCase() + tag.slice(1);
 
+/** The names of a file's own layers; an instance and its layers go by its main's names, so those are left out. */
+export function ownNames(source: string): string[] {
+  if (!source.includes('data-mvs-instance="')) return [...source.matchAll(/ data-name="([^"]*)"/g)].map((m) => m[1]);
+  const doc = parseSvg(source);
+  const drawn = new Set<number>();
+  // (A parent comes before what's in it.)
+  for (const n of doc.nodes) if (attr(n, 'data-mvs-instance') !== undefined || (n.parent !== null && drawn.has(n.parent))) drawn.add(n.id);
+  return doc.nodes.flatMap((n) => (drawn.has(n.id) ? [] : (attr(n, NAME_ATTR) ?? [])));
+}
+
 /**
  * Gives every shape and group a lasting name: ones without a name (new, pasted, or from an older file) get the
  * next free number for their kind ("Path 8"), and a copy of a numbered name already in use gets a new one. Layers that
  * already have a name keep it. Returns the source unchanged when nothing needs a name.
  */
-const SHAPE_KIND: Record<string, string> = { star: 'Star', arrow: 'Arrow', arc: 'Arc', spiral: 'Spiral', grid: 'Grid', polar: 'Polar grid' };
+const SHAPE_KIND: Record<string, string> = { star: 'Star', arrow: 'Arrow', arc: 'Arc', spiral: 'Spiral', grid: 'Grid', polar: 'Polar grid', slice: 'Slice' };
 
 export function nameLayers(source: string, taken: string[] = []): string {
   // Quick check first (this runs on every edit): one distinct name per layer means nothing to do.
@@ -254,15 +276,27 @@ export function nameLayers(source: string, taken: string[] = []): string {
   const edits: TextEdit[] = [];
   // An instance's layers carry its main's names, like Figma's: they repeat on purpose and stay as they are.
   const inInstance = (n: SvgNode) => {
+    if (attr(n, 'data-mvs-instance') !== undefined) return true;
     for (let p = n.parent; p !== null; p = doc.nodes[p].parent) if (attr(doc.nodes[p], 'data-mvs-made') === 'symbol') return true;
     return false;
   };
+  /** The main component a layer is in. */
+  const mainAround = (n: SvgNode) => {
+    for (let p = n.parent; p !== null; p = doc.nodes[p].parent) if (attr(doc.nodes[p], 'data-mvs-symbol') !== undefined) return p;
+    return null;
+  };
+  const inMain = new Map<number, Set<string>>();
   for (const n of layerNodes) {
     const current = attr(n, NAME_ATTR);
     if (current && inInstance(n)) continue;
-    // Names you typed may repeat (like Figma); a repeated "Path 3" is a copy, so it gets the next number.
-    if (current && (!AUTO_NAME.test(current) || !used.has(current))) {
+    // Names you typed may repeat (like Figma); a repeated "Path 3" is a copy, so it gets the next number. In a component
+    // it only has to differ from the component's own layers: a new variant keeps the names, so changes carry over by name.
+    const main = mainAround(n);
+    if (main !== null && !inMain.has(main)) inMain.set(main, new Set());
+    const seen = main === null ? used : inMain.get(main)!;
+    if (current && (!AUTO_NAME.test(current) || !seen.has(current))) {
       used.add(current);
+      seen.add(current);
       continue;
     }
     // A copy keeps its kind ("Ellipse 1" → "Ellipse 3"), like Figma.
@@ -328,7 +362,7 @@ export const GRADIENT_TAGS = new Set([
   // Several fills on one shape (logos): a one-tile pattern of stacked colour layers.
   'pattern',
   // Logo effects: clipping and opacity masks, and filters made only of these drawing steps (none reads a file or a
-  // link: no feImage).
+  // link: feImage may only hold our own plain ramp, see RAMP_HREF).
   'clipPath',
   'mask',
   'filter',
@@ -350,6 +384,9 @@ export const GRADIENT_TAGS = new Set([
   'feFuncR',
   'feFuncG',
   'feFuncB',
+  'feFuncA',
+  // A slanted progressive blur's ramp (see backdrop.ts).
+  'feImage',
 ]);
 const GRADIENT_ATTRS = new Set([
   'id',
@@ -409,7 +446,12 @@ const GRADIENT_ATTRS = new Set([
   'preserveAspectRatio',
   'tableValues',
   'patternTransform',
+  'slope',
+  'intercept',
 ]);
+/** The one picture an feImage may hold: a see-through ramp with these numbers, exactly as backdrop.ts writes it. */
+const RAMP_HREF =
+  /^data:image\/svg\+xml,%3Csvg xmlns='http:\/\/www\.w3\.org\/2000\/svg' width='[\d.]+' height='[\d.]+' viewBox='0 0 [\d.]+ [\d.]+'%3E%3ClinearGradient id='g' gradientUnits='userSpaceOnUse' x1='-?[\d.]+' y1='-?[\d.]+' x2='-?[\d.]+' y2='-?[\d.]+'%3E%3Cstop stop-opacity='0'\/%3E%3Cstop offset='1'\/%3E%3C\/linearGradient%3E%3Crect width='[\d.]+' height='[\d.]+' fill='url\(%23g\)'\/%3E%3C\/svg%3E$/;
 const LOCAL_REF = /^url\(#[A-Za-z][\w-]{0,63}\)$/;
 const BLEND_STYLE =
   /^mix-blend-mode:\s*(multiply|screen|overlay|darken|lighten|color-dodge|color-burn|hard-light|soft-light|difference|exclusion|hue|saturation|color|luminosity);?$/;
@@ -431,6 +473,7 @@ function safeImageHref(value: string): boolean {
 
 /** Whether an attribute may be kept: allowed for its tag, with a safe value (a fill or stroke may name a gradient here). */
 export function keepAttr(tag: string, name: string, value: string): boolean {
+  if (tag === 'feImage' && name === 'href') return RAMP_HREF.test(value);
   if (GRADIENT_TAGS.has(tag)) return GRADIENT_ATTRS.has(name) && safeValue(value) && (name !== 'id' || /^[A-Za-z][\w-]{0,63}$/.test(value));
   // A blend mode (logos) is the one style kept, and only as exactly that.
   if (name === 'style') return BLEND_STYLE.test(value.trim());
@@ -607,7 +650,7 @@ export function nodeMarkup(node: SvgNode, overrides: Record<string, string | nul
   return `<${node.tag}${attrs ? ` ${attrs}` : ''} />`;
 }
 
-const UNUSED_DEF = /(\n[ \t]*)?<(linearGradient|radialGradient|pattern)\b[^>]*?\bid="([^"]+)"[^>]*?(?:\/>|>[\s\S]*?<\/\2>)/g;
+const UNUSED_DEF = /(\n[ \t]*)?<(linearGradient|radialGradient|pattern|clipPath|mask|filter)\b[^>]*?\bid="([^"]+)"[^>]*?(?:\/>|>[\s\S]*?<\/\2>)/g;
 
 /**
  * The source without gradients and patterns nothing points at (left behind when their shape is deleted), and without

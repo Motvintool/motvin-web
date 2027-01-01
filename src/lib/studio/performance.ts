@@ -8,8 +8,8 @@ import { MADE_ATTR } from './warp';
 import {
   applyEdits,
   attr,
+  nameOf,
   kindLabel,
-  NAME_ATTR,
   parseSvg,
   pruneDefs,
   removeNodeEdit,
@@ -107,7 +107,7 @@ function pointsOf(n: SvgNode): number {
   return 0;
 }
 
-const labelOf = (n: SvgNode) => attr(n, NAME_ATTR) || kindLabel(n.tag);
+const labelOf = (n: SvgNode) => nameOf(n) || kindLabel(n.tag);
 
 /** Ids pointed at from anywhere (`url(#id)`, `href="#id"`). */
 function usedIds(doc: SvgDoc): Set<string> {

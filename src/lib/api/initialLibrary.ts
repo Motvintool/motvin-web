@@ -91,6 +91,7 @@ export async function loadInitialLibrary(
         styles: params.styles,
         categories: params.categories,
         licenses: params.licenses,
+        sort: params.sort,
         client,
         noRetry: true,
       }).catch(() => null);
@@ -121,6 +122,7 @@ export async function loadInitialLibrary(
                   style: params.styles,
                   category: params.categories,
                   license: params.licenses,
+                  sort: params.sort,
                 }),
               }),
         }

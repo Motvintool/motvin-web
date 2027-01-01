@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseSvg } from './svgDoc';
 import { parsePath } from './pathData';
 import {
+  canRound,
   continueFrom,
   cornerWidget,
   roundedCorner,
@@ -182,5 +183,32 @@ describe('roundedCorners', () => {
     for (const d of cases) expect(roundedCorners(d)).toEqual(oneByOne(d));
     expect(roundedCorners(cases[3])).toHaveLength(4);
     expect(roundedCorners(cases[6])).toHaveLength(0);
+  });
+  // Many loops, each tried on its own: rounds in later loops, relative commands, and curves between lines that aren't rounds.
+  const loops = (n: number, roundEvery = 3) =>
+    Array.from({ length: n }, (_, i) => {
+      const x = (i % 20) * 30;
+      const y = Math.floor(i / 20) * 30;
+      if (i % roundEvery === 0) return roundPoint(`M${x} ${y}L${x + 10} ${y}L${x + 10} ${y + 10}L${x} ${y + 10}Z`, 1 + (i % 4), 3)!;
+      if (i % 3 === 1) return `M${x} ${y}l10 0c2 3 2 7 0 10l-10 0z`;
+      return `M${x} ${y}L${x + 10} ${y}C${x + 13} ${y + 2} ${x + 12} ${y + 8} ${x + 10} ${y + 10}L${x} ${y + 10}Z`;
+    }).join(' ');
+  it('finds the same in a path of many loops', () => {
+    const d = loops(40);
+    expect(roundedCorners(d)).toEqual(oneByOne(d));
+    expect(roundedCorners(d).length).toBeGreaterThan(5);
+  });
+  it('stays quick on a big traced shape (it runs on every frame of a point drag)', () => {
+    const d = loops(900, 90);
+    const t = performance.now();
+    roundedCorners(d);
+    expect(performance.now() - t).toBeLessThan(400);
+  });
+
+  it('knows which points can be rounded, the same for one loop of many', () => {
+    const loops = 'M0 0L10 0L10 10L0 10ZM20 0L30 0C30 5 30 5 25 10C20 10 20 5 20 0ZM40 0L50 0L60 0';
+    const doc = parseSvg(`<svg viewBox="0 0 24 24"><path d="${loops}"/></svg>`);
+    const id = doc.shapes[0].id;
+    for (let i = 0; i < 14; i++) expect(canRound(doc, [{ id, key: `${i}:end` }])).toBe(maxCornerRadius(loops, i) > 0);
   });
 });

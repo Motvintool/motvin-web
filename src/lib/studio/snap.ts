@@ -100,3 +100,36 @@ export function nearestOnLines(p: Point, pieces: Piece[], tol: number): Point | 
   }
   return best;
 }
+
+/**
+ * Figma's ⌥ distances between two boxes: side by side, the gap between them; one in the other, from each side to the
+ * other's; overlapping, between their near edges.
+ */
+export function measureLines(a: Box, b: Box): Gap[] {
+  const out: Gap[] = [];
+  for (const A of [0, 1] as const) {
+    const C = (1 - A) as 0 | 1;
+    const lap = Math.min(a[C + 2], b[C + 2]) > Math.max(a[C], b[C]);
+    const cross = lap ? overlapMid(a, b, C) : (a[C] + a[C + 2]) / 2;
+    const add = (from: number, to: number) => {
+      if (Math.abs(to - from) < 1e-6) return;
+      const [lo, hi] = [Math.min(from, to), Math.max(from, to)];
+      out.push(A ? { x1: cross, y1: lo, x2: cross, y2: hi, size: hi - lo } : { x1: lo, y1: cross, x2: hi, y2: cross, size: hi - lo });
+    };
+    if (b[A + 2] <= a[A]) add(b[A + 2], a[A]);
+    else if (b[A] >= a[A + 2]) add(a[A + 2], b[A]);
+    else {
+      add(a[A], b[A]);
+      add(a[A + 2], b[A + 2]);
+    }
+  }
+  return out;
+}
+
+/** A parent's sides as neighbours with no width: what sits in the middle, or as far from a side as the next one, snaps and shows its gaps. */
+export const wallsOf = ([x1, y1, x2, y2]: Box): Box[] => [
+  [x1, y1, x1, y2],
+  [x2, y1, x2, y2],
+  [x1, y1, x2, y1],
+  [x1, y2, x2, y2],
+];

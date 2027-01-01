@@ -58,8 +58,9 @@ export function TitlePopover({
   }, [open]);
 
   const keep = () => {
-    const next = draft.trim();
-    if (next && next !== title) onRename(next);
+    // An emptied name becomes Untitled, like Figma's.
+    const next = draft.trim() || 'Untitled';
+    if (next !== title) onRename(next);
     else setDraft(title);
   };
   const folderName = folders?.find((f) => f.id === folderId)?.name ?? 'No folder';

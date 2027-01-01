@@ -51,12 +51,14 @@ function ItemCardImpl({
         }
       }}
     >
-      <div
+      <button
+        type="button"
         className="mi-card-cmp"
         // Empty-string, matching legacy icons.html — some CSS/JS matches
         // `[data-cmp=""]` which fails against React's boolean serialisation.
         data-cmp=""
         aria-label="Select for compare"
+        aria-pressed={selected}
         onClick={(e) => {
           e.stopPropagation();
           onToggleSelect(item);

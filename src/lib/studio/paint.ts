@@ -1,6 +1,8 @@
-import { loadPaper, outlineStroke, tidyD } from './boolean';
+import { setLineEnds, type LineEnd } from './ends';
+import { canSide, SIDE_ATTR, type StrokeSide } from './strokeSide';
+import { loadPaper, tidyD } from './boolean';
 import type { EditResult } from './edit';
-import { pathMarkup } from './edit';
+import { pathMarkup, setAttrsOn } from './edit';
 import { fmt, type Point } from './pathData';
 import { shapeToPathData } from './shapes';
 import {
@@ -10,9 +12,9 @@ import {
   inherited,
   parseSvg,
   pruneDefs,
+  removeAttrEdit,
   setAttrEdit,
   SHAPE_TAGS,
-  viewBoxOf,
   type SvgDoc,
   type SvgNode,
   type TextEdit,
@@ -62,37 +64,20 @@ function insertAll(source: string, inserts: { at: number; end?: number; text: st
 /* ------------------------------------------------------------ stroke align */
 
 /**
- * Inside or outside stroke, like Illustrator's Align Stroke: the stroke becomes a filled ring that sits only inside
- * (or only outside) the shape, the same width as the stroke was. The shape keeps its fill.
+ * Puts strokes inside, centred on or outside their shapes, like Figma's stroke position (see strokeSide). Open lines
+ * keep theirs centred: they have no inside.
  */
-export async function alignStroke(source: string, ids: number[], where: 'inside' | 'outside'): Promise<EditResult> {
+export function setStrokeSide(source: string, ids: number[], side: StrokeSide | 'center'): EditResult {
   const doc = parseSvg(source);
-  const nodes = picked(doc, ids);
-  const paper = await loadPaper();
-  const [vx, vy, vw, vh] = viewBoxOf(doc);
-  const inserts: { at: number; text: string }[] = [];
-  const more: TextEdit[] = [];
-  for (const n of nodes) {
-    const stroke = inherited(doc, n, 'stroke');
-    const w = parseFloat(inherited(doc, n, 'stroke-width') ?? '1');
-    const d = shapeToPathData(n);
-    if (!stroke || stroke === 'none' || !(w > 0) || !d) continue;
-    const join = inherited(doc, n, 'stroke-linejoin') ?? 'miter';
-    const tmp = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}"><path d="${escapeAttr(d)}" fill="none" stroke="#000" stroke-width="${fmt(w * 2)}" stroke-linejoin="${join}" stroke-linecap="round"/></svg>`;
-    const out = await outlineStroke(tmp, [parseSvg(tmp).shapes[0].id]);
-    const ringD = out.select?.length ? attr(parseSvg(out.source).nodes[out.select[0]], 'd') : null;
-    if (!ringD) continue;
-    const ring = new paper.CompoundPath({ pathData: ringD, insert: false });
-    const shape = new paper.CompoundPath({ pathData: d, insert: false });
-    const res = where === 'inside' ? ring.intersect(shape, { insert: false }) : ring.subtract(shape, { insert: false });
-    const rd = tidyD(res.pathData);
-    if (!rd) continue;
-    const markup = `<path d="${rd}" fill="${escapeAttr(stroke)}" stroke="none" fill-rule="evenodd" data-name="${where === 'inside' ? 'Inside stroke' : 'Outside stroke'}" />`;
-    more.push(setAttrEdit(n, 'stroke', 'none'));
-    inserts.push(where === 'inside' ? { at: n.end, text: indentAt(source, n) + markup } : { at: n.start, text: markup + indentAt(source, n) });
-  }
-  if (!inserts.length) return { source, select: ids };
-  return insertAll(source, inserts, more);
+  const can = picked(doc, ids).filter((n) => canSide(n));
+  return {
+    source: setAttrsOn(
+      source,
+      can.map((n) => n.id),
+      { [SIDE_ATTR]: side === 'center' ? null : side },
+    ),
+    select: ids,
+  };
 }
 
 /* --------------------------------------------------------------- arrowheads */
@@ -121,9 +106,13 @@ function lineEnds(d: string): { start: Point; startDir: Point; end: Point; endDi
 
 /** Arrowheads on open lines (start, end or both), in the line's colour, sized to its width. */
 export function addArrowheads(source: string, ids: number[], ends: 'start' | 'end' | 'both', style: ArrowStyle): EditResult {
+  // The arrow and the dot are the line's own ends (see ends.ts): one layer, changed any time.
+  if (style !== 'bar') {
+    const end: LineEnd = style === 'circle' ? 'circle' : 'arrow';
+    return { source: setLineEnds(source, ids, { start: ends === 'end' ? 'none' : end, end: ends === 'start' ? 'none' : end }), select: ids };
+  }
   const doc = parseSvg(source);
   const inserts: { at: number; text: string }[] = [];
-  const merged: TextEdit[] = [];
   for (const n of picked(doc, ids)) {
     const full = shapeToPathData(n);
     // The line alone: arrowheads added before are extra pieces after it (re-choosing the ends replaces them).
@@ -134,52 +123,20 @@ export function addArrowheads(source: string, ids: number[], ends: 'start' | 'en
     if (!info || !stroke || stroke === 'none') continue;
     const w = parseFloat(inherited(doc, n, 'stroke-width') ?? '1') || 1;
     const size = w * 3;
-    if (style === 'triangle') {
-      // Figma's line arrow: an open chevron drawn as part of the line itself (one layer), its tip on the end.
-      const chevron = (at: Point, dir: Point) => {
-        const nrm: Point = [-dir[1], dir[0]];
-        // About Figma's proportions: arms a little over twice the line's width.
-        const k = w * 2;
-        const back: Point = [at[0] - dir[0] * k, at[1] - dir[1] * k];
-        const a: Point = [back[0] + nrm[0] * k, back[1] + nrm[1] * k];
-        const b: Point = [back[0] - nrm[0] * k, back[1] - nrm[1] * k];
-        return `M${fmt(a[0])} ${fmt(a[1])}L${fmt(at[0])} ${fmt(at[1])}L${fmt(b[0])} ${fmt(b[1])}`;
-      };
-      const heads = [ends !== 'end' ? chevron(info.start, info.startDir) : '', ends !== 'start' ? chevron(info.end, info.endDir) : ''].join('');
-      const markup = pathMarkup(n, `${d}${heads}`).replace(
-        ' />',
-        `${attr(n, 'stroke-linejoin') ? '' : ' stroke-linejoin="round"'}${attr(n, 'stroke-linecap') ? '' : ' stroke-linecap="round"'} />`,
-      );
-      merged.push({ start: n.start, end: n.end, text: markup });
-      continue;
-    }
     const head = (at: Point, dir: Point) => {
       const nrm: Point = [-dir[1], dir[0]];
-      if (style === 'circle')
-        return `<circle cx="${fmt(at[0])}" cy="${fmt(at[1])}" r="${fmt(size * 0.55)}" fill="${escapeAttr(stroke)}" stroke="none" data-name="Arrowhead" />`;
-      if (style === 'bar') {
-        const h = size * 0.7;
-        const t = w * 0.9;
-        const p = [
-          [at[0] + nrm[0] * h, at[1] + nrm[1] * h],
-          [at[0] + nrm[0] * h + dir[0] * t, at[1] + nrm[1] * h + dir[1] * t],
-          [at[0] - nrm[0] * h + dir[0] * t, at[1] - nrm[1] * h + dir[1] * t],
-          [at[0] - nrm[0] * h, at[1] - nrm[1] * h],
-        ];
-        return `<path d="M${p.map((q) => `${fmt(q[0])} ${fmt(q[1])}`).join('L')}Z" fill="${escapeAttr(stroke)}" stroke="none" data-name="Arrowhead" />`;
-      }
-      const tip: Point = [at[0] + dir[0] * size * 0.9, at[1] + dir[1] * size * 0.9];
-      const back: Point = [at[0] - dir[0] * size * 0.4, at[1] - dir[1] * size * 0.4];
-      const a: Point = [back[0] + nrm[0] * size * 0.7, back[1] + nrm[1] * size * 0.7];
-      const b: Point = [back[0] - nrm[0] * size * 0.7, back[1] - nrm[1] * size * 0.7];
-      return `<path d="M${fmt(tip[0])} ${fmt(tip[1])}L${fmt(a[0])} ${fmt(a[1])}L${fmt(b[0])} ${fmt(b[1])}Z" fill="${escapeAttr(stroke)}" stroke="none" stroke-linejoin="round" data-name="Arrowhead" />`;
+      const h = size * 0.7;
+      const t = w * 0.9;
+      const p = [
+        [at[0] + nrm[0] * h, at[1] + nrm[1] * h],
+        [at[0] + nrm[0] * h + dir[0] * t, at[1] + nrm[1] * h + dir[1] * t],
+        [at[0] - nrm[0] * h + dir[0] * t, at[1] - nrm[1] * h + dir[1] * t],
+        [at[0] - nrm[0] * h, at[1] - nrm[1] * h],
+      ];
+      return `<path d="M${p.map((q) => `${fmt(q[0])} ${fmt(q[1])}`).join('L')}Z" fill="${escapeAttr(stroke)}" stroke="none" data-name="Arrowhead" />`;
     };
     const heads = [ends !== 'end' ? head(info.start, info.startDir) : '', ends !== 'start' ? head(info.end, info.endDir) : ''].filter(Boolean);
     inserts.push({ at: n.end, text: heads.map((h) => indentAt(source, n) + h).join('') });
-  }
-  if (merged.length) {
-    // Same layers, same ids (each line is rewritten in place).
-    return { source: applyEdits(source, merged), select: ids };
   }
   if (!inserts.length) return { source, select: ids };
   const out = insertAll(source, inserts);
@@ -328,8 +285,17 @@ export function logoColors(source: string): string[] {
  * `shift` turns every hue by `amount`°; the harmonies keep each colour's lightness and move its hue to fit the rule,
  * from the most used colour: complement (opposite), analogous (neighbours), triad (thirds), mono (one hue).
  */
-export function recolour(source: string, harmony: Harmony, amount = 0, map?: Record<string, string>): string {
-  const colors = logoColors(source);
+export function recolour(source: string, harmony: Harmony, amount = 0, map?: Record<string, string>, ids?: number[]): string {
+  // With shapes picked, only they change (their text ranges, groups' children included), like Figma's selection colours.
+  const picked = ids?.length ? parseSvg(source) : null;
+  const ranges = picked
+    ? ids!
+        .map((id) => picked.nodes[id])
+        .filter(Boolean)
+        .map((n) => [n.start, n.end] as const)
+    : null;
+  const inRange = (at: number) => !ranges || ranges.some(([a, b]) => at >= a && at < b);
+  const colors = ranges ? logoColors(ranges.map(([a, b]) => source.slice(a, b)).join(' ')) : logoColors(source);
   if (!colors.length && !map) return source;
   const baseHue = colors.length ? toHsl(toRgb(colors[0])!)[0] : 0;
   const next = new Map<string, string>();
@@ -350,7 +316,8 @@ export function recolour(source: string, harmony: Harmony, amount = 0, map?: Rec
     else if (harmony === 'gray') out = [h, 0, l];
     next.set(c, toHex(fromHsl(out)));
   });
-  return source.replace(/ (fill|stroke|stop-color)="(#[0-9a-fA-F]{3,6})"/g, (all, name: string, hex: string) => {
+  return source.replace(/ (fill|stroke|stop-color)="(#[0-9a-fA-F]{3,6})"/g, (all, name: string, hex: string, at: number) => {
+    if (!inRange(at)) return all;
     const key = toHex(toRgb(hex) ?? [0, 0, 0]);
     const to = next.get(key);
     return to ? ` ${name}="${to}"` : all;
@@ -570,18 +537,19 @@ export function blendOf(node: SvgNode | undefined): BlendMode {
 
 export function setBlend(source: string, ids: number[], mode: BlendMode): string {
   const doc = parseSvg(source);
+  // Only the blend declaration changes; the rest of a style attribute stays.
   const edits = ids
     .map((id) => doc.nodes[id])
     .filter((n): n is SvgNode => !!n)
-    .map((n) => (mode === 'normal' ? null : setAttrEdit(n, 'style', `mix-blend-mode:${mode}`)))
+    .map((n) => {
+      const rest = (attr(n, 'style') ?? '')
+        .split(';')
+        .map((d) => d.trim())
+        .filter((d) => d && !/^mix-blend-mode\s*:/.test(d));
+      const next = [...rest, ...(mode === 'normal' ? [] : [`mix-blend-mode:${mode}`])].join(';');
+      if (next === (attr(n, 'style') ?? '')) return null;
+      return next ? setAttrEdit(n, 'style', next) : removeAttrEdit(source, n, 'style');
+    })
     .filter((e): e is TextEdit => !!e);
-  if (mode === 'normal') {
-    const drops = ids
-      .map((id) => doc.nodes[id])
-      .map((n) => n?.attrs.find((a) => a.name === 'style'))
-      .filter((a): a is NonNullable<typeof a> => !!a)
-      .map((a) => ({ start: a.start, end: a.end, text: '' }));
-    return drops.length ? applyEdits(source, drops) : source;
-  }
   return edits.length ? applyEdits(source, edits) : source;
 }

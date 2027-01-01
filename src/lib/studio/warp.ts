@@ -1,10 +1,37 @@
+import { textOf } from './text';
+import { sideOf } from './strokeSide';
 import { densify, loadPaper, tidyD } from './boolean';
 import type { EditResult } from './edit';
-import { convertToPath, duplicateNodes, pathMarkup, selectionBounds, setAttrsOn, shapesWithin } from './edit';
+import { convertToPath, duplicateNodes, pathMarkup, pickedLayers, selectionBounds, setAttrsOn, shapesWithin, ungroupNodes } from './edit';
 import { fmt, type Point } from './pathData';
 import { shapeToPathData } from './shapes';
-import { applyEdits, attr, parseSvg, removeAttrEdit, removeNodeEdit, setAttrEdit, SHAPE_TAGS, type SvgDoc, type SvgNode, type TextEdit } from './svgDoc';
+import {
+  applyEdits,
+  attr,
+  inherited,
+  parseSvg,
+  removeAttrEdit,
+  removeNodeEdit,
+  setAttrEdit,
+  SHAPE_TAGS,
+  viewBoxOf,
+  type SvgDoc,
+  type SvgNode,
+  type TextEdit,
+} from './svgDoc';
 import { transformPathData, type Matrix } from './transform';
+import {
+  BLUR_DIRS,
+  type BlurLine,
+  filterArea,
+  filterBox,
+  pieceText,
+  progressiveBlur,
+  type BlurDir,
+  type BlurLook,
+  type Bounds,
+  type GlassLook,
+} from './backdrop';
 
 /**
  * Transform and warp tools for logos, like Illustrator's: Skew, Transform Each, Repeat Grid, Warp (Arc, Arch, Bulge,
@@ -194,17 +221,66 @@ export async function warpShapes(source: string, ids: number[], style: WarpStyle
 }
 
 /** Select Same: every shape with the same fill (or stroke colour, or both) as the picked one, like Illustrator. */
-export function selectSame(source: string, ids: number[], by: 'fill' | 'stroke' | 'look'): number[] {
+export type SameBy = 'layer' | 'fill' | 'stroke' | 'look' | 'effect' | 'font' | 'text' | 'instance';
+export function selectSame(source: string, ids: number[], by: SameBy): number[] {
   const doc = parseSvg(source);
   const first = shapesIn(doc, ids)[0];
-  if (!first) return ids;
-  const key = (n: SvgNode) => {
-    const fill = attr(n, 'fill') ?? '';
-    const stroke = `${attr(n, 'stroke') ?? ''} ${attr(n, 'stroke-width') ?? ''}`;
+  const key = sameKey(doc, by);
+  const want = first && key(first);
+  if (!first || (!want && by !== 'fill' && by !== 'stroke' && by !== 'look')) return ids;
+  return doc.shapes.filter((n) => SHAPE_TAGS.has(n.tag) && key(n) === want).map((n) => n.id);
+}
+
+/** Whether every shape of another drawing is the same as the picked one, so all of it can be picked too. */
+export function allSame(source: string, ids: number[], by: SameBy, other: string): boolean {
+  const doc = parseSvg(source);
+  const first = shapesIn(doc, ids)[0];
+  const want = first && sameKey(doc, by)(first);
+  const there = parseSvg(other);
+  const key = sameKey(there, by);
+  const shapes = there.shapes.filter((n) => SHAPE_TAGS.has(n.tag));
+  return !!want && shapes.length > 0 && shapes.every((n) => key(n) === want);
+}
+
+/** A paint as text: one that points at a gradient or picture reads as what it points at, whatever its id. */
+function paintKey(doc: SvgDoc, value: string): string {
+  if (!value.includes('url(#')) return value;
+  const text = (n: SvgNode): string =>
+    `<${n.tag}${n.attrs
+      .filter((a) => a.name !== 'id')
+      .map((a) => ` ${a.name}=${paintKey(doc, a.value)}`)
+      .join('')}>${n.children.map((c) => text(doc.nodes[c])).join('')}`;
+  const id = /url\(#([\w-]+)\)/.exec(value)?.[1];
+  const n = doc.nodes.find((x) => attr(x, 'id') === id);
+  return n ? text(n) : value;
+}
+
+export function sameKey(doc: SvgDoc, by: SameBy): (n: SvgNode) => string {
+  /** The nearest layer it's in (or itself) that carries this note. */
+  const noteAbove = (n: SvgNode, name: string) => {
+    for (let p: SvgNode | null = n; p; p = p.parent === null ? null : doc.nodes[p.parent]) {
+      const v = attr(p, name);
+      if (v !== undefined) return v;
+    }
+    return '';
+  };
+  return (n: SvgNode) => {
+    // Figma's matching layers: the same name, in groups named the same.
+    if (by === 'layer') {
+      const names: string[] = [];
+      for (let p: SvgNode | null = n; p && p.parent !== null; p = doc.nodes[p.parent]) names.push(attr(p, 'data-name') ?? p.tag);
+      return names.join(' < ');
+    }
+    if (by === 'effect') return noteAbove(n, LIVE_ATTR);
+    if (by === 'instance') return noteAbove(n, 'data-mvs-instance') || noteAbove(n, 'data-mvs-symbol');
+    if (by === 'font' || by === 'text') {
+      const t = textOf(n);
+      return t ? (by === 'font' ? t.font : JSON.stringify([t.font, t.size, t.leading, t.spacing, t.textCase, t.decoration])) : '';
+    }
+    const fill = paintKey(doc, attr(n, 'fill') ?? '');
+    const stroke = `${paintKey(doc, attr(n, 'stroke') ?? '')} ${attr(n, 'stroke-width') ?? ''} ${sideOf(doc, n) ?? ''}`;
     return by === 'fill' ? fill.toLowerCase() : by === 'stroke' ? stroke.toLowerCase() : `${fill} ${stroke}`.toLowerCase();
   };
-  const want = key(first);
-  return doc.shapes.filter((n) => SHAPE_TAGS.has(n.tag) && key(n) === want).map((n) => n.id);
 }
 
 /**
@@ -217,6 +293,12 @@ export function selectSame(source: string, ids: number[], by: 'fill' | 'stroke' 
  * The made copy is a `<g data-mvs-made>` inside the group: plain shapes, so it exports like any other.
  */
 export const LIVE_ATTR = 'data-mvs-live';
+
+/** One of Figma's pixels in a drawing, for an effect's first size: a real one, or in a small icon a 24th of it. */
+export function effectPx(doc: SvgDoc): number {
+  const [, , w] = viewBoxOf(doc);
+  return w >= 200 || (doc.root && attr(doc.root, 'overflow') === 'visible') ? 1 : w / 24;
+}
 export const MADE_ATTR = 'data-mvs-made';
 
 /** An effect with `off` stays in the list but isn't drawn (Figma's eye on an effect row). */
@@ -231,18 +313,31 @@ type LiveKind =
   | { kind: 'mask' }
   /** Figma's alpha mask: the top shape's opacity (a picture's see-through parts) decides what shows. */
   | { kind: 'alpha' }
-  | { kind: 'blur'; r: number }
+  /** Figma's Layer blur; with `to`, Progressive: from `r` on one side to `to` on the other. */
+  | { kind: 'blur'; r: number; to?: number; dir?: BlurDir; line?: BlurLine }
+  /** Figma's Background blur: what's under the layer, blurred, seen through it (see backdrop.ts). */
+  | { kind: 'backdrop'; r: number; to?: number; dir?: BlurDir; line?: BlurLine }
+  /** Figma's Glass: what's behind bent and lit by the layer (`r` is its frost, a blur). */
+  | ({ kind: 'glass'; r: number } & GlassLook)
   | { kind: 'glow'; r: number; color: string }
-  | { kind: 'soft'; dx: number; dy: number; r: number; color: string; opacity: number; spread?: number }
+  /** `under: false`: nothing shows through the layer's own see-through parts (Figma's Show behind transparent areas, off). */
+  | { kind: 'soft'; dx: number; dy: number; r: number; color: string; opacity: number; spread?: number; under?: false }
   /** Figma's inner shadow: the same settings as a drop shadow, drawn inside the shape's edge. */
   | { kind: 'inner'; dx: number; dy: number; r: number; color: string; opacity: number; spread?: number }
-  | { kind: 'grain'; amount: number; size?: number; color?: string }
+  /**
+   * Figma's Noise: `amount` is the density; `size` the grain (and `sizeY` when it differs across); mono (one colour,
+   * the default), duo (speckles between two colours) or multi (every colour); `opacity` fades the whole layer of it.
+   */
+  | { kind: 'grain'; amount: number; size?: number; sizeY?: number; color?: string; mode?: 'duo' | 'multi'; color2?: string; opacity?: number }
   /** Figma's Texture: the edges roughened (`size` is the grain of the roughness, `radius` how far edges move). */
   | { kind: 'texture'; size: number; radius: number; clip: boolean };
 
 const FILTER_KINDS = new Set(['blur', 'glow', 'soft', 'inner', 'grain', 'texture']);
 /** The group's own short id for its clip, mask and filter (so `url(#…)` stays the same while it's edited). */
 export const FX_ATTR = 'data-mvs-fx';
+/** Marks the layer that is its group's mask (it isn't drawn, only used). */
+export const MASKER_ATTR = 'data-mvs-masker';
+export const isMasking = (e: LiveEffect) => e.kind === 'clip' || e.kind === 'mask' || e.kind === 'alpha';
 const num = (v: string | undefined, d: number, lo: number, hi: number) => {
   const n = Number(v);
   return Number.isFinite(n) && v !== '' ? Math.max(lo, Math.min(hi, n)) : d;
@@ -271,7 +366,22 @@ function parsePart(part: string): LiveEffect | null {
       if (kind === 'shadow') return { kind: 'shadow', dx: Number(args[0]) || 0, dy: Number(args[1]) || 0, color: safeHex(args[2]) };
       if (kind === 'outline') return { kind: 'outline', width: Math.max(0.1, Math.min(400, Number(args[0]) || 4)), color: safeHex(args[1]) };
       if (kind === 'clip' || kind === 'mask' || kind === 'alpha') return { kind };
-      if (kind === 'blur') return { kind, r: num(args[0], 4, 0, 200) };
+      if (kind === 'blur' || kind === 'backdrop') {
+        const dir = BLUR_DIRS.find((d) => d === args[2]);
+        const pts = (args[2] ?? '').split('/').map(Number);
+        const line = !dir && pts.length === 4 && pts.every((v) => Number.isFinite(v) && Math.abs(v) <= 20) ? (pts as BlurLine) : null;
+        return { kind, r: num(args[0], 4, 0, 200), ...(args[1] ? { to: num(args[1], 4, 0, 200), ...(line ? { line } : { dir: dir ?? 'down' }) } : {}) };
+      }
+      if (kind === 'glass')
+        return {
+          kind,
+          r: num(args[0], 2, 0, 200),
+          angle: num(args[1], 315, -360, 360),
+          light: num(args[2], 80, 0, 100),
+          refraction: num(args[3], 80, 0, 100),
+          depth: num(args[4], 20, 0, 100),
+          dispersion: num(args[5], 50, 0, 100),
+        };
       if (kind === 'glow') return { kind, r: num(args[0], 8, 0, 200), color: safeHex(args[1]) };
       if (kind === 'soft' || kind === 'inner')
         return {
@@ -282,12 +392,26 @@ function parsePart(part: string): LiveEffect | null {
           color: safeHex(args[3]),
           opacity: num(args[4], 0.35, 0, 1),
           spread: num(args[5], 0, -200, 200),
-        };
+          ...(kind === 'soft' && args[6] === '0' ? { under: false as const } : {}),
+        } as LiveEffect;
       if (kind === 'grain') {
-        // Figma's Noise: density, noise size and colour (black when none is set).
+        // Figma's Noise: density, noise size and colour (black when none is set); then the Y size, Duo / Multi, the
+        // second colour and the opacity, written only when they're set.
+        const hex = (v: string | undefined) => (v && /^#[0-9a-f]{6}$/i.test(v) ? v : undefined);
         const size = num(args[1], 1, 0.1, 100);
-        const color = args[2] && /^#[0-9a-f]{6}$/i.test(args[2]) ? args[2] : undefined;
-        return { kind, amount: num(args[0], 0.35, 0, 1), ...(size !== 1 ? { size } : {}), ...(color ? { color } : {}) };
+        const sizeY = args[3] ? num(args[3], size, 0.1, 100) : size;
+        const mode = args[4] === 'duo' || args[4] === 'multi' ? args[4] : undefined;
+        const opacity = args[6] ? num(args[6], 1, 0, 1) : 1;
+        return {
+          kind,
+          amount: num(args[0], 0.35, 0, 1),
+          ...(size !== 1 ? { size } : {}),
+          ...(sizeY !== size ? { sizeY } : {}),
+          ...(hex(args[2]) ? { color: hex(args[2]) } : {}),
+          ...(mode ? { mode } : {}),
+          ...(mode === 'duo' && hex(args[5]) ? { color2: hex(args[5]) } : {}),
+          ...(opacity < 1 ? { opacity } : {}),
+        };
       }
       if (kind === 'texture') return { kind, size: num(args[0], 4, 0.1, 400), radius: num(args[1], 2, 0, 400), clip: args[2] !== '0' };
       if (kind === 'extrude') return { kind: 'extrude', depth: Math.max(1, Math.min(200, Number(args[0]) || 8)), color: safeHex(args[1]) };
@@ -321,14 +445,20 @@ function partValue(e: LiveEffect): string {
         case 'alpha':
           return e.kind;
         case 'blur':
-          return `blur:${fmt(e.r)}`;
+        case 'backdrop':
+          return `${e.kind}:${fmt(e.r)}${e.to !== undefined ? `,${fmt(e.to)},${e.line ? e.line.map((v) => fmt(v, 3)).join('/') : (e.dir ?? 'down')}` : ''}`;
+        case 'glass':
+          return `glass:${fmt(e.r)},${fmt(e.angle, 0)},${fmt(e.light, 0)},${fmt(e.refraction, 0)},${fmt(e.depth, 0)},${fmt(e.dispersion, 0)}`;
         case 'glow':
           return `glow:${fmt(e.r)},${e.color}`;
         case 'soft':
         case 'inner':
-          return `${e.kind}:${fmt(e.dx)},${fmt(e.dy)},${fmt(e.r)},${e.color},${fmt(e.opacity, 2)}${e.spread ? ',' + fmt(e.spread) : ''}`;
-        case 'grain':
-          return `grain:${fmt(e.amount, 2)}${e.size || e.color ? `,${fmt(e.size ?? 1, 2)}` : ''}${e.color ? `,${e.color}` : ''}`;
+          return `${e.kind}:${fmt(e.dx)},${fmt(e.dy)},${fmt(e.r)},${e.color},${fmt(e.opacity, 2)}${e.kind === 'soft' && e.under === false ? `,${fmt(e.spread ?? 0)},0` : e.spread ? ',' + fmt(e.spread) : ''}`;
+        case 'grain': {
+          const more = e.sizeY !== undefined || e.mode || e.opacity !== undefined;
+          if (!more) return `grain:${fmt(e.amount, 2)}${e.size || e.color ? `,${fmt(e.size ?? 1, 2)}` : ''}${e.color ? `,${e.color}` : ''}`;
+          return `grain:${fmt(e.amount, 2)},${fmt(e.size ?? 1, 2)},${e.color ?? '#000000'},${fmt(e.sizeY ?? e.size ?? 1, 2)},${e.mode ?? 'mono'},${e.mode === 'duo' ? (e.color2 ?? '#ffffff') : ''},${fmt(e.opacity ?? 1, 2)}`;
+        }
         case 'texture':
           return `texture:${fmt(e.size, 2)},${fmt(e.radius, 2)},${e.clip ? 1 : 0}`;
       }
@@ -338,6 +468,7 @@ function partValue(e: LiveEffect): string {
 
 /** The live group the picked shapes all sit in (a pick is a group's shapes), if any. */
 export function liveGroupOf(doc: SvgDoc, ids: number[]): SvgNode | null {
+  const picked = new Set(ids);
   // One shape with effects of its own (a drop shadow, a blur…, like Figma's layer effects): that shape.
   if (ids.length === 1) {
     const n = doc.nodes[ids[0]];
@@ -347,12 +478,21 @@ export function liveGroupOf(doc: SvgDoc, ids: number[]): SvgNode | null {
     let found: SvgNode | null = null;
     for (let cur: number | null = id; cur !== null; cur = doc.nodes[cur]?.parent ?? null) {
       const n = doc.nodes[cur];
-      if (n?.tag === 'g' && attr(n, LIVE_ATTR) !== undefined) found = n;
+      if (n?.tag !== 'g' || attr(n, LIVE_ATTR) === undefined) continue;
+      // A mask is the whole group's: a layer picked inside a masked drawing takes effects of its own.
+      if (parseLive(attr(n, LIVE_ATTR)).every(isMasking) && !shapesWithin(doc, n).every((i) => picked.has(i))) continue;
+      found = n;
     }
     return found;
   };
   const groups = ids.map(owner);
   return groups.length && groups.every((g) => g && g === groups[0]) ? groups[0] : null;
+}
+
+/** The layer's own shapes (not the made copies of its effects): what stays picked after an effect is added. */
+function ownShapesWithin(doc: SvgDoc, node: SvgNode): number[] {
+  const own = shapesWithin(doc, node).filter((id) => !insideMade(doc, doc.nodes[id]));
+  return own.length ? own : shapesWithin(doc, node);
 }
 
 /** Wraps the picked shapes in a live group with `effect` (or adds the effect to the live group picked). */
@@ -370,8 +510,9 @@ export function addLive(source: string, ids: number[], effect: LiveEffect): Edit
         (e.kind === 'mirror' && effect.kind === 'mirror' && e.axis !== effect.axis),
     );
     const next = refreshLive(applyEdits(source, [setAttrEdit(one, LIVE_ATTR, liveValue([...list, effect]))]));
-    const g = parseSvg(next).nodes[one.id];
-    return { source: next, select: g ? shapesWithin(parseSvg(next), g) : ids };
+    const after = parseSvg(next);
+    const g = after.nodes[one.id];
+    return { source: next, select: g ? ownShapesWithin(after, g) : ids };
   }
   // A pick inside a group (its shapes) wraps the whole top group.
   const top = (id: number) => {
@@ -385,19 +526,33 @@ export function addLive(source: string, ids: number[], effect: LiveEffect): Edit
     .sort((a, b) => a.start - b.start);
   if (!nodes.length) return { source, select: ids };
   // Like Figma, an effect belongs to the layer: one shape takes a filter effect (drop shadow, blur, glow, grain)
-  // itself, and one plain group takes any effect itself. No new group, and the selection stays as it was.
+  // itself, and one plain group picked whole (nested or not) takes any effect itself. No new group, and the
+  // selection stays as it was.
   const lone = ids.length === 1 ? doc.nodes[ids[0]] : undefined;
   const plainGroup = (n: SvgNode) =>
     n.tag === 'g' && ['data-mvs-bool', 'data-mvs-symbol', 'data-mvs-instance', MADE_ATTR].every((k) => attr(n, k) === undefined);
+  const filterKind = FILTER_KINDS.has(effect.kind) || effect.kind === 'backdrop' || effect.kind === 'glass';
+  const layers = pickedLayers(doc, ids);
   const owner =
-    lone && SHAPE_TAGS.has(lone.tag) && FILTER_KINDS.has(effect.kind) && !insideMade(doc, lone)
-      ? lone
-      : nodes.length === 1 && plainGroup(nodes[0])
-        ? nodes[0]
-        : null;
+    lone && SHAPE_TAGS.has(lone.tag) && filterKind && !insideMade(doc, lone) ? lone : layers.length === 1 && plainGroup(layers[0]) ? layers[0] : null;
   if (owner) {
     const next = refreshLive(applyEdits(source, [setAttrEdit(owner, LIVE_ATTR, liveValue([effect]))]));
-    return { source: next, select: ids };
+    // The made copies (a long shadow's, an extrusion's) go in before the layer's own shapes and shift their ids: the
+    // pick is the layer's shapes as they are now (the made ones are left out of a selection), so it stays picked.
+    const after = parseSvg(next);
+    const same = after.nodes.find((n) => n.tag === owner.tag && n.start === owner.start);
+    return { source: next, select: same ? ownShapesWithin(after, same) : ids };
+  }
+  // Several layers: a layer effect goes on each of them, like Figma's (they stay where they are, no group made).
+  if (layers.length > 1 && filterKind && layers.every((n) => (SHAPE_TAGS.has(n.tag) && !insideMade(doc, n)) || plainGroup(n))) {
+    const edits = layers.map((n) =>
+      setAttrEdit(
+        n,
+        LIVE_ATTR,
+        liveValue([...parseLive(attr(n, LIVE_ATTR)).filter((e) => e.kind !== effect.kind || effect.kind === 'soft' || effect.kind === 'inner'), effect]),
+      ),
+    );
+    return { source: refreshLive(applyEdits(source, edits)), select: ids };
   }
   const first = nodes[0];
   const indent = source.slice(source.lastIndexOf('\n', first.start - 1) + 1, first.start).match(/^\s*/)?.[0] ?? '  ';
@@ -408,10 +563,12 @@ export function addLive(source: string, ids: number[], effect: LiveEffect): Edit
     shadow: 'Shadow',
     extrude: '3D',
     outline: 'Outline',
-    clip: 'Clipping mask',
-    mask: 'Opacity mask',
-    alpha: 'Alpha mask',
+    clip: 'Mask group',
+    mask: 'Mask group',
+    alpha: 'Mask group',
     blur: 'Blur',
+    backdrop: 'Background blur',
+    glass: 'Glass',
     glow: 'Glow',
     soft: 'Drop shadow',
     inner: 'Inner shadow',
@@ -428,61 +585,200 @@ export function addLive(source: string, ids: number[], effect: LiveEffect): Edit
   return { source: next, select: g ? shapesWithin(after, g) : [] };
 }
 
+/** The picked shapes that are a group's mask (or in it). */
+export function maskLayersIn(doc: SvgDoc, ids: number[]): number[] {
+  if (!doc.source.includes(MASKER_ATTR)) return [];
+  return ids.filter((id) => {
+    for (let c: number | null = id; c !== null; c = doc.nodes[c]?.parent ?? null)
+      if (doc.nodes[c] && attr(doc.nodes[c], MASKER_ATTR) !== undefined) return true;
+    return false;
+  });
+}
+
+/** The pick without mask layers (their paint isn't seen, and a colour for the group would change the mask), unless only they are picked. */
+export function withoutMasks(doc: SvgDoc, ids: number[]): number[] {
+  const masks = new Set(maskLayersIn(doc, ids));
+  return masks.size && masks.size < ids.length ? ids.filter((id) => !masks.has(id)) : ids;
+}
+
+/** The mask group a pick stands for: one picked whole (the outermost), or the one whose mask layer is picked. */
+export function maskGroupOf(doc: SvgDoc, ids: number[]): SvgNode | null {
+  if (!ids.length) return null;
+  const picked = new Set(ids);
+  const masked = (n: SvgNode) =>
+    n.tag === 'g' &&
+    (parseLive(attr(n, LIVE_ATTR)).some(isMasking) || (attr(n, LIVE_ATTR) === undefined && /url\(/.test(`${attr(n, 'clip-path')}${attr(n, 'mask')}`)));
+  let found: SvgNode | null = null;
+  for (let p = doc.nodes[ids[0]]?.parent ?? null; p !== null; p = doc.nodes[p].parent) {
+    const g = doc.nodes[p];
+    if (!masked(g)) continue;
+    const inIt = shapesWithin(doc, g);
+    const has = new Set(inIt);
+    if (!ids.every((id) => has.has(id))) continue;
+    if (inIt.every((id) => picked.has(id))) found = g;
+    else if (!found) {
+      const m = g.children.map((c) => doc.nodes[c]).find((c) => attr(c, MASKER_ATTR) !== undefined);
+      const own = m ? (SHAPE_TAGS.has(m.tag) ? [m.id] : shapesWithin(doc, m)) : [];
+      if (own.length === ids.length && own.every((id) => picked.has(id))) found = g;
+    }
+  }
+  return found;
+}
+
 /**
  * Figma's Use as mask (⌃⌘M): the bottom picked layer masks the others (by its alpha, Figma's default), all in one
- * group. Here the mask is a group's top layer, so that layer moves up first; it isn't drawn, so nothing looks moved.
- * On a group that's masked already, the mask is released instead.
+ * group. The mask is kept as the group's top layer; it isn't drawn, so nothing looks moved. On a mask group (or its
+ * mask layer), the mask is released instead.
  */
 export function maskByBottom(source: string, ids: number[]): EditResult & { released?: boolean } {
   const doc = parseSvg(source);
-  const g = liveGroupOf(doc, ids);
-  const at = g ? parseLive(attr(g, LIVE_ATTR)).findIndex((e) => e.kind === 'clip' || e.kind === 'mask' || e.kind === 'alpha') : -1;
-  if (g && at >= 0) {
-    // Released, like Figma's: the mask layer (the group's top one) shows again as an ordinary layer.
-    const kids = g.children.map((c) => doc.nodes[c]).filter((c) => attr(c, MADE_ATTR) === undefined);
-    const maskShape = kids.length > 1 ? kids[kids.length - 1] : null;
-    if (!maskShape) return { ...removeLive(source, ids, at), released: true };
-    // …back at the bottom, where it was picked from.
-    const markup = source.slice(maskShape.start, maskShape.end).replace(/ visibility="hidden"/, '');
-    const moved = applyEdits(source, [
-      { start: kids[0].start, end: kids[0].start, text: markup },
-      { start: maskShape.start, end: maskShape.end, text: '' },
-    ]);
-    return { ...removeLive(moved, shapesWithin(parseSvg(moved), parseSvg(moved).nodes[g.id]), at), released: true };
-  }
-  const top = (id: number) => {
-    let n = doc.nodes[id];
-    while (n && n.parent !== null && doc.nodes[n.parent].parent !== null) n = doc.nodes[n.parent];
-    return n;
+  const g = maskGroupOf(doc, ids);
+  if (g) return { ...releaseMask(source, doc, g), released: true };
+  // The picked layers, as they sit side by side in the group that holds them all.
+  const chain = (n: SvgNode) => {
+    const up: number[] = [];
+    for (let c: number | null = n.id; c !== null; c = doc.nodes[c].parent) up.unshift(c);
+    return up;
   };
-  const tops = [...new Set(ids.map((id) => top(id)?.id).filter((id): id is number => id !== undefined))]
-    .map((id) => doc.nodes[id])
-    .filter((n): n is SvgNode => !!n && n.parent !== null)
-    .sort((a, b) => a.start - b.start);
+  const layers = pickedLayers(doc, ids);
+  const chains = layers.map(chain);
+  if (chains.length < 2) return layers[0] ? maskWithin(source, doc, layers[0], ids) : { source, select: ids };
+  let depth = 0;
+  while (chains.every((c) => c.length > depth + 1 && c[depth] === chains[0][depth])) depth++;
+  const tops = [...new Set(chains.map((c) => c[depth]))].map((id) => doc.nodes[id]).sort((a, b) => a.start - b.start);
   if (tops.length < 2) return { source, select: ids };
-  // Mark the layers, move the bottom one above the rest, then find them again (ids follow document order).
-  const PICK = 'data-mvs-pick';
-  let next = setAttrsOn(
-    source,
-    tops.map((n) => n.id),
-    { [PICK]: '1' },
+  const [bottom, ...rest] = tops;
+  const fx = Math.random().toString(36).slice(2, 8);
+  const at = bottom.nameEnd - bottom.start;
+  const markup = source.slice(bottom.start, bottom.end);
+  const group = `<g ${LIVE_ATTR}="alpha" ${FX_ATTR}="${fx}" data-name="Mask group">\n${[
+    ...rest.map((n) => source.slice(n.start, n.end)),
+    attr(bottom, MASKER_ATTR) === undefined ? `${markup.slice(0, at)} ${MASKER_ATTR}="1"${markup.slice(at)}` : markup,
+  ].join('\n')}\n</g>`;
+  const last = rest[rest.length - 1];
+  const next = refreshLive(
+    applyEdits(
+      source,
+      tops.map((n) => ({ start: n.start, end: n.end, text: n === last ? group : '' })),
+    ).replace(/\n\s*\n/g, '\n'),
   );
-  {
-    const d = parseSvg(next);
-    const marked = d.nodes.filter((n) => attr(n, PICK) === '1').sort((a, b) => a.start - b.start);
-    const [bottom, last] = [marked[0], marked[marked.length - 1]];
-    const markup = next.slice(bottom.start, bottom.end);
-    next = applyEdits(next, [
-      { start: bottom.start, end: bottom.end, text: '' },
-      { start: last.end, end: last.end, text: markup },
-    ]);
-  }
-  const d = parseSvg(next);
-  const marked = d.nodes.filter((n) => attr(n, PICK) === '1').map((n) => n.id);
-  next = setAttrsOn(next, marked, { [PICK]: null });
   const after = parseSvg(next);
-  const shapes = marked.flatMap((id) => (SHAPE_TAGS.has(after.nodes[id].tag) ? [id] : shapesWithin(after, after.nodes[id])));
-  return addLive(next, shapes, { kind: 'alpha' });
+  const made = after.nodes.find((n) => n.tag === 'g' && attr(n, FX_ATTR) === fx);
+  return { source: next, select: made ? shapesWithin(after, made) : [] };
+}
+
+/** On a mask group made from one picked layer. */
+const SOLO_ATTR = 'data-mvs-mask-solo';
+/**
+ * Use as mask on what's picked. One layer picked masks every layer above it in its group or artboard, like Figma, and
+ * stays picked (so the same again takes the mask off); with nothing above it, a group is masked by its own bottom layer.
+ */
+export function maskPicked(source: string, ids: number[]): EditResult & { released?: boolean } {
+  const doc = parseSvg(source);
+  const layers = pickedLayers(doc, ids);
+  const has = maskGroupOf(doc, ids);
+  if (has && attr(has, SOLO_ATTR) !== undefined) {
+    // Made from one layer: its group goes again too, and that layer stays picked at the bottom.
+    const plain = maskByBottom(applyEdits(source, [removeAttrEdit(source, has, SOLO_ATTR)!]), ids);
+    // (Given effects of its own since, the group stays to hold them.)
+    if (parseLive(attr(has, LIVE_ATTR)).length > 1) return plain;
+    const free = ungroupNodes(plain.source, plain.select ?? []);
+    const bottom = pickedLayers(parseSvg(free.source), free.select ?? [])[0];
+    return { ...free, select: bottom ? (SHAPE_TAGS.has(bottom.tag) ? [bottom.id] : shapesWithin(parseSvg(free.source), bottom)) : free.select, released: true };
+  }
+  if (layers.length !== 1 || has) return maskByBottom(source, ids);
+  const [one] = layers;
+  const parent = one.parent === null ? null : doc.nodes[one.parent];
+  // (Not inside a boolean, a mask or an instance: their layers belong to them.)
+  const own = parent && [LIVE_ATTR, 'data-mvs-bool', MADE_ATTR].some((k) => attr(parent, k) !== undefined);
+  const above = parent && !own ? parent.children.map((c) => doc.nodes[c]).filter((n) => n.start > one.start && (SHAPE_TAGS.has(n.tag) || n.tag === 'g')) : [];
+  if (!above.length) return maskByBottom(source, ids);
+  const out = maskByBottom(source, [...ids, ...above.flatMap((n) => (SHAPE_TAGS.has(n.tag) ? [n.id] : shapesWithin(doc, n)))]);
+  const after = parseSvg(out.source);
+  const g = maskGroupOf(after, out.select ?? []);
+  const masker = g?.children.map((c) => after.nodes[c]).find((c) => attr(c, MASKER_ATTR) !== undefined);
+  // (An attribute on the group: no layer's id changes.)
+  return g && masker
+    ? { source: applyEdits(out.source, [setAttrEdit(g, SOLO_ATTR, '1')]), select: SHAPE_TAGS.has(masker.tag) ? [masker.id] : shapesWithin(after, masker) }
+    : out;
+}
+
+/** One plain group picked whole becomes the mask group itself: its bottom layer masks the others. */
+function maskWithin(source: string, doc: SvgDoc, g: SvgNode, ids: number[]): EditResult {
+  const plain =
+    g.tag === 'g' && [LIVE_ATTR, 'data-mvs-bool', 'data-mvs-symbol', 'data-mvs-instance', MADE_ATTR, 'filter'].every((k) => attr(g, k) === undefined);
+  const kids = g.children.map((c) => doc.nodes[c]).filter((c) => SHAPE_TAGS.has(c.tag) || c.tag === 'g');
+  if (!plain || kids.length < 2) return { source, select: ids };
+  const [bottom, last] = [kids[0], kids[kids.length - 1]];
+  const at = bottom.nameEnd - bottom.start;
+  const text = source.slice(bottom.start, bottom.end);
+  const edits: TextEdit[] = [
+    setAttrEdit(g, LIVE_ATTR, 'alpha'),
+    setAttrEdit(g, FX_ATTR, Math.random().toString(36).slice(2, 8)),
+    { start: bottom.start, end: bottom.end, text: '' },
+    { start: last.end, end: last.end, text: `${text.slice(0, at)} ${MASKER_ATTR}="1"${text.slice(at)}` },
+  ];
+  if (/^Group( \d+)?$/.test(attr(g, 'data-name') ?? 'Group')) edits.push(setAttrEdit(g, 'data-name', 'Mask group'));
+  const next = refreshLive(applyEdits(source, edits));
+  const after = parseSvg(next);
+  return { source: next, select: shapesWithin(after, after.nodes[g.id]) };
+}
+
+export type MaskKind = 'alpha' | 'clip' | 'mask';
+/** The mask on the pick (see maskGroupOf): its group, kind and whether it's on. An imported clip that couldn't become a layer has no kind. */
+export function maskOf(doc: SvgDoc, ids: number[]): { group: number; kind: MaskKind | null; off: boolean } | null {
+  const g = maskGroupOf(doc, ids);
+  if (!g) return null;
+  const e = parseLive(attr(g, LIVE_ATTR)).find(isMasking);
+  return { group: g.id, kind: e ? (e.kind as MaskKind) : null, off: !!e?.off };
+}
+
+/** Whether a mask group's mask is switched off (its layer's eye in the list). */
+export const maskIsOff = (group: SvgNode): boolean => !!parseLive(attr(group, LIVE_ATTR)).find(isMasking)?.off;
+
+/** Changes a mask group's kind of mask, or switches the mask off and on. */
+export function setMask(source: string, group: number, next: { kind?: MaskKind; off?: boolean }): string {
+  const g = parseSvg(source).nodes[group];
+  const list = g ? parseLive(attr(g, LIVE_ATTR)) : [];
+  if (!list.some(isMasking)) return source;
+  const changed = list.map((e) => (isMasking(e) ? ({ kind: next.kind ?? e.kind, ...((next.off ?? e.off) ? { off: true } : {}) } as LiveEffect) : e));
+  return refreshLive(applyEdits(source, [setAttrEdit(g, LIVE_ATTR, liveValue(changed))]));
+}
+
+/** The mask off a group: its layer shows again as an ordinary one, at the bottom, where Use as mask takes it from. */
+function releaseMask(source: string, doc: SvgDoc, g: SvgNode): EditResult {
+  const own = g.children.map((c) => doc.nodes[c]).filter((c) => attr(c, MADE_ATTR) === undefined);
+  const live = attr(g, LIVE_ATTR);
+  const edits: TextEdit[] = [];
+  const drop = (n: SvgNode, name: string) => {
+    const e = removeAttrEdit(source, n, name);
+    if (e) edits.push(e);
+  };
+  if (live === undefined) {
+    // A clip kept as it came (see masksAsLayers): it's only taken off.
+    drop(g, 'clip-path');
+    drop(g, 'mask');
+  } else {
+    const list = parseLive(live).filter((e) => !isMasking(e));
+    edits.push(setAttrEdit(g, LIVE_ATTR, liveValue(list)));
+    const m = own.find((c) => attr(c, MASKER_ATTR) !== undefined) ?? own[own.length - 1];
+    if (m && own.length > 1) {
+      const text = source
+        .slice(m.start, m.end)
+        .replace(/ visibility="hidden"/, '')
+        .replace(` ${MASKER_ATTR}="1"`, '');
+      edits.push({ start: own[0].start, end: own[0].start, text }, { start: m.start, end: m.end, text: '' });
+    }
+  }
+  if (attr(g, 'data-name') === 'Mask group') drop(g, 'data-name');
+  let next = refreshLive(applyEdits(source, edits));
+  const n = parseSvg(next).nodes[g.id];
+  if (n && attr(n, LIVE_ATTR) === '') {
+    const off = [LIVE_ATTR, FX_ATTR].map((k) => removeAttrEdit(next, n, k)).filter((e): e is TextEdit => !!e);
+    next = applyEdits(next, off);
+  }
+  const after = parseSvg(next);
+  return { source: next, select: after.nodes[g.id] ? shapesWithin(after, after.nodes[g.id]) : [] };
 }
 
 /** Takes one live effect off the group the picked shapes are in (the last one gone, the group's made parts go too). */
@@ -500,6 +796,21 @@ export function removeLive(source: string, ids: number[], index: number): EditRe
     const a = after?.attrs.find((x) => x.name === LIVE_ATTR);
     if (a) next = applyEdits(next, [{ start: a.start - 1, end: a.end, text: '' }]);
   }
+  const after = parseSvg(next);
+  const ng = after.nodes[g.id];
+  return { source: next, select: ng ? shapesWithin(after, ng) : ids };
+}
+
+/** Moves an applied effect to another place in its list (dragging a row), like Figma's effect order. */
+export function moveLive(source: string, ids: number[], from: number, to: number): EditResult {
+  const doc = parseSvg(source);
+  const g = liveGroupOf(doc, ids);
+  if (!g) return { source, select: ids };
+  const list = parseLive(attr(g, LIVE_ATTR));
+  if (from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return { source, select: ids };
+  const [e] = list.splice(from, 1);
+  list.splice(to, 0, e);
+  const next = refreshLive(applyEdits(source, [setAttrEdit(g, LIVE_ATTR, liveValue(list))]));
   const after = parseSvg(next);
   const ng = after.nodes[g.id];
   return { source: next, select: ng ? shapesWithin(after, ng) : ids };
@@ -537,7 +848,7 @@ export function expandLive(source: string, ids: number[]): string {
 
 /** Redraws every live group's made copies from its own shapes. Quick, and does nothing when there are none. */
 export function refreshLive(source: string): string {
-  if (!source.includes(LIVE_ATTR) && !source.includes(SHAPE_FX)) return source;
+  if (!source.includes(LIVE_ATTR) && !source.includes(SHAPE_FX) && !source.includes(MASKER_ATTR)) return source;
   return refreshShapeFx(refreshGroups(source));
 }
 
@@ -556,7 +867,10 @@ function refreshShapeFx(source: string): string {
   const seen = new Set<string>();
   for (const n of doc.shapes) {
     if (attr(n, LIVE_ATTR) === undefined || insideMade(doc, n)) continue;
-    const chain = filterChain(parseLive(attr(n, LIVE_ATTR)).filter((e) => !e.off && FILTER_KINDS.has(e.kind)));
+    const chain = filterChain(
+      parseLive(attr(n, LIVE_ATTR)).filter((e) => !e.off && FILTER_KINDS.has(e.kind)),
+      () => filterBox(doc, n),
+    );
     // Its own filter id (a pasted copy gets a new one, so the two can be changed apart).
     let fx = attr(n, FX_ATTR);
     if (!fx || seen.has(fx)) {
@@ -566,7 +880,7 @@ function refreshShapeFx(source: string): string {
     seen.add(fx);
     const url = `url(#fx-${fx})`;
     if (chain) {
-      filters.push(`<filter id="fx-${fx}" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">${chain}</filter>`);
+      filters.push(`<filter id="fx-${fx}" ${filterArea(doc, n, chain)} color-interpolation-filters="sRGB">${chain}</filter>`);
       if (attr(n, 'filter') !== url) edits.push(setAttrEdit(n, 'filter', url));
     } else {
       const f = removeAttrEdit(source, n, 'filter');
@@ -577,28 +891,56 @@ function refreshShapeFx(source: string): string {
   const old = doc.root.children.map((c) => doc.nodes[c]).find((c) => c.tag === 'defs' && attr(c, MADE_ATTR) === SHAPE_FX);
   if (old) {
     if (source.slice(old.start, old.end) !== block) edits.push({ start: old.start, end: old.end, text: block });
-  } else if (block) edits.push({ start: doc.root.closeStart, end: doc.root.closeStart, text: block });
+  } else if (block) {
+    // Right before the file's own close (not the root's `closeStart`: with a group as the last layer that lands
+    // inside the group).
+    const at = source.lastIndexOf('</svg>');
+    edits.push({ start: at < 0 ? doc.root.closeStart : at, end: at < 0 ? doc.root.closeStart : at, text: block });
+  }
   return edits.length ? applyEdits(source, edits) : source;
 }
 
 function refreshGroups(source: string): string {
-  if (!source.includes(LIVE_ATTR)) return source;
+  if (!source.includes(LIVE_ATTR) && !source.includes(MASKER_ATTR)) return source;
   const doc = parseSvg(source);
   const groups = doc.nodes.filter((n) => n.tag === 'g' && attr(n, LIVE_ATTR) !== undefined);
-  if (!groups.length) return source;
+  const maskers = new Set<SvgNode>();
   const [vx, vy, vw, vh] = viewBoxOfDoc(doc);
   const [cx, cy] = [vx + vw / 2, vy + vh / 2];
   const edits: TextEdit[] = [];
+  const seen = new Set<string>();
   for (const g of groups) {
     // Groups inside another live group's made copy are copies too; skip them.
     if (insideMade(doc, g)) continue;
     const all = g.children.map((c) => doc.nodes[c]).filter((c) => attr(c, MADE_ATTR) === undefined);
     // Effects switched off (eye closed) aren't drawn.
-    const effects = parseLive(attr(g, LIVE_ATTR)).filter((e) => !e.off);
-    // A clipping or opacity mask is the top shape, like Illustrator's; the copies are made from the rest.
-    const masking = effects.find((e) => e.kind === 'clip' || e.kind === 'mask' || e.kind === 'alpha');
-    const maskShape = masking && all.length > 1 ? all[all.length - 1] : null;
-    const own = maskShape ? all.slice(0, -1) : all;
+    let list = parseLive(attr(g, LIVE_ATTR));
+    const masks = list.filter(isMasking);
+    // The mask is the layer marked as it; a new mask takes the top one, like Illustrator's. (Files from before the
+    // mark have it on top, hidden.) With the mask layer deleted, or nothing left to mask, the mask is gone.
+    const top = all[all.length - 1];
+    const marked = all.filter((c) => attr(c, MASKER_ATTR) !== undefined).pop();
+    const old = attr(g, FX_ATTR);
+    const pointed = old !== undefined && [attr(g, 'clip-path'), attr(g, 'mask')].some((v) => v === `url(#clip-${old})` || v === `url(#mask-${old})`);
+    const masker = !masks.length || all.length < 2 ? undefined : (marked ?? (pointed && attr(top, 'visibility') !== 'hidden' ? undefined : top));
+    if (masks.length && !masker) {
+      list = list.filter((e) => !isMasking(e));
+      edits.push(setAttrEdit(g, LIVE_ATTR, liveValue(list)));
+      // An ordinary group again: back to its numbered name.
+      const named = attr(g, 'data-name') === 'Mask group' ? removeAttrEdit(source, g, 'data-name') : null;
+      if (named) edits.push(named);
+    }
+    if (masker) {
+      maskers.add(masker);
+      // The mask shape itself isn't drawn, only used.
+      if (attr(masker, MASKER_ATTR) === undefined) edits.push(setAttrEdit(masker, MASKER_ATTR, '1'));
+      if (attr(masker, 'visibility') !== 'hidden') edits.push(setAttrEdit(masker, 'visibility', 'hidden'));
+    }
+    const effects = list.filter((e) => !e.off);
+    const masking = effects.find(isMasking);
+    const maskShape = masking ? (masker ?? null) : null;
+    // The copies are made from the rest.
+    const own = masker ? all.filter((c) => c !== masker) : all;
     // Copies get a fixed name, so layer naming never renumbers the shapes they were made from.
     const ownMarkup = own
       .map((c) => source.slice(c.start, c.end))
@@ -651,8 +993,11 @@ function refreshGroups(source: string): string {
     if (behind.length) edits.push({ start: firstOwn.start, end: firstOwn.start, text: `<g ${MADE_ATTR}="back" data-name="Live copy">${behind.join('')}</g>` });
     if (front.length) edits.push({ start: lastOwn.end, end: lastOwn.end, text: `<g ${MADE_ATTR}="front" data-name="Live copy">${front.join('')}</g>` });
     // Clip, mask and filter: made defs at the end of the group, and the group pointing at them.
-    const fx = attr(g, FX_ATTR) ?? `g${g.id}`;
-    if (attr(g, FX_ATTR) === undefined) edits.push(setAttrEdit(g, FX_ATTR, fx));
+    // (A copy of a group gets its own, or both would use the first one's mask.)
+    let fx = old ?? `g${g.id}`;
+    while (seen.has(fx)) fx = `g${g.id}${Math.random().toString(36).slice(2, 6)}`;
+    seen.add(fx);
+    if (old !== fx) edits.push(setAttrEdit(g, FX_ATTR, fx));
     const tail = all[all.length - 1];
     const defs: string[] = [];
     const point = (name: string, id: string | null) => {
@@ -663,27 +1008,61 @@ function refreshGroups(source: string): string {
       }
     };
     if (maskShape) {
-      const copy = source
-        .slice(maskShape.start, maskShape.end)
-        .replace(/ visibility="[^"]*"/g, '')
-        .replace(/ data-name="[^"]*"/g, '');
-      if (masking!.kind === 'clip') defs.push(`<clipPath id="clip-${fx}" ${MADE_ATTR}="clip">${copy}</clipPath>`);
-      else
+      if (masking!.kind === 'clip') defs.push(`<clipPath id="clip-${fx}" ${MADE_ATTR}="clip">${clipCopy(source, doc, maskShape)}</clipPath>`);
+      else {
+        const copy = maskCopy(source, maskShape);
+        const [x, y, w, h] = maskArea(doc, maskShape, copy) ?? [vx, vy, vw, vh];
         defs.push(
-          `<mask id="mask-${fx}" ${MADE_ATTR}="mask"${masking!.kind === 'alpha' ? ' mask-type="alpha"' : ''} maskUnits="userSpaceOnUse" x="${fmt(vx)}" y="${fmt(vy)}" width="${fmt(vw)}" height="${fmt(vh)}">${copy}</mask>`,
+          `<mask id="mask-${fx}" ${MADE_ATTR}="mask"${masking!.kind === 'alpha' ? ' mask-type="alpha"' : ''} maskUnits="userSpaceOnUse" x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}">${copy}</mask>`,
         );
-      // The mask shape itself isn't drawn, only used.
-      if (attr(maskShape, 'visibility') !== 'hidden') edits.push(setAttrEdit(maskShape, 'visibility', 'hidden'));
+      }
     }
     point('clip-path', maskShape && masking!.kind === 'clip' ? `clip-${fx}` : null);
     point('mask', maskShape && masking!.kind !== 'clip' ? `mask-${fx}` : null);
-    const chain = filterChain(effects.filter((e) => FILTER_KINDS.has(e.kind)));
-    if (chain)
-      defs.push(`<filter id="fx-${fx}" ${MADE_ATTR}="fx" x="-50%" y="-50%" width="200%" height="200%" color-interpolation-filters="sRGB">${chain}</filter>`);
+    const chain = filterChain(
+      effects.filter((e) => FILTER_KINDS.has(e.kind)),
+      () => filterBox(doc, g),
+    );
+    if (chain) defs.push(`<filter id="fx-${fx}" ${MADE_ATTR}="fx" ${filterArea(doc, g, chain)} color-interpolation-filters="sRGB">${chain}</filter>`);
     point('filter', chain ? `fx-${fx}` : null);
     if (defs.length) edits.push({ start: tail.end, end: tail.end, text: defs.join('') });
   }
+  // A mask layer taken out of its group, or whose mask is gone, is an ordinary layer again.
+  for (const n of doc.nodes) {
+    if (attr(n, MASKER_ATTR) === undefined || maskers.has(n) || insideMade(doc, n)) continue;
+    for (const k of attr(n, 'visibility') === 'hidden' ? [MASKER_ATTR, 'visibility'] : [MASKER_ATTR]) {
+      const e = removeAttrEdit(source, n, k);
+      if (e) edits.push(e);
+    }
+  }
   return edits.length ? applyEdits(source, edits) : source;
+}
+
+/** A mask layer's own markup, shown again and without its names. */
+function maskCopy(source: string, n: SvgNode): string {
+  let head = source.slice(n.start, n.nameEnd);
+  for (const a of n.attrs) if (!['visibility', MASKER_ATTR, 'data-name'].includes(a.name)) head += ` ${source.slice(a.start, a.end)}`;
+  const last = n.attrs[n.attrs.length - 1];
+  return head + source.slice(last ? last.end : n.nameEnd, n.end).replace(/ data-name="[^"]*"/g, '');
+}
+
+/** A mask layer as a clip's shapes: SVG takes no groups in a clip, so a group's shapes go in one by one. */
+function clipCopy(source: string, doc: SvgDoc, n: SvgNode, rule?: string, top = true): string {
+  if (!top && attr(n, 'visibility') === 'hidden') return '';
+  const own = attr(n, 'clip-rule') ?? rule;
+  if (n.tag === 'g') return n.children.map((c) => clipCopy(source, doc, doc.nodes[c], own, false)).join('');
+  if (!SHAPE_TAGS.has(n.tag)) return '';
+  const copy = maskCopy(source, n);
+  return own !== undefined && attr(n, 'clip-rule') === undefined ? copy.replace(/^<[\w-]+/, `$& clip-rule="${own}"`) : copy;
+}
+
+/** The area a mask is drawn in: round its shape, with room for its lines and effects. */
+function maskArea(doc: SvgDoc, n: SvgNode, copy: string): [number, number, number, number] | null {
+  const b = selectionBounds(doc, SHAPE_TAGS.has(n.tag) ? [n.id] : shapesWithin(doc, n));
+  if (!b) return null;
+  const line = Math.max(parseFloat(inherited(doc, n, 'stroke-width') ?? '1') || 0, ...[...copy.matchAll(/ stroke-width="([\d.]+)"/g)].map((m) => Number(m[1])));
+  const room = Math.max(b[2] - b[0], b[3] - b[1]) * 0.25 + line * 2;
+  return [b[0] - room, b[1] - room, b[2] - b[0] + room * 2, b[3] - b[1] + room * 2];
 }
 
 function insideMade(doc: SvgDoc, n: SvgNode): boolean {
@@ -714,13 +1093,15 @@ const hexRgb = (hex: string): [number, number, number] => {
 };
 
 /** The filter steps for blur, glow, soft drop shadow, noise and texture, one after another. */
-function filterChain(list: LiveEffect[]): string {
+export function filterChain(list: LiveEffect[], box: () => Bounds | null): string {
   if (!list.length) return '';
   let cur = 'SourceGraphic';
   const parts: string[] = [];
   list.forEach((e, k) => {
     const out = `f${k}`;
-    if (e.kind === 'blur') parts.push(`<feGaussianBlur in="${cur}" stdDeviation="${fmt(e.r)}" result="${out}"/>`);
+    const area = e.kind === 'blur' && e.to !== undefined ? box() : null;
+    if (e.kind === 'blur' && area) parts.push(...progressiveBlur(e, area, cur, out).map(pieceText));
+    else if (e.kind === 'blur') parts.push(`<feGaussianBlur in="${cur}" stdDeviation="${fmt(e.r)}" result="${out}"/>`);
     else if (e.kind === 'glow')
       parts.push(
         `<feGaussianBlur in="SourceAlpha" stdDeviation="${fmt(e.r)}" result="a${k}"/><feFlood flood-color="${e.color}" result="c${k}"/><feComposite in="c${k}" in2="a${k}" operator="in" result="g${k}"/><feMerge result="${out}"><feMergeNode in="g${k}"/><feMergeNode in="g${k}"/><feMergeNode in="${cur}"/></feMerge>`,
@@ -728,7 +1109,7 @@ function filterChain(list: LiveEffect[]): string {
     else if (e.kind === 'soft')
       parts.push(
         // Like Figma: spread grows (or shrinks) the shape first, then the blur. (r is the SVG deviation: Figma's Blur is twice it.)
-        `${e.spread ? `<feMorphology in="SourceAlpha" operator="${e.spread > 0 ? 'dilate' : 'erode'}" radius="${fmt(Math.abs(e.spread))}" result="p${k}"/>` : ''}<feGaussianBlur in="${e.spread ? `p${k}` : 'SourceAlpha'}" stdDeviation="${fmt(e.r)}" result="a${k}"/><feOffset in="a${k}" dx="${fmt(e.dx)}" dy="${fmt(e.dy)}" result="o${k}"/><feFlood flood-color="${e.color}" flood-opacity="${fmt(e.opacity, 2)}" result="c${k}"/><feComposite in="c${k}" in2="o${k}" operator="in" result="s${k}"/><feMerge result="${out}"><feMergeNode in="s${k}"/><feMergeNode in="${cur}"/></feMerge>`,
+        `${e.spread ? `<feMorphology in="SourceAlpha" operator="${e.spread > 0 ? 'dilate' : 'erode'}" radius="${fmt(Math.abs(e.spread))}" result="p${k}"/>` : ''}<feGaussianBlur in="${e.spread ? `p${k}` : 'SourceAlpha'}" stdDeviation="${fmt(e.r)}" result="a${k}"/><feOffset in="a${k}" dx="${fmt(e.dx)}" dy="${fmt(e.dy)}" result="o${k}"/><feFlood flood-color="${e.color}" flood-opacity="${fmt(e.opacity, 2)}" result="c${k}"/><feComposite in="c${k}" in2="o${k}" operator="in" result="s${k}"/>${e.under === false ? `<feComposite in="s${k}" in2="SourceAlpha" operator="out" result="u${k}"/>` : ''}<feMerge result="${out}"><feMergeNode in="${e.under === false ? 'u' : 's'}${k}"/><feMergeNode in="${cur}"/></feMerge>`,
       );
     else if (e.kind === 'inner')
       parts.push(
@@ -736,10 +1117,23 @@ function filterChain(list: LiveEffect[]): string {
         `<feOffset in="SourceAlpha" dx="${fmt(e.dx)}" dy="${fmt(e.dy)}" result="o${k}"/>${e.spread ? `<feMorphology in="o${k}" operator="${e.spread > 0 ? 'erode' : 'dilate'}" radius="${fmt(Math.abs(e.spread))}" result="p${k}"/>` : ''}<feGaussianBlur in="${e.spread ? `p${k}` : `o${k}`}" stdDeviation="${fmt(e.r)}" result="b${k}"/><feComposite in="SourceAlpha" in2="b${k}" operator="arithmetic" k2="1" k3="-1" result="i${k}"/><feFlood flood-color="${e.color}" flood-opacity="${fmt(e.opacity, 2)}" result="c${k}"/><feComposite in="c${k}" in2="i${k}" operator="in" result="s${k}"/><feMerge result="${out}"><feMergeNode in="${cur}"/><feMergeNode in="s${k}"/></feMerge>`,
       );
     else if (e.kind === 'grain') {
-      // Figma's Noise: speckles of one colour over the layer, kept inside it; a bigger size means coarser grain.
+      // Figma's Noise: speckles over the layer, kept inside it; a bigger size means coarser grain (X and Y apart).
+      // Mono tints every speckle one colour; Duo runs them from one colour to a second (the noise picks the mix);
+      // Multi keeps the noise's own colours. The alpha row turns the density into how many speckles show.
       const [r, g, b] = hexRgb(e.color ?? '#000000');
+      const alpha = `${fmt(e.amount * 1.6, 2)} 0 0 0 ${fmt(-e.amount * 0.5, 2)}`;
+      const rgb =
+        e.mode === 'multi'
+          ? '1 0 0 0 0 0 1 0 0 0 0 0 1 0 0'
+          : e.mode === 'duo'
+            ? (() => {
+                const [r2, g2, b2] = hexRgb(e.color2 ?? '#ffffff');
+                return `${fmt(r2 - r, 3)} 0 0 0 ${fmt(r, 3)} 0 ${fmt(g2 - g, 3)} 0 0 ${fmt(g, 3)} 0 0 ${fmt(b2 - b, 3)} 0 ${fmt(b, 3)}`;
+              })()
+            : `0 0 0 0 ${fmt(r, 3)} 0 0 0 0 ${fmt(g, 3)} 0 0 0 0 ${fmt(b, 3)}`;
+      const fade = e.opacity !== undefined && e.opacity < 1;
       parts.push(
-        `<feTurbulence type="fractalNoise" baseFrequency="${fmt(0.85 / (e.size ?? 1), 4)}" numOctaves="3" seed="7" result="t${k}"/><feColorMatrix in="t${k}" type="matrix" values="0 0 0 0 ${fmt(r, 3)} 0 0 0 0 ${fmt(g, 3)} 0 0 0 0 ${fmt(b, 3)} ${fmt(e.amount * 1.6, 2)} 0 0 0 ${fmt(-e.amount * 0.5, 2)}" result="n${k}"/><feComposite in="n${k}" in2="SourceAlpha" operator="in" result="m${k}"/><feMerge result="${out}"><feMergeNode in="${cur}"/><feMergeNode in="m${k}"/></feMerge>`,
+        `<feTurbulence type="fractalNoise" baseFrequency="${fmt(0.85 / (e.size ?? 1), 4)} ${fmt(0.85 / (e.sizeY ?? e.size ?? 1), 4)}" numOctaves="3" seed="7" result="t${k}"/><feColorMatrix in="t${k}" type="matrix" values="${rgb} ${alpha}" result="n${k}"/>${fade ? `<feComponentTransfer in="n${k}" result="f${k}"><feFuncA type="linear" slope="${fmt(e.opacity ?? 1, 2)}"/></feComponentTransfer>` : ''}<feComposite in="${fade ? `f${k}` : `n${k}`}" in2="SourceAlpha" operator="in" result="m${k}"/><feMerge result="${out}"><feMergeNode in="${cur}"/><feMergeNode in="m${k}"/></feMerge>`,
       );
     } else if (e.kind === 'texture')
       // Figma's Texture: the layer's edges pushed about by noise; Clip to shape keeps it inside the layer's own outline.
@@ -760,6 +1154,19 @@ function outlineCopy(markup: string, color: string, width: number): string {
       /<(path|rect|circle|ellipse|polygon|polyline|line)(?=[\s/>])/g,
       `<$1 stroke="${color}" stroke-width="${fmt(width * 2)}" stroke-linejoin="round" stroke-linecap="round"`,
     );
+}
+
+/** A layer's background blur, when it has one that's on. */
+export function backdropLook(n: SvgNode): BlurLook | null {
+  const live = attr(n, LIVE_ATTR);
+  if (!live) return null;
+  if (live.includes('glass:')) {
+    const g = parseLive(live).find((x) => x.kind === 'glass' && !x.off);
+    if (g?.kind === 'glass') return { r: g.r, glass: { angle: g.angle, light: g.light, refraction: g.refraction, depth: g.depth, dispersion: g.dispersion } };
+  }
+  if (!live.includes('backdrop:')) return null;
+  const e = parseLive(live).find((x) => x.kind === 'backdrop' && !x.off);
+  return e?.kind === 'backdrop' && Math.max(e.r, e.to ?? 0) > 0 ? e : null;
 }
 
 function viewBoxOfDoc(doc: SvgDoc): [number, number, number, number] {

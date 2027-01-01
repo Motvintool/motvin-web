@@ -80,7 +80,7 @@ export function LibraryGrid({
   if (!items.length) {
     return (
       <div key="grid-empty" className="mi-empty" role="status">
-        <p>No {config.nounPlural} match your filters.</p>
+        <p>No {config.nounPlural} found. Try another word, or clear the search and filters.</p>
       </div>
     );
   }

@@ -40,11 +40,39 @@ export type Handle = {
   anchor?: Point;
 };
 
-const NUMBER = /^[+-]?(?:\d*\.\d+|\d+\.?)(?:[eE][+-]?\d+)?/;
+// Sticky (`y`): read at `lastIndex`, without slicing the rest of the text for each number.
+const NUMBER = /[+-]?(?:\d*\.\d+|\d+\.?)(?:[eE][+-]?\d+)?/y;
 const ARGS: Record<string, number> = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
+
+// The last few long paths read, and what they read as. One drag frame of a traced shape's points reads the same
+// 100k-character path a dozen times over (points, handles, corners, the panel), so a long path is read once and each
+// caller gets its own copy, to change as it likes.
+const LONG = 4000;
+const READ = new Map<string, Segment[]>();
+
+const copySeg = (s: Segment): Segment => {
+  const o: Segment = { ...s };
+  if (s.end) o.end = [s.end[0], s.end[1]];
+  if (s.c1) o.c1 = [s.c1[0], s.c1[1]];
+  if (s.c2) o.c2 = [s.c2[0], s.c2[1]];
+  if (s.arc) o.arc = [...s.arc];
+  return o;
+};
 
 /** Parses path data. Stops quietly at the first thing it can't read. */
 export function parsePath(d: string): Segment[] {
+  if (d.length < LONG) return readPath(d);
+  let segs = READ.get(d);
+  if (segs) READ.delete(d);
+  else {
+    segs = readPath(d);
+    if (READ.size >= 8) READ.delete(READ.keys().next().value!);
+  }
+  READ.set(d, segs);
+  return segs.map(copySeg);
+}
+
+function readPath(d: string): Segment[] {
   const segs: Segment[] = [];
   let i = 0;
   let cur: Point = [0, 0];
@@ -56,7 +84,8 @@ export function parsePath(d: string): Segment[] {
   };
   const num = (): number | null => {
     skip();
-    const m = NUMBER.exec(d.slice(i));
+    NUMBER.lastIndex = i;
+    const m = NUMBER.exec(d);
     if (!m) return null;
     i += m[0].length;
     return parseFloat(m[0]);
@@ -151,7 +180,18 @@ export function parsePath(d: string): Segment[] {
 }
 
 /** A number written short: rounded, no trailing zeros, never "-0". */
+const TENS = [1, 10, 100, 1000, 10000, 100000, 1000000];
 export function fmt(n: number, precision = 3): string {
+  // Already short (a whole number, or no more decimals than kept): written as is, without toFixed (the slow part of
+  // rewriting a big file). The same text toFixed gives: n is that decimal to well within half its last place.
+  const ten = TENS[precision];
+  if (ten !== undefined && Number.isFinite(n)) {
+    const k = n * ten;
+    if (Number.isInteger(k) && Math.abs(k) < 1e15) {
+      const r = k / ten;
+      return String(Object.is(r, -0) ? 0 : r);
+    }
+  }
   const r = Number(n.toFixed(precision));
   return String(Object.is(r, -0) ? 0 : r);
 }
@@ -199,8 +239,11 @@ export function serializePath(segs: Segment[], options: SerializeOptions = {}): 
       continue;
     }
     const end = seg.end as Point;
-    const options2: { letter: string; nums: string[] }[] = [];
-    for (const rel of [false, true]) {
+    const options2: { letter: string; nums: string[]; rel: boolean }[] = [];
+    // A line's H / V form, worked out once (only when it may be used: it was half the time of rewriting a big file).
+    let same: [boolean, boolean] | null = null;
+    // Only the form that can be picked is written: both when the shorter one wins, else the segment's own.
+    for (const rel of mode === 'shortest' ? [false, true] : [!!seg.rel]) {
       const ox = rel ? cur[0] : 0;
       const oy = rel ? cur[1] : 0;
       const p = (pt: Point) => [f(pt[0] - ox), f(pt[1] - oy)];
@@ -212,8 +255,9 @@ export function serializePath(segs: Segment[], options: SerializeOptions = {}): 
           nums = p(end);
           break;
         case 'L': {
-          const sameY = fmt(end[1], precision) === fmt(cur[1], precision);
-          const sameX = fmt(end[0], precision) === fmt(cur[0], precision);
+          if (!same && (mode === 'shortest' || seg.hv))
+            same = [fmt(end[1], precision) === fmt(cur[1], precision), fmt(end[0], precision) === fmt(cur[0], precision)];
+          const [sameY, sameX] = same ?? [false, false];
           const allowH = mode === 'shortest' ? sameY : seg.hv === 'H' && sameY;
           const allowV = mode === 'shortest' ? sameX : seg.hv === 'V' && sameX;
           if (allowH && !(allowV && seg.hv === 'V')) {
@@ -244,9 +288,9 @@ export function serializePath(segs: Segment[], options: SerializeOptions = {}): 
         default:
           nums = [];
       }
-      options2.push({ letter: rel ? letter.toLowerCase() : letter, nums });
+      options2.push({ letter: rel ? letter.toLowerCase() : letter, nums, rel });
     }
-    let pick = seg.rel ? options2[1] : options2[0];
+    let pick = options2[0];
     if (mode === 'shortest') {
       const len = (o: { nums: string[] }) => joinNums(o.nums).length;
       pick = len(options2[1]) <= len(options2[0]) ? options2[1] : options2[0];

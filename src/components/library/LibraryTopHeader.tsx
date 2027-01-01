@@ -24,6 +24,8 @@ export const COMMUNITY_URL = 'https://chat.whatsapp.com/JxLUrQpNpaXJ4ido6muIW6?s
 
 type Props = {
   config: CategoryConfig;
+  /** How many items the library holds right now, from its stats (the fixed subtitle is a fallback). */
+  total?: number;
   /** Passed to the profile menu so "Saved Collections" can flip the right panel. */
   onSelectSidebarTab?: (tab: SidebarTab) => void;
 };
@@ -41,7 +43,7 @@ function IconCluster({ logos }: { logos: readonly string[] }) {
   );
 }
 
-export function LibraryTopHeader({ config, onSelectSidebarTab }: Props) {
+export function LibraryTopHeader({ config, total, onSelectSidebarTab }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -128,7 +130,9 @@ export function LibraryTopHeader({ config, onSelectSidebarTab }: Props) {
                         {entry.libraryLabel}
                       </span>
                       <span className="mi-products-dropdown-item-sub">
-                        {entry.librarySubtitle}
+                        {slug === config.slug && total
+                          ? `${total.toLocaleString('en-US')} ${entry.nounPlural}`
+                          : entry.librarySubtitle}
                       </span>
                     </div>
                   </Link>

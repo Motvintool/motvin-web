@@ -111,7 +111,7 @@ export class LibraryApiClient {
   }
 
   searchUrl(query: string, options: SearchOptions = {}): string {
-    const { limit = 40, offset = 0, collection, category, style, license, ids } = options;
+    const { limit = 40, offset = 0, collection, category, style, license, ids, sort } = options;
     const params = new URLSearchParams({
       q: query,
       limit: String(limit),
@@ -125,6 +125,11 @@ export class LibraryApiClient {
     appendList('category', category);
     appendList('license', license);
     appendList('ids', ids);
+    // Only the orders the backend sorts by; the default, "best match" and
+    // "most popular" keep its own order.
+    if (sort && sort !== 'all' && sort !== 'relevance' && sort !== 'popular') {
+      params.append('sort', sort);
+    }
     return `${this.baseUrl}/search?${params}`;
   }
 

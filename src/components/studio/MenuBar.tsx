@@ -8,6 +8,8 @@ export type MenuItem =
   | {
       kind?: 'item';
       label: string;
+      /** More about it, shown on hover. */
+      title?: string;
       shortcut?: string;
       onSelect: () => void;
       disabled?: boolean;
@@ -15,13 +17,22 @@ export type MenuItem =
       icon?: ReactNode;
       /** A side menu that opens on hover (onSelect is then not used). */
       items?: MenuItem[];
+      /** Instead of an onSelect for each row of that side menu: the `value` of the one chosen. */
+      onPick?: (value: string) => void;
+      value?: string;
     }
   | { kind: 'separator' };
 
 export type Menu = { label: string; items: MenuItem[] };
 
+/** Rows that all do one thing with their `value`. */
+export const pickRows = (items: MenuItem[], onPick?: (value: string) => void): MenuItem[] =>
+  onPick ? items.map((it) => (it.kind !== 'separator' && it.value !== undefined ? { ...it, onSelect: () => onPick(it.value!) } : it)) : items;
+
+const scrollTo = (el: HTMLElement | null) => el?.scrollIntoView({ block: 'nearest' });
+
 /** The rows of a menu; shared by the menu bar and the right-click menu so both look the same. */
-export function MenuList({ items, onDone }: { items: MenuItem[]; onDone: () => void }) {
+export function MenuList({ items, onDone, at }: { items: MenuItem[]; onDone: () => void; at?: MenuItem }) {
   const [sub, setSub] = useState<{ label: string; row: DOMRect } | null>(null);
   // The check column only in menus that have checkable items (View), so others line up with the edge.
   const checks = items.some((it) => it.kind !== 'separator' && it.checked !== undefined);
@@ -33,7 +44,7 @@ export function MenuList({ items, onDone }: { items: MenuItem[]; onDone: () => v
         item.kind === 'separator' ? (
           <div key={`s${k}`} className="mvs-menu-sep" role="separator" />
         ) : item.items ? (
-          <div key={item.label} className="mvs-menu-subrow">
+          <div key={`${item.label}${k}`} className="mvs-menu-subrow">
             <button
               type="button"
               role="menuitem"
@@ -61,17 +72,19 @@ export function MenuList({ items, onDone }: { items: MenuItem[]; onDone: () => v
                 <path d="M10.2 8c1.5 1.4 2.6 2.6 3.2 3.3.4.4.4 1 0 1.4-.6.7-1.7 1.9-3.2 3.3" />
               </svg>
             </button>
-            {sub?.label === item.label && <SideMenu row={sub.row} items={item.items} onDone={onDone} />}
+            {sub?.label === item.label && <SideMenu row={sub.row} items={pickRows(item.items, item.onPick)} onDone={onDone} />}
           </div>
         ) : (
           <button
-            key={item.label}
+            key={`${item.label}${k}`}
             type="button"
             onPointerEnter={() => setSub(null)}
             role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
             aria-checked={item.checked}
-            className="mvs-menu-item"
+            className={`mvs-menu-item${at === item ? ' is-at' : ''}`}
+            ref={at === item ? scrollTo : undefined}
             disabled={item.disabled}
+            title={item.title}
             onClick={() => {
               onDone();
               item.onSelect();
@@ -146,6 +159,8 @@ export function ContextMenu({
       // Esc only closes the menu; it doesn't also step out of the selection.
       if (e.type === 'keydown') e.stopPropagation();
       if ((e.type === 'pointerdown' || e.type === 'wheel') && ref.current?.contains(e.target as Node)) return;
+      // The press that closes the menu only closes it: it doesn't also pick or draw on the canvas, like Figma.
+      if (e.type === 'pointerdown' && (e.target as Element | null)?.closest?.('.mvs-viewport')) e.stopPropagation();
       onClose();
     };
     window.addEventListener('pointerdown', close, true);
@@ -236,6 +251,8 @@ export function AppMenu({ logo, name, quick, menus }: { logo: ReactNode; name: s
   const [open, setOpen] = useState(false);
   const [sub, setSub] = useState<number | null>(null);
   const [query, setQuery] = useState('');
+  /** The row the arrow keys are on, of the commands found. */
+  const [at, setAt] = useState(0);
   const ref = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
@@ -268,7 +285,7 @@ export function AppMenu({ logo, name, quick, menus }: { logo: ReactNode; name: s
   // ⌘K / Ctrl+K: open the menu with the search ready, like Framer's Quick actions.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === 'KeyK') {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.code === 'KeyK' || e.code === 'Slash')) {
         e.preventDefault();
         setOpen((v) => !v);
         setSub(null);
@@ -284,9 +301,18 @@ export function AppMenu({ logo, name, quick, menus }: { logo: ReactNode; name: s
   const q = query.trim().toLowerCase();
   // Search: every command by name, with the group it lives in.
   const found: Item[] = q
-    ? [...quick.filter(isItem), ...menus.flatMap((m) => m.items.filter(isItem).map((it) => ({ ...it, shortcut: it.shortcut ?? m.label })))].filter((it) =>
-        it.label.toLowerCase().includes(q),
-      )
+    ? [
+        ...quick.filter(isItem),
+        ...menus.flatMap((m) =>
+          m.items.filter(isItem).flatMap((it) =>
+            it.items && !it.disabled
+              ? pickRows(it.items, it.onPick)
+                  .filter(isItem)
+                  .map((s) => ({ ...s, label: `${it.label}: ${s.label}`, shortcut: s.shortcut ?? m.label }))
+              : [{ ...it, shortcut: it.shortcut ?? m.label }],
+          ),
+        ),
+      ].filter((it) => it.label.toLowerCase().includes(q))
     : [];
 
   return (
@@ -313,12 +339,18 @@ export function AppMenu({ logo, name, quick, menus }: { logo: ReactNode; name: s
               spellCheck={false}
               onChange={(e) => {
                 setQuery(e.target.value);
+                setAt(0);
                 setSub(null);
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') return;
                 e.stopPropagation(); // typing never triggers editor shortcuts
-                const first = found.find((it) => !it.disabled);
+                const usable = found.filter((it) => !it.disabled);
+                if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && usable.length) {
+                  e.preventDefault();
+                  setAt((v) => (Math.min(v, usable.length - 1) + (e.key === 'ArrowDown' ? 1 : usable.length - 1)) % usable.length);
+                }
+                const first = usable[Math.min(at, usable.length - 1)];
                 if (e.key === 'Enter' && first) {
                   done();
                   first.onSelect();
@@ -329,7 +361,9 @@ export function AppMenu({ logo, name, quick, menus }: { logo: ReactNode; name: s
           <div className="mvs-menu-sep" role="separator" />
           {q ? (
             found.length ? (
-              <MenuList items={found} onDone={done} />
+              <div className="mvs-appmenu-found">
+                <MenuList items={found} onDone={done} at={found.filter((it) => !it.disabled)[Math.min(at, found.filter((it) => !it.disabled).length - 1)]} />
+              </div>
             ) : (
               <p className="mvs-appmenu-empty">No commands match “{query.trim()}”.</p>
             )
@@ -476,6 +510,12 @@ export const ToolIcon = {
   arrow: () => (
     <Glyph>
       <path d="M5.5 18.5l13-13M10 5.5h8.5V14" />
+    </Glyph>
+  ),
+  slice: () => (
+    <Glyph>
+      <path d="M5 9V6.5A1.5 1.5 0 016.5 5H9M15 5h2.5A1.5 1.5 0 0119 6.5V9M19 15v2.5a1.5 1.5 0 01-1.5 1.5H15M9 19H6.5A1.5 1.5 0 015 17.5V15" />
+      <path d="M9.5 14.5l5-5" />
     </Glyph>
   ),
   roundrect: () => (
