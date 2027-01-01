@@ -128,6 +128,16 @@ const SECURITY_HEADERS = [
   // browser's own per-site prompts, for features that will use them.
 ];
 
+/**
+ * The library's "Edit in Studio" button and shared icon links open the new Studio (its own app, motvin-studio, at
+ * motvin.com/studio), query string included. Temporary (307), so browsers don't hold on to it if Studio ever has to go
+ * back. Only in a live build: in development the two apps are on different ports and can't hand a drawing over.
+ */
+const STUDIO_REDIRECTS =
+  process.env.NODE_ENV === 'production'
+    ? ['/icons/studio', '/motvin-library/studio'].map((source) => ({ source, destination: '/studio/open', permanent: false }))
+    : [];
+
 const nextConfig: NextConfig = {
   // NEXT_DIST_DIR lets a check build write somewhere else (NEXT_DIST_DIR=.next-build next build), so a
   // dev server running from .next keeps its files — building over them broke its fonts once.
@@ -157,6 +167,7 @@ const nextConfig: NextConfig = {
     return [
       // First: a www address leaves www before any other rule runs.
       ...WWW_REDIRECTS,
+      ...STUDIO_REDIRECTS,
       // Canonicalise every folder-path URL back to the short form so the
       // browser bar never shows /motvin-library/… or /landing even if someone
       // deep-links to one.
